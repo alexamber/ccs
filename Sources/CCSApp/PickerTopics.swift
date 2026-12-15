@@ -4,11 +4,16 @@ import CCSCore
 private final class TopicTable: NSTableView {
     var onOpen: (() -> Void)?
     var onEscape: (() -> Void)?
+    var onNavigate: (() -> Void)?
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53, let onEscape { onEscape() }
         else if [36, 76].contains(event.keyCode), event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
             onOpen?()
-        } else { super.keyDown(with: event) }
+        } else {
+            let previous = selectedRow
+            super.keyDown(with: event)
+            if selectedRow != previous { onNavigate?() }
+        }
     }
 }
 
@@ -31,9 +36,17 @@ final class PickerTopics: NSStackView, NSTableViewDataSource, NSTableViewDelegat
     private var choices: [Choice] = []
     private(set) var filing = false
     var onPick: ((Choice) -> Void)?
-    func focus(onEscape: @escaping () -> Void) {
+    var onNavigate: (() -> Void)? {
+        didSet { table.onNavigate = onNavigate }
+    }
+    var isListFocused: Bool { window?.firstResponder === table }
+    @discardableResult func focus(onEscape: (() -> Void)? = nil) -> Bool {
         table.onEscape = onEscape
-        window?.makeFirstResponder(table)
+        return window?.makeFirstResponder(table) == true
+    }
+    func redrawSelection() {
+        guard table.selectedRow >= 0 else { return }
+        table.rowView(atRow: table.selectedRow, makeIfNecessary: false)?.needsDisplay = true
     }
     var selected: Choice? { choices.indices.contains(table.selectedRow) ? choices[table.selectedRow] : nil }
 
@@ -62,7 +75,8 @@ final class PickerTopics: NSStackView, NSTableViewDataSource, NSTableViewDelegat
         self.filing = filing; heading.stringValue = filing ? "File in topic" : "Topics"
         if changed { choices = next; table.reloadData() }
         let index: Int?
-        if let highlight { index = choices.firstIndex { $0.topic == highlight } }
+        if !filing, isListFocused, let keep, let current = choices.firstIndex(of: keep) { index = current }
+        else if let highlight { index = choices.firstIndex { $0.topic == highlight } }
         else if selectFirst {
             index = keep.flatMap { choices.firstIndex(of: $0) }.flatMap { choices[$0] == .all ? nil : $0 }
                 ?? choices.firstIndex { $0 != .all }

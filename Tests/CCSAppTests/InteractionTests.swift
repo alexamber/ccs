@@ -30,6 +30,64 @@ final class InteractionTests: XCTestCase {
         XCTAssertEqual(popup.selected?.id, recent.id)
     }
 
+    func testArrowNavigationFromSearchThroughSessionsAndTopics() throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let library = TopicLibrary(environment: ["HOME": home.path])
+        let topic = try library.create("Atlas")
+        let empty = try library.create("Empty topic")
+        let catalog = try library.load()
+        let stamp = Date().timeIntervalSince1970
+        let recent = Session(id: "recent", cwd: "/tmp", mtime: stamp, title: "Work today")
+        let filed = catalog.applying(to: Session(id: "filed", cwd: topic.folder, mtime: stamp - 1, title: "Work notes"))
+        let popup = Popup(engine: Engine(environment: { [:] }), settings: Settings(), loadHistory: {
+            $0(.success(HistorySnapshot(sessions: [recent, filed], issues: [:], installedProviders: [.claude], topicCatalog: catalog)))
+        })
+        popup.show(); defer { popup.hide(restoreFocus: false) }
+        func arrow(_ code: UInt16, _ character: String) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad],
+                timestamp: 0, windowNumber: popup.panel.windowNumber, context: nil, characters: character,
+                charactersIgnoringModifiers: character, isARepeat: false, keyCode: code))
+        }
+        let left = try arrow(123, "\u{f702}"), right = try arrow(124, "\u{f703}"), down = try arrow(125, "\u{f701}")
+        let up = try arrow(126, "\u{f700}")
+        popup.updateQuery("Work")
+        XCTAssertFalse(popup.handle(left), "Left edits a nonempty search field")
+        NSApp.sendEvent(down)
+        let sessions = try XCTUnwrap(popup.panel.firstResponder as? NSTableView)
+        XCTAssertEqual(popup.selected?.id, "filed")
+        NSApp.sendEvent(left)
+        XCTAssertFalse(popup.panel.firstResponder === sessions)
+        NSApp.sendEvent(right)
+        XCTAssertTrue(popup.panel.firstResponder === sessions)
+        XCTAssertEqual(popup.selected?.id, "filed")
+        popup.updateQuery("")
+        NSApp.sendEvent(left)
+        let sidebar = try XCTUnwrap(popup.panel.firstResponder as? NSTableView)
+        XCTAssertFalse(sidebar === sessions)
+        NSApp.sendEvent(down)
+        XCTAssertEqual(sidebar.selectedRow, 1)
+        XCTAssertTrue(popup.panel.firstResponder === sidebar)
+        XCTAssertEqual(popup.selected?.id, "filed")
+        XCTAssertEqual(popup.artifactBrowser.folder, topic.folder)
+        popup.reload()
+        XCTAssertEqual(sidebar.selectedRow, 1)
+        NSApp.sendEvent(down)
+        XCTAssertNil(popup.selected)
+        XCTAssertEqual(popup.artifactBrowser.folder, empty.folder)
+        XCTAssertTrue(popup.panel.firstResponder === sidebar)
+        NSApp.sendEvent(up)
+        NSApp.sendEvent(up)
+        XCTAssertEqual(sidebar.selectedRow, 0)
+        XCTAssertEqual(popup.selected?.id, "recent")
+        NSApp.sendEvent(down)
+        NSApp.sendEvent(right)
+        XCTAssertTrue(popup.panel.firstResponder === sessions)
+        popup.move(-1)
+        XCTAssertEqual(popup.selected?.id, "filed")
+    }
+
     func testPickerFilingAndUniBrowseAndUndoUseSameSession() throws {
         _ = NSApplication.shared
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

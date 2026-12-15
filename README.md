@@ -18,7 +18,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v1.6.0/CCS-1.6.0-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v1.7.0/CCS-1.7.0-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -214,7 +214,7 @@ The picker opens on **All sessions**, with topics on the left, conversations in 
 Click a file to select it. Press Space or click its eye for Quick Look. Left and Right inside the preview step through the displayed results. Escape returns to the last inspected file. Double-click or press Return in the list to open a file externally. The folder icon opens Finder, and the scope switch beside the file heading changes between a session’s own files and topic or search results.
 
 Cross-folder results include all session dates and respect the provider filter.
-Right enters file results. When only files match, Down enters them and Return opens
+From a session row, Left focuses Topics and Right focuses Files. In Topics, Up and Down immediately show the highlighted topic’s sessions and files. Right moves focus into the session list. When only files match, Down enters them and Return opens
 the selected file. ⌘F returns to the main search. Selecting another session
 restores its folder’s files and keeps the session query.
 Use ⌘R to refresh discovery. Document contents are not searched.

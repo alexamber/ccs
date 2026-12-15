@@ -162,6 +162,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             if let topic = choice.topic { self?.openTopic(topic) }
             else if choice == .all { self?.leaveTopic() }
         }
+        topics.onNavigate = { [weak self] in self?.followHighlightedTopic() }
         let left = NSStackView(views: [sectionHeading, scroll]); left.orientation = .vertical; left.alignment = .leading; left.spacing = 8
         sectionHeading.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
         scroll.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
@@ -219,6 +220,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         panel.onFocusChange = { [weak self] in
             guard let self else { return }
             self.table.selectedRowIndexes.forEach { self.table.rowView(atRow: $0, makeIfNecessary: false)?.needsDisplay = true }
+            self.topics.redrawSelection()
             self.artifactBrowser.redrawSelection()
             self.updateFooter()
         }
@@ -486,7 +488,9 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let command = event.modifierFlags.contains(.command)
         let control = event.modifierFlags.contains(.control)
         let responder = panel.firstResponder
-        let navigatingSessions = responder === table || responder === search || responder === search.currentEditor()
+        let inSearch = responder === search || (responder != nil && responder === search.currentEditor())
+        let navigatingSessions = responder === table || inSearch
+        let plainArrow = event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
         if let preview {
             if event.keyCode == 53 || event.keyCode == 49 { closePreview(); return true }
             if event.keyCode == 123 || event.keyCode == 124 {
@@ -506,10 +510,23 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             }
             if selected == nil, selectedTopic == nil, artifactBrowser.isGlobalSearch, !event.modifierFlags.contains(.shift) { artifactBrowser.openSelected() }
             else { activateSelected(fresh: event.modifierFlags.contains(.shift)) }
-        case 125:
-            if selected == nil, selectedTopic == nil, artifactBrowser.isGlobalSearch { return artifactBrowser.focusFiles() }
-            if selectedTopic != nil { topics.move(1); updateArtifacts() } else { move(1) }
-        case 126: if selectedTopic != nil { topics.move(-1); updateArtifacts() } else { move(-1) }
+        case 125, 126:
+            let step = event.keyCode == 125 ? 1 : -1
+            if selectedTopic != nil {
+                if !topics.isHidden { topics.focus() }
+                topics.move(step)
+                if topics.isListFocused { followHighlightedTopic() } else { updateArtifacts() }
+            } else if selected != nil {
+                move(step)
+                panel.makeFirstResponder(table)
+            } else if step > 0 && artifactBrowser.isGlobalSearch { return artifactBrowser.focusFiles() }
+        case 123 where plainArrow && (responder === table || (inSearch && search.stringValue.isEmpty)):
+            if topics.isHidden { return panel.makeFirstResponder(compactTopics) }
+            guard topics.focus() else { return false }
+            followHighlightedTopic()
+            return true
+        case 124 where plainArrow && (topics.isListFocused || responder === compactTopics):
+            return panel.makeFirstResponder(table)
         case 124 where !command && !control && !event.modifierFlags.contains(.option) && navigatingSessions:
             return artifactBrowser.focusFiles()
         case 121: move(10)
@@ -589,7 +606,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             ("Page Up / Down", "Move ten sessions"),
             ("Home / End", "First / last session"),
             ("↵", "Open selected session"),
-            ("→ / ←", "Move between sessions and files"),
+            ("← / →", "Move between topics, sessions and files"),
             ("Space", "Preview the selected file"),
             ("⇧↵", "Start clean in the selected folder"),
             ("⌃⇥", "Switch Recent / Folders"),
@@ -716,24 +733,35 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
 }
 
 extension Popup {
+    private func followHighlightedTopic() {
+        guard let choice = topics.selected, choice.topic != topicScope else { return }
+        setTopicScope(choice.topic)
+    }
     func openTopic(_ topic: SessionTopic) {
-        endFiling()
-        if topicScope == nil {
-            previousQuery = search.stringValue
-            previousSelection = selected?.key
-        }
-        topicScope = topic; scopeButton.title = topic.name + " ×"; scopeButton.isHidden = false
-        search.placeholderString = "Search in " + topic.name
-        updateQuery(""); panel.makeFirstResponder(search)
+        setTopicScope(topic)
+        panel.makeFirstResponder(search)
     }
     @objc func leaveTopic() {
+        setTopicScope(nil)
+        panel.makeFirstResponder(search)
+    }
+    private func setTopicScope(_ topic: SessionTopic?) {
         endFiling()
-        guard topicScope != nil else { updateQuery(""); panel.makeFirstResponder(search); return }
+        if let topic {
+            if topicScope == nil {
+                previousQuery = search.stringValue
+                previousSelection = selected?.key
+            }
+            topicScope = topic; scopeButton.title = topic.name + " ×"; scopeButton.isHidden = false
+            search.placeholderString = "Search in " + topic.name
+            updateQuery("")
+            return
+        }
+        guard topicScope != nil else { updateQuery(""); return }
         topicScope = nil; scopeButton.isHidden = true
         search.placeholderString = "Search sessions, topics and files"
         updateQuery(previousQuery)
         if let previousSelection, let i = rows.firstIndex(where: { $0.session?.key == previousSelection }) { select(i) }
-        panel.makeFirstResponder(search)
     }
     func topicChanged(_ session: Session, catalog: TopicCatalog) {
         topicCatalog = catalog
@@ -857,6 +885,7 @@ extension Popup {
         let status = key.flatMap { topicCatalog?.filingStatus($0) }
         let hint: String
         if artifactBrowser.filesFocused { hint = "Space  Preview    ↵  Open file" }
+        else if topics.isListFocused { hint = "↑↓  Select topic    ↵  Browse    →  Sessions" }
         else if topicScope == nil, let exact = topicCatalog?.named(search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)),
                 panel.firstResponder === search.currentEditor() { hint = "↵  Browse " + exact.name }
         else if selectedTopic != nil { hint = "↵  Browse topic" }
