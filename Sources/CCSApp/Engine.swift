@@ -8,6 +8,7 @@ struct HistorySnapshot {
     let installedProviders: [Provider]
     var terminalTargets: [String: TerminalSwitchTarget]? = nil
     var terminalInventoryComplete = true
+    var topicCatalog: TopicCatalog? = nil
 }
 
 final class Engine {
@@ -50,7 +51,7 @@ final class Engine {
             return HistorySnapshot(sessions: sessions, issues: service.issues,
                                    installedProviders: enabled.filter { $0.isInstalled(environment: env) },
                                    terminalTargets: context.map { Dictionary(uniqueKeysWithValues: $0.targets.map { ($0.key, $0) }) },
-                                   terminalInventoryComplete: context?.isComplete == true)
+                                   terminalInventoryComplete: context?.isComplete == true, topicCatalog: try? service.topicLibrary.load())
         }) { result in
             let callbacks = self.historyCompletions; self.historyCompletions = []
             callbacks.forEach { $0(result) }
@@ -79,6 +80,14 @@ final class Engine {
                 isComplete: snapshot.context.isComplete), unavailableProviders: snapshot.unavailableProviders)))
         }
     }
+    func loadTopicSuggestion(_ session: Session, catalog: TopicCatalog, operation: Operation, completion: @escaping (Result<SessionTopic?, Error>) -> Void) {
+        perform(on: reports, { service, _ in
+            if operation.isCancelled { throw CancellationError() }
+            let references = try service.reportReferences(for: session, cancelled: { operation.isCancelled })
+            return catalog.suggestedTopic(for: references)
+        }, completion: completion)
+    }
+
     func loadReportReferences(_ session: Session, operation: Operation, completion: @escaping (Result<[ReportReference], Error>) -> Void) {
         perform(on: reports, { service, _ in
             if operation.isCancelled { throw CancellationError() }

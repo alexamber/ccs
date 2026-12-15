@@ -26,6 +26,7 @@ final class Preferences: NSObject {
     private let notificationBubble = NSSwitch(), notificationWiggle = NSSwitch(), notificationSound = NSSwitch()
     private let cliIcon = NSImageView(), cliTitle = NSTextField(labelWithString: ""), cliDetail = NSTextField(labelWithString: "")
     private let cliAction = NSButton(title: "", target: nil, action: nil)
+    private let topicsFolder = NSButton(title: "", target: nil, action: nil)
     private var environment = ProcessInfo.processInfo.environment
     private var installedCLI: URL?, commandOnPath = false
     private var popover: NSPopover?
@@ -38,7 +39,7 @@ final class Preferences: NSObject {
     init(settings: Settings, engine: Engine, terminals: TerminalRegistry = .system()) {
         self.terminals = terminals
         self.settings = settings; self.engine = engine
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 712), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 744), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
         window.title = "CCS Settings"; window.isReleasedWhenClosed = false; window.center()
         shortcut.controlSize = .small; shortcut.font = .systemFont(ofSize: 12)
@@ -104,7 +105,12 @@ final class Preferences: NSObject {
         let sources = NSStackView(views: [claudeToggle, codexToggle]); sources.spacing = 14
         let newChoice = NSStackView(views: [newProvider, newProviderValue])
         let picker = section("Picker", rows: [row(label("Providers"), sources), row(label("Shortcut"), shortcut), row(label("Open with"), defaults), row(label("New sessions"), newChoice), row(label("Default terminal"), terminalChoice), row(label("Start at login"), login)])
-        let sessions = section("Sessions", rows: [row(folderText, choose, minimumHeight: 28), row(cleanupLabel, cleanup)])
+        topicsFolder.target = self; topicsFolder.action = #selector(chooseTopicsFolder)
+        topicsFolder.controlSize = .small; topicsFolder.bezelStyle = .rounded
+        topicsFolder.setAccessibilityLabel("Choose topics folder")
+        topicsFolder.cell?.lineBreakMode = .byTruncatingMiddle
+        topicsFolder.widthAnchor.constraint(lessThanOrEqualToConstant: 270).isActive = true
+        let sessions = section("Sessions", rows: [row(folderText, choose, minimumHeight: 28), row(label("Topics folder"), topicsFolder), row(cleanupLabel, cleanup)])
         let appearance = NSStackView(views: [iconSize, terminalPopups]); appearance.spacing = 12
         let unicorn = section("Floating unicorn", rows: [row(label("Show unicorn"), appearance), row(label("Show on every desktop"), allSpaces),
             row(label("Needs attention"), notifyAttention), row(label("Finished working"), notifyCompletion),
@@ -225,6 +231,9 @@ final class Preferences: NSObject {
         }
     }
     private func refreshFolder() {
+        let topicsPath = settings.topicsDirectory ?? CCSPaths.home + "/ccs-topics"
+        topicsFolder.title = shortPath(topicsPath)
+        topicsFolder.toolTip = topicsPath + " · Choose where CCS finds and creates topic folders"
         let override = environment["CCS_NEW_DIR"].flatMap { $0.isEmpty ? nil : $0 }
         let path = CCSPaths.expand(override ?? settings.newDirectory)
         folder.stringValue = shortPath(path); folder.toolTip = path
@@ -263,12 +272,17 @@ final class Preferences: NSObject {
         do { try onSave?(settings) }
         catch { apply(old); showError(error, window: window) }
     }
-    @objc private func chooseDirectory() {
+    @objc private func chooseTopicsFolder() { chooseFolder(topics: true) }
+    @objc private func chooseDirectory() { chooseFolder(topics: false) }
+    private func chooseFolder(topics: Bool) {
         let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
-        panel.directoryURL = URL(fileURLWithPath: CCSPaths.expand(settings.newDirectory)); panel.prompt = "Choose folder"
+        panel.directoryURL = URL(fileURLWithPath: topics ? (settings.topicsDirectory ?? CCSPaths.home + "/ccs-topics") : CCSPaths.expand(settings.newDirectory))
+        if topics { panel.message = "Only the folders directly inside this folder appear as topics. Each includes sessions in its subfolders." }
+         panel.prompt = "Choose folder"
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            let old = self.settings; self.settings.newDirectory = shortPath(url.path)
+            let old = self.settings
+            if topics { self.settings.topicsDirectory = url.path } else { self.settings.newDirectory = shortPath(url.path) }
             do { try self.onSave?(self.settings); self.refreshFolder() }
             catch { self.settings = old; showError(error, window: self.window) }
         }

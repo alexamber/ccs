@@ -1,16 +1,18 @@
 import Foundation
 
-public struct SessionRow {
+public struct SessionRow: Equatable {
     public var session: Session?
+    public var topic: SessionTopic?
+    public var selectable: Bool { session != nil || topic != nil }
     public var label: String
     public var depth: Int
-    public init(session: Session? = nil, label: String = "", depth: Int = 0) {
-        self.session = session; self.label = label; self.depth = depth
+    public init(session: Session? = nil, label: String = "", depth: Int = 0, topic: SessionTopic? = nil) {
+        self.topic = topic; self.session = session; self.label = label; self.depth = depth
     }
 }
 
-public func sessionRows(_ sessions: [Session], query: String, recent: Bool, tree: Bool = true) -> [SessionRow] {
-    let found = sessions.filter { $0.matches(query) }
+public func sessionRows(_ sessions: [Session], query: String, recent: Bool, tree: Bool = true, includeTopicNames: Bool = true) -> [SessionRow] {
+    let found = sessions.filter { $0.matches(query, includeTopicName: includeTopicNames) }
     if recent { return found.sorted { $0.mtime > $1.mtime }.map { SessionRow(session: $0) } }
     let grouped = Dictionary(grouping: found, by: { $0.cwd })
     let directories = tree ? grouped.keys.sorted() : grouped.keys.sorted {

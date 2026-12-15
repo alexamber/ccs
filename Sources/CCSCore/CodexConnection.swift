@@ -10,6 +10,22 @@ protocol CodexConnection: AnyObject {
 
 private let codexTransportError = CCSError.message("Could not read the local Codex server. Update Codex or retry.")
 
+struct CodexRequestError: LocalizedError {
+    let message: String
+    var errorDescription: String? { "Codex: " + message }
+}
+
+struct CodexSocketAccessDenied: LocalizedError {
+    var errorDescription: String? {
+        "Permission denied connecting to the local Codex server. If this command is sandboxed, request permission to run it outside the sandbox and retry."
+    }
+}
+
+private func socketError(_ code: Int32) -> Error {
+    if code == EPERM || code == EACCES { return CodexSocketAccessDenied() }
+    return codexTransportError
+}
+
 /// Bounded, synchronous I/O; callers use the engine's background queue.
 final class CodexByteStream {
     let input: Int32, output: Int32
@@ -93,7 +109,7 @@ final class CodexRPCConnection: CodexConnection {
         do {
             if shared { try upgrade() }
             _ = try request("initialize", ["clientInfo": ["name": "ccs", "title": "CCS", "version": Product.version],
-                                            "capabilities": ["experimentalApi": false]])
+                                            "capabilities": ["experimentalApi": shared]])
             try send(["method": "initialized"], until: Date().addingTimeInterval(5))
         } catch { stream.close(); throw error }
     }
@@ -112,7 +128,7 @@ final class CodexRPCConnection: CodexConnection {
             }
             if let received = reply["id"] as? NSNumber, CFGetTypeID(received) != CFBooleanGetTypeID(), received.doubleValue == Double(id) {
                 if let error = reply["error"] as? [String: Any] {
-                    throw CCSError.message("Codex: " + cleanText(error["message"]))
+                    throw CodexRequestError(message: cleanText(error["message"]))
                 }
                 guard let result = reply["result"] as? [String: Any] else { throw codexTransportError }
                 return result
@@ -205,19 +221,21 @@ extension CodexRPCConnection {
         address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         withUnsafeMutableBytes(of: &address.sun_path) { bytes in bytes.copyBytes(from: path.map { UInt8(bitPattern: $0) }) }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw codexTransportError }
+        guard fd >= 0 else { throw socketError(errno) }
         var noSignal: Int32 = 1; _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
         _ = fcntl(fd, F_SETFL, O_NONBLOCK)
         let result = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
         }
         if result < 0 {
-            guard errno == EINPROGRESS else { Darwin.close(fd); throw codexTransportError }
+            let code = errno
+            guard code == EINPROGRESS else { Darwin.close(fd); throw socketError(code) }
             var descriptor = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
             var error: Int32 = 0, size = socklen_t(MemoryLayout<Int32>.size)
-            guard poll(&descriptor, 1, 1000) > 0, getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0, error == 0 else {
+            guard poll(&descriptor, 1, 1000) > 0, getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 else {
                 Darwin.close(fd); throw codexTransportError
             }
+            guard error == 0 else { Darwin.close(fd); throw socketError(error) }
         }
         return try CodexRPCConnection(stream: CodexByteStream(input: fd, output: fd) { Darwin.close(fd) }, shared: true)
     }

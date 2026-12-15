@@ -30,27 +30,46 @@ public final class CodexProvider {
         else if path.hasPrefix("~/") { path = userHome + path.dropFirst() }
         return URL(fileURLWithPath: path)
     }
+    // A sandbox may allow inspecting the daemon symlink while denying access to its target.
+    private func socketMayExist(at path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 || errno == EPERM || errno == EACCES
+    }
     private func client(allowMetadata: Bool = true) throws -> CodexConnection {
         if let connection {
             let defaultSocket = home.appendingPathComponent("app-server-control/app-server-control.sock").path
-            if !connection.isShared && (FileManager.default.fileExists(atPath: defaultSocket) || Date().timeIntervalSince(lastSharedProbe) >= 30) {
+            if !connection.isShared && (socketMayExist(at: defaultSocket) || Date().timeIntervalSince(lastSharedProbe) >= 30) {
                 invalidate()
-            } else { return connection }
+            } else if allowMetadata || connection.isShared { return connection }
+            else { invalidate() }
         }
         lastSharedProbe = Date()
         if let connector { let value = try connector(); connection = value; return value }
         var path = home.appendingPathComponent("app-server-control/app-server-control.sock").path
-        if !FileManager.default.fileExists(atPath: path),
+        if !socketMayExist(at: path),
            let result = try? ProcessRunner(environment: environment).run("/usr/bin/env", ["codex", "app-server", "daemon", "version"], timeout: 3), result.code == 0,
            let version = try? JSONSerialization.jsonObject(with: Data(result.out.utf8)) as? [String: Any],
            version["status"] as? String == "running", let actual = version["socketPath"] as? String, actual.hasPrefix("/") { path = actual }
-        if FileManager.default.fileExists(atPath: path), let shared = try? CodexRPCConnection.shared(socketPath: path) {
-            socketPath = path; connection = shared; return shared
+        var denied: CodexSocketAccessDenied?
+        if socketMayExist(at: path) {
+            do {
+                let shared = try CodexRPCConnection.shared(socketPath: path)
+                socketPath = path; connection = shared; return shared
+            } catch let error as CodexSocketAccessDenied { denied = error }
+            catch { /* An offline daemon may still have readable history. */ }
         }
         socketPath = nil
-        guard allowMetadata else { throw CCSError.message("Codex live status unavailable.") }
-        let metadata = try CodexRPCConnection.metadataProcess(environment: environment)
-        connection = metadata; return metadata
+        guard allowMetadata else {
+            if let denied { throw denied }
+            throw CCSError.message("Codex live status unavailable.")
+        }
+        do {
+            let metadata = try CodexRPCConnection.metadataProcess(environment: environment)
+            connection = metadata; return metadata
+        } catch {
+            if let denied { throw denied }
+            throw error
+        }
     }
     private func invalidate() { connection?.close(); connection = nil; socketPath = nil }
     deinit { invalidate() }
@@ -72,7 +91,7 @@ public final class CodexProvider {
         }
     }
     /// Cleanup includes archived chats and subagents, even though the picker hides them.
-    public func savedWorkingDirectories() throws -> Set<String> {
+    public func savedWorkingDirectories(excluding id: String? = nil) throws -> Set<String> {
         guard enabled, hasSavedData || connector != nil else { return [] }
         do {
             let client = try client()
@@ -80,7 +99,7 @@ public final class CodexProvider {
             for archived in [false, true] {
                 for record in try list(client, archived: archived, allSources: true) {
                     let session = try Self.session(record, authoritative: client.isShared)
-                    paths.insert(session.cwd)
+                    if session.id != id { paths.insert(session.cwd) }
                 }
             }
             return paths
@@ -96,6 +115,41 @@ public final class CodexProvider {
             return session
         } catch { invalidate(); throw error }
     }
+    func readyToMove(_ id: String) throws -> Bool {
+        guard try current(id).status == "idle" else { return false }
+        let connection = try client(allowMetadata: false)
+        let result = try connection.request("thread/backgroundTerminals/list", ["threadId": id, "limit": 1])
+        guard let terminals = result["data"] as? [[String: Any]] else { throw CCSError.message("Cannot verify Codex background terminals.") }
+        guard terminals.isEmpty else { return false }
+        // Check support before making the old filesystem path disappear.
+        _ = try connection.request("thread/settings/update", ["threadId": id])
+        return true
+    }
+
+    func updateTopicDirectory(_ id: String, path: String) throws {
+        let connection = try client(allowMetadata: false)
+        guard connection.isShared else { throw CCSError.message("Cannot update a live Codex session through a history reader.") }
+        _ = try connection.request("thread/settings/update", ["threadId": id, "cwd": path])
+    }
+
+    func prepareTopicResume(_ session: Session, in topic: SessionTopic) throws {
+        let connection = try client(allowMetadata: false)
+        guard connection.isShared else { throw CCSError.message("Cannot prepare the saved topic conversation.") }
+        let result = try connection.request("thread/resume", ["threadId": session.id, "cwd": session.cwd])
+        guard let thread = result["thread"] as? [String: Any], thread["id"] as? String == session.id,
+              result["cwd"] as? String == session.cwd else { throw CCSError.message("Codex did not resume in the filed directory.") }
+        try supplyTopic(topic, to: session.id)
+    }
+
+    func supplyTopic(_ topic: SessionTopic, to id: String) throws {
+        let connection = try client(allowMetadata: false)
+        guard connection.isShared else { throw CCSError.message("Cannot reach the live Codex session.") }
+        let item: [String: Any] = ["type": "message", "role": "user", "content": [
+            ["type": "input_text", "text": "CCS topic context supplied on filing or resume.\n" + (try topic.context())]
+        ]]
+        _ = try connection.request("thread/inject_items", ["threadId": id, "items": [item]])
+    }
+
     func reportReferences(for session: Session, cancelled: () -> Bool) throws -> [ReportReference] {
         var refs = ReportReferences(), seen = Set<String>(), cursor: String?
         let client = try client()
@@ -151,21 +205,26 @@ public final class CodexProvider {
                    let status = turn["status"] as? String {
                     session.activityTurn = SessionActivityTurn(id: turnID, status: status)
                 }
+            } catch is CodexRequestError {
+                // A server can reject the optional latest-turn request on a healthy connection.
             } catch {
-                // Older servers may lack this metadata query. Live state remains
-                // useful; reconnect next time in case the transport failed.
                 turnReadFailed = true
             }
             return session
         }
-        if turnReadFailed { invalidate() }
+        if turnReadFailed {
+            // Reconnect on the next request, but retain the verified socket path
+            // for matching the remote Terminal clients in this completed poll.
+            connection?.close(); connection = nil
+        }
         return sessions
     }
     public var launchCommand: String { "env CODEX_HOME=" + shellQuote(home.path) + " codex" }
     public var cleanupEnvironment: String { "env CODEX_HOME=" + shellQuote(home.path) }
     func resumeCommand(_ session: Session) -> String {
         let remote = socketPath.map { " --remote " + shellQuote("unix://" + $0) } ?? ""
-        return "\(launchCommand)\(remote) --cd \(shellQuote(session.cwd)) resume \(shellQuote(session.id))"
+        let access = session.topic.map { " --add-dir " + shellQuote($0.folder) } ?? ""
+        return "\(launchCommand)\(remote)\(access) --cd \(shellQuote(session.cwd)) resume \(shellQuote(session.id))"
     }
     private func list(_ client: CodexConnection, archived: Bool, allSources: Bool) throws -> [[String: Any]] {
         let sources = allSources ? ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"] : ["cli", "vscode", "appServer", "unknown"]

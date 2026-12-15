@@ -12,14 +12,32 @@ extension SessionActivity {
     }
 }
 
+final class PickerSurface: NSView {
+    override var wantsUpdateLayer: Bool { true }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance(); needsDisplay = true
+    }
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    }
+}
+
 final class PickerPanel: NSPanel {
+    var onFocusChange: (() -> Void)?
+    @discardableResult override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let changed = super.makeFirstResponder(responder)
+        if changed { onFocusChange?() }
+        return changed
+    }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
 
 final class PickerRow: NSTableRowView {
+    var activeSelection: (() -> Bool)?
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.controlAccentColor.withAlphaComponent(0.24).setFill()
+        let active = activeSelection?() ?? true
+        (active ? NSColor.controlAccentColor.withAlphaComponent(0.22) : NSColor.labelColor.withAlphaComponent(0.07)).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 0), xRadius: 7, yRadius: 7).fill()
     }
 }
@@ -56,7 +74,13 @@ final class StatusDot: NSView {
 }
 
 final class SessionCell: NSTableCellView {
-    init(session s: Session, recent: Bool, terminalOpen: Bool? = nil, unattended: Bool = false, references: [ReportReference] = [], possibleDraft: Bool = false) {
+    var onAcceptSuggestion: (() -> Void)?
+    @objc private func acceptSuggestion() { onAcceptSuggestion?() }
+    var onManageTopic: ((NSButton) -> Void)?
+    @objc private func manageTopic(_ sender: NSButton) { onManageTopic?(sender) }
+    var onOpenTopic: (() -> Void)?
+    @objc private func openTopic() { onOpenTopic?() }
+    init(session s: Session, recent: Bool, terminalOpen: Bool? = nil, unattended: Bool = false, references: [ReportReference] = [], possibleDraft: Bool = false, topicActions: Bool = false, suggested: SessionTopic? = nil) {
         super.init(frame: .zero)
         let confirmed = terminalOpen == true
         let activity: SessionActivity
@@ -83,7 +107,7 @@ final class SessionCell: NSTableCellView {
         let badge = NSTextField(labelWithString: " \(s.provider.title) ")
         badge.font = .systemFont(ofSize: 9, weight: .semibold); badge.textColor = s.provider == .codex ? .systemTeal : .systemOrange
         badge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let heading = NSStackView(views: [title, badge]); heading.spacing = 6
+        let heading = title
         let excerpt = s.provider == .codex && !s.prompts.hasPrefix(s.title) ? String(s.prompts.prefix(160)) : s.recap
         let sub = NSTextField(labelWithString: [s.name.map { "[\($0)]" }, recent ? shortPath(s.cwd) : nil, excerpt.nonEmpty].compactMap { $0 }.joined(separator: " · "))
         if let ref = references.first {
@@ -91,16 +115,42 @@ final class SessionCell: NSTableCellView {
             toolTip = references.map { $0.action.label + " · " + $0.path }.joined(separator: "\n")
         }
         sub.font = .systemFont(ofSize: 11); sub.textColor = .secondaryLabelColor; sub.lineBreakMode = references.isEmpty ? .byTruncatingTail : .byTruncatingMiddle
-        let text = NSStackView(views: [heading, sub]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
-        let stats = NSTextField(labelWithString: s.statistics)
+        let subtitle = NSStackView(views: [badge]); subtitle.spacing = 5
+        if let topic = s.topic {
+            let link = NSButton(title: topic.name, target: self, action: #selector(openTopic))
+            link.isBordered = false; link.font = .systemFont(ofSize: 11, weight: .medium); link.contentTintColor = .controlAccentColor
+            link.cell?.lineBreakMode = .byTruncatingTail; link.toolTip = "Open " + topic.name
+            link.setAccessibilityLabel("Open topic " + topic.name)
+            subtitle.addArrangedSubview(link)
+        }
+        subtitle.addArrangedSubview(sub)
+        let text = NSStackView(views: [heading, subtitle]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
+        let stats = NSTextField(labelWithString: s.turns > 0 || (s.cost ?? 0) > 0 ? s.statistics : "")
         stats.font = .monospacedDigitSystemFont(ofSize: 11, weight: s.isLarge ? .semibold : .regular); stats.textColor = s.isLarge ? .systemPurple : .secondaryLabelColor
         let age = NSTextField(labelWithString: ageString(s.mtime)); age.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); age.textColor = .secondaryLabelColor; age.alignment = .right
-        for view in [icon, text, stats, age] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        let action = NSButton(image: NSImage(systemSymbolName: s.topic == nil ? "tag" : "tag.fill", accessibilityDescription: nil)!, target: self, action: #selector(manageTopic(_:)))
+        action.isBordered = false; action.contentTintColor = s.topic == nil ? .secondaryLabelColor : .controlAccentColor
+        action.toolTip = s.topic.map { "Manage topic · " + $0.name } ?? "File in topic (⌘T)"
+        action.setAccessibilityLabel((action.toolTip ?? "") + " · " + s.displayTitle)
+        action.isHidden = !topicActions
+        for view in [icon, text, stats, age, action] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        var detailEdge = age.leadingAnchor
+        if let suggested {
+            let button = NSButton(title: "File in " + suggested.name, target: self, action: #selector(acceptSuggestion))
+            button.controlSize = .small; button.bezelStyle = .rounded; button.cell?.lineBreakMode = .byTruncatingTail
+            button.toolTip = "This conversation references a file in " + suggested.folder
+            button.translatesAutoresizingMaskIntoConstraints = false; addSubview(button)
+            NSLayoutConstraint.activate([button.trailingAnchor.constraint(equalTo: age.leadingAnchor, constant: -4),
+                button.centerYAnchor.constraint(equalTo: centerYAnchor), button.widthAnchor.constraint(lessThanOrEqualToConstant: 132)])
+            detailEdge = button.leadingAnchor
+        }
         NSLayoutConstraint.activate([icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8), icon.centerYAnchor.constraint(equalTo: centerYAnchor), icon.widthAnchor.constraint(equalToConstant: 12), icon.heightAnchor.constraint(equalToConstant: 12),
             text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 10), text.centerYAnchor.constraint(equalTo: centerYAnchor),
             text.trailingAnchor.constraint(lessThanOrEqualTo: stats.leadingAnchor, constant: -12),
-            age.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8), age.centerYAnchor.constraint(equalTo: centerYAnchor), age.widthAnchor.constraint(equalToConstant: 36),
-            stats.trailingAnchor.constraint(equalTo: age.leadingAnchor, constant: -10), stats.centerYAnchor.constraint(equalTo: centerYAnchor)])
+            action.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5), action.centerYAnchor.constraint(equalTo: centerYAnchor),
+            action.widthAnchor.constraint(equalToConstant: topicActions ? 24 : 0), action.heightAnchor.constraint(equalToConstant: 24),
+            age.trailingAnchor.constraint(equalTo: action.leadingAnchor, constant: -3), age.centerYAnchor.constraint(equalTo: centerYAnchor), age.widthAnchor.constraint(equalToConstant: 36),
+            stats.trailingAnchor.constraint(equalTo: detailEdge, constant: -10), stats.centerYAnchor.constraint(equalTo: centerYAnchor)])
         stats.setContentCompressionResistancePriority(.required, for: .horizontal)
         setAccessibilityLabel((possibleDraft ? "Draft, likely unsent input, " : "") + (references.isEmpty ? "" : sub.stringValue + ", ") + "\(s.displayTitle), \(s.provider.title), \(status), \(shortPath(s.cwd))\(s.provider == .claude ? ", \(s.turns) prompts" : "")")
     }

@@ -33,6 +33,8 @@ public final class NewSessions {
             let folder = root.appendingPathComponent("\(day)-\(number)")
             do {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+                do { try TopicLibrary.markQuick(folder) }
+                catch { _ = rmdir(folder.path); throw error }
                 counts[day] = number
                 do { try JSONEncoder().encode(counts).write(to: counter, options: .atomic) }
                 catch { try? fm.removeItem(at: folder); throw error }
@@ -50,7 +52,7 @@ public final class NewSessions {
         let root = settings.newRoot(environment: environment)
         let path = try create(root: root)
         let cleanup = settings.cleanup ? "; cd; \(service.codex.cleanupEnvironment) \(shellQuote(cliPath)) --prune \(shellQuote(path.path))" : ""
-        do { try service.openTerminal("cd \(shellQuote(path.path)) && \(provider == .codex ? service.codex.launchCommand : provider.command)\(cleanup)", title: path.lastPathComponent, preferred: settings.defaultTerminalID) }
+        do { try service.openTerminal("cd \(shellQuote(path.path)) && \(provider == .codex ? service.codex.launchCommand : SessionService.claudeTopicLaunch(cli: cliPath))\(cleanup)", title: path.lastPathComponent, preferred: settings.defaultTerminalID) }
         catch { _ = rmdir(path.path); throw error }
         // A separate short-lived helper survives CLI exit and cannot block the
         // launch result or share an app-server connection with foreground work.

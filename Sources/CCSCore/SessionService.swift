@@ -5,6 +5,7 @@ public final class SessionService {
     public let runner: CommandRunner
     public let terminals: TerminalRegistry
     public let codex: CodexProvider
+    public let topicLibrary: TopicLibrary
     private let claudeSessionsDirectory: URL
     private let arguments: (Int32) -> [String]?
     private var terminalSnapshot: (sessions: [Session], providers: [Provider], date: Date)?
@@ -17,16 +18,17 @@ public final class SessionService {
     public init(index: SessionIndex = SessionIndex(), runner: @escaping CommandRunner = ProcessRunner().command,
                 codex: CodexProvider = CodexProvider(), terminals: TerminalRegistry? = nil, arguments: @escaping (Int32) -> [String]? = ProcessArguments.read,
                 environment: [String: String] = ProcessInfo.processInfo.environment) {
+        self.topicLibrary = TopicLibrary(environment: environment)
         self.claudeSessionsDirectory = CCSPaths.claudeConfiguration(in: environment).appendingPathComponent("sessions")
         self.terminals = terminals ?? TerminalRegistry.system(runner: runner)
         self.index = index; self.runner = runner; self.codex = codex; self.arguments = arguments
     }
 
-    public func liveSessions() -> [String: LiveSession]? {
+    public func liveSessions(includingBackgroundWork: Bool = false) -> [String: LiveSession]? {
         guard let result = try? runner("/usr/bin/env", ["claude", "agents", "--json"], nil, 15), result.code == 0,
               let records = try? JSONDecoder().decode([LiveSession].self, from: Data(result.out.utf8)),
               records.allSatisfy({ !$0.sessionId.isEmpty }) else { return nil }
-        return Dictionary(records.map { ($0.sessionId, foregroundSession($0)) }, uniquingKeysWith: { _, new in new })
+        return Dictionary(records.map { ($0.sessionId, includingBackgroundWork ? $0 : foregroundSession($0)) }, uniquingKeysWith: { _, new in new })
     }
 
     private func foregroundSession(_ listed: LiveSession) -> LiveSession {
@@ -65,6 +67,19 @@ public final class SessionService {
             sessions += codex.collect(days: days)
             issues[.codex] = codex.issue
             if codex.historyAvailable { historyFailures.remove(.codex) } else { historyFailures.insert(.codex) }
+        }
+        if let catalog = try? topicLibrary.load() {
+            // Shell-only threads can be absent from thread/list even after they close.
+            if provider.includes(.codex), enabledProviders.contains(.codex), codex.historyAvailable {
+                let known = Set(sessions.map(\.key))
+                for key in catalog.members.keys where key.hasPrefix("codex:") && !known.contains(key) && catalog.activeMembership(key) != nil {
+                    if let thread = try? codex.current(String(key.dropFirst("codex:".count))),
+                       days == 0 || thread.isLive || thread.mtime >= Date().timeIntervalSince1970 - Double(days) * 86400 {
+                        sessions.append(thread)
+                    }
+                }
+            }
+            sessions = sessions.map(catalog.applying)
         }
         let sorted = sessions.sorted { $0.mtime == $1.mtime ? $0.key < $1.key : $0.mtime > $1.mtime }
         if days == 0, provider == .all { terminalSnapshot = (sorted, enabledProviders, Date()) }
@@ -139,12 +154,17 @@ public final class SessionService {
                 throw CCSError.message("Couldn’t find the session in a supported terminal.")
             }
             try openTerminal("claude attach \(shellQuote(live.name?.nonempty ?? s.id))", title: s.terminalTitle)
-        } else { try openTerminal("cd \(shellQuote(s.cwd)) && claude --resume \(shellQuote(s.id))", title: s.terminalTitle) }
+        } else {
+            let command = s.topic == nil ? "claude" : Self.claudeTopicLaunch(cli: AppInstallation.cli.path)
+            let access = s.topic.map { " --add-dir " + shellQuote($0.folder) } ?? ""
+            try openTerminal("cd \(shellQuote(s.cwd)) && \(command)\(access) --resume \(shellQuote(s.id))", title: s.terminalTitle)
+        }
     }
 
     private func activateCodex(_ s: Session, fresh: Bool) throws {
         if fresh { try openTerminal("cd \(shellQuote(s.cwd)) && \(codex.launchCommand)", title: s.folderTitle); return }
-        let current = try codex.current(s.id)
+        let native = try codex.current(s.id)
+        let current = (try? topicLibrary.load())?.applying(to: native) ?? native
         if current.isLive {
             let sessions = codex.collect(days: 0)
             guard codex.historyAvailable else { throw CCSError.message("Couldn’t verify existing Codex tabs. Refresh and try again.") }
@@ -165,6 +185,7 @@ public final class SessionService {
         guard current.isSaved else {
             throw CCSError.message("Codex live status is unavailable. Open or resume the conversation in Codex; CCS did not open another tab.")
         }
+        if let topic = current.topic { try codex.prepareTopicResume(current, in: topic) }
         try openTerminal(codex.resumeCommand(current), title: current.terminalTitle)
     }
 

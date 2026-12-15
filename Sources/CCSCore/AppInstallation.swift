@@ -32,7 +32,8 @@ public enum AppInstallation {
         return bundle
     }
     public static var cli: URL {
-        embeddedBundle?.bundleURL.appendingPathComponent("Contents/MacOS/ccs") ?? executable
+        embeddedBundle?.bundleURL.appendingPathComponent("Contents/MacOS/ccs") ??
+            (executable.lastPathComponent == "CCSApp" ? executable.deletingLastPathComponent().appendingPathComponent("ccs") : executable)
     }
     public static func findApp() throws -> URL {
         let candidates = [embeddedBundle?.bundleURL, URL(fileURLWithPath: "/Applications/CCS.app"),

@@ -39,6 +39,37 @@ final class SessionTests: XCTestCase {
         try FileManager.default.removeItem(at: file)
         XCTAssertTrue(try index.load().isEmpty)
     }
+    func testIndexUsesLatestClaudeRelocationAndRebuildsOldCache() throws {
+        let root = try temporary()
+        let project = root.appendingPathComponent("projects/topic")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let file = project.appendingPathComponent("saved.jsonl")
+        let transcript = """
+        {"type":"user","cwd":"/quick","message":{"content":"Keep this conversation"}}
+        {"type":"relocated","sessionId":"saved","relocatedCwd":"/topic/first"}
+        {"type":"relocated","relocatedCwd":"/topic/final","sessionId":"saved"}
+        {"type":"relocated","sessionId":"different","relocatedCwd":"/unrelated"}
+        {"type":"relocated","sessionId":"saved","relocatedCwd":"relative"}
+        {"type":"user","cwd":"/quick","message":{"content":"Earlier working directory"}}
+        """
+        try transcript.write(to: file, atomically: true, encoding: .utf8)
+        let cache = root.appendingPathComponent("cache/index.json")
+        let index = SessionIndex(projects: project.deletingLastPathComponent(), cache: cache)
+        XCTAssertEqual(try index.load()["saved"]?.cwd, "/topic/final")
+
+        var oldCache = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: cache)) as? [String: [String: Any]])
+        let cacheKey = try XCTUnwrap(oldCache.keys.first)
+        var entry = try XCTUnwrap(oldCache[cacheKey])
+        var session = try XCTUnwrap(entry["session"] as? [String: Any])
+        session["cwd"] = "/quick"
+        entry["version"] = 3
+        entry["session"] = session
+        oldCache[cacheKey] = entry
+        try JSONSerialization.data(withJSONObject: oldCache).write(to: cache)
+        XCTAssertEqual(try index.load()["saved"]?.cwd, "/topic/final")
+        XCTAssertEqual(try index.load()["saved"]?.turns, 2)
+    }
+
     func testClaudeBackgroundShellAndForegroundWorkAcrossPolls() throws {
         let config = try temporary(), directory = config.appendingPathComponent("sessions")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -12,6 +12,11 @@ if CommandLine.arguments.dropFirst().elementsEqual(["--ccs-activity-hook"]) {
     exit(0)
 }
 
+private func syncTopicSkill() {
+    do { try TopicSkill.install(environment: ProcessInfo.processInfo.environment) }
+    catch { FileHandle.standardError.write(Data(("CCS topic skill: " + error.localizedDescription + "\n").utf8)) }
+}
+
 func openGUI(provider: ProviderFilter?) throws {
     var args = [try AppInstallation.findApp().path]
     if let provider { args += ["--args", "--provider", provider.rawValue] }
@@ -23,6 +28,10 @@ func openGUI(provider: ProviderFilter?) throws {
 
 do {
     let settings = Settings.load().resolvingProviders(environment: ProcessInfo.processInfo.environment)
+    if CommandLine.arguments.dropFirst().first == "topic" {
+        try TopicsCLI.run(Array(CommandLine.arguments.dropFirst(2)), service: SessionService(), settings: settings)
+        exit(0)
+    }
     let options = try Options(arguments: Array(CommandLine.arguments.dropFirst()), settings: settings)
     let service = SessionService(), cli = AppInstallation.cli.path
     switch options.action {
@@ -33,7 +42,9 @@ do {
             throw CCSError.message("\(filter.title) is disabled in CCS Settings. Enable it there to show its sessions in the popup.")
         }
         try openGUI(provider: options.provider)
-    case .installCLI: print(try CLIInstaller.install(source: AppInstallation.cli).path)
+    case .installCLI:
+        print(try CLIInstaller.install(source: AppInstallation.cli).path)
+        try TopicSkill.install(environment: ProcessInfo.processInfo.environment)
     case .activate(let id): try service.activate(id: id, fresh: options.fresh, provider: options.provider ?? .all,
                                                enabledProviders: options.provider == nil ? settings.enabledProviders : Provider.allCases)
     case .prune(let folder): try NewSessions(service: service, settings: settings).prune([URL(fileURLWithPath: CCSPaths.expand(folder))])
@@ -41,6 +52,7 @@ do {
         let root = URL(fileURLWithPath: CCSPaths.expand(folder))
         try NewSessions(service: service, settings: settings).prune(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil), minimumAge: 300)
     case .new:
+        syncTopicSkill()
         let explicit = options.provider.flatMap { Provider(rawValue: $0.rawValue) }
         print(try NewSessions(service: service, settings: settings).start(cliPath: cli, provider: explicit).path)
     case .json:
@@ -68,6 +80,7 @@ do {
         guard isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1 else {
             throw CCSError.message("The picker needs a terminal. Use --list, --json, or --gui.")
         }
+        syncTopicSkill()
         if Settings.load().needsProviderSetup && !settings.needsProviderSetup { try settings.save() }
         try TerminalPicker(service: service, settings: settings, days: options.days, recent: options.recent, watch: options.watch, cliPath: cli, provider: options.provider ?? settings.providerFilter,
                            enabledProviders: options.provider == nil ? settings.enabledProviders : Provider.allCases, explicitProvider: options.provider != nil).run()

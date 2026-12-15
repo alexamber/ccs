@@ -7,7 +7,8 @@ public final class SessionIndex {
     private let fm = FileManager.default
     public private(set) var isComplete = true
     private struct Entry: Codable {
-        var version: Int = 3
+        static let currentVersion = 4
+        var version = currentVersion
         var complete: Bool
         var size: UInt64
         var modified: Double
@@ -54,7 +55,7 @@ public final class SessionIndex {
                     continue
                 }
                 let entry: Entry
-                if let old = saved[file.path], old.version == 3, old.modified == stamp, old.size == size.uint64Value {
+                if let old = saved[file.path], old.version == Entry.currentVersion, old.modified == stamp, old.size == size.uint64Value {
                     entry = old
                 } else {
                     guard var scanned = try? Self.scanMetadata(file) else {
@@ -109,11 +110,16 @@ public final class SessionIndex {
             // Ignore large tool/assistant records before JSON decoding. Metadata
             // and user records have a type near the beginning of their line.
             let prefix = String(decoding: UnsafeRawBufferPointer(start: line, count: min(count, 512)), as: UTF8.self)
-            let relevant = s.cwd.isEmpty || !prefix.contains("\"type\"") || ["custom-title", "ai-title", "agent-name", "last-prompt", "cost-state", "away_summary", "\"user\""].contains { prefix.contains($0) }
+            let relevant = s.cwd.isEmpty || !prefix.contains("\"type\"") || ["custom-title", "ai-title", "agent-name", "last-prompt", "cost-state", "away_summary", "relocated", "\"user\""].contains { prefix.contains($0) }
             guard relevant else { continue }
             guard let record = try? JSONSerialization.jsonObject(with: Data(bytes: line, count: count)) as? [String: Any] else { complete = false; continue }
             if s.cwd.isEmpty { s.cwd = record["cwd"] as? String ?? "" }
             switch record["type"] as? String {
+            case "relocated":
+                if record["sessionId"] as? String == s.id,
+                   let destination = record["relocatedCwd"] as? String, destination.hasPrefix("/") {
+                    s.cwd = destination
+                }
             case "custom-title": custom = cleanText(record["customTitle"]).nonempty ?? custom
             case "ai-title": ai = cleanText(record["aiTitle"]).nonempty ?? ai
             case "agent-name": s.name = cleanText(record["agentName"]).nonempty ?? s.name

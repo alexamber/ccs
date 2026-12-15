@@ -30,6 +30,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         popup = Popup(engine: engine, settings: settings)
+        engine.perform(background: true, { _, env in try TopicSkill.install(environment: env) }) {
+            if case .failure(let error) = $0 { NSLog("CCS topic skill: %@", error.localizedDescription) }
+        }
+        engine.perform(background: true, { service, _ in
+            for key in try service.topicLibrary.load().pendingKeys { try service.scheduleTopicFiling(key) }
+        }) { if case .failure(let error) = $0 { NSLog("CCS topic recovery: %@", error.localizedDescription) } }
+        terminalPopup.filing.engine = engine
+        terminalPopup.filing.onBrowse = { [weak self] topic in
+            guard let self else { return }
+            self.terminalPopup.collapse(restoreFocus: false); self.popup.show(); self.popup.openTopic(topic)
+        }
+        terminalPopup.filing.onChange = { [weak self] session, catalog in
+            self?.terminalPopup.reflectTopic(session, catalog: catalog)
+            self?.popup.topicChanged(session, catalog: catalog)
+        }
+        popup.onTopicChange = { [weak self] session, catalog in self?.terminalPopup.reflectTopic(session, catalog: catalog) }
+        terminalPopup.onUnresolvedSession = { [weak self] in
+            guard let self, self.terminals.supported(bundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) != nil else { return }
+            self.popup.show()
+        }
+        terminalPopup.onFocusSession = { [weak self] session, tab in
+            self?.engine.perform({ service, _ in
+                let candidates = try service.collect(days: 0, provider: .all)
+                try service.focusTerminalTarget(TerminalSwitchTarget(session: session, tab: tab), sessions: candidates)
+            }) { if case .failure(let error) = $0 { showError(error) } }
+        }
         terminalPopup.onBrowseFiles = { [weak self] session in self?.popup.showFiles(for: session) }
         terminalPopup.onShowSessions = { [weak self] anchor in self?.showSessionOverview(anchor: anchor) }
         terminalPopup.onChromeReport = { [weak self] anchor in
@@ -89,8 +115,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { completion(nil); return }
             self.engine.perform(background: true, { service, env in
                 let enabled = Settings.load().resolvingProviders(environment: env).enabledProviders
-                return try service.session(inTerminalTab: tab, enabledProviders: enabled)
-            }) { result in completion(try? result.get()) }
+                return (try service.session(inTerminalTab: tab, enabledProviders: enabled), try? service.topicLibrary.load())
+            }) { result in
+                guard case .success(let (session, catalog)) = result else { completion(nil); return }
+                self.terminalPopup.cachedCatalog = catalog
+                completion(session)
+            }
         }, show: { [weak self] session, tab in
             self?.terminalPopup.show(session, tab: tab)
         },

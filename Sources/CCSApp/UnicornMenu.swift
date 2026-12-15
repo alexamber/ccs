@@ -3,6 +3,12 @@ import AppKit
 /// Unicorn clicks put the content in the launcher's expanding panel. The
 /// keyboard switcher's menu-bar anchor still uses a native popover.
 final class UnicornMenu: NSObject, NSPopoverDelegate {
+    final class Card: NSView {
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.windowBackgroundColor.withAlphaComponent(1).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 16, yRadius: 16).fill()
+        }
+    }
     // Only the header makes room for the unicorn in an expanded card.
     static let headerIconSize: CGFloat = 24
     static let headerClearance = headerIconSize + 12

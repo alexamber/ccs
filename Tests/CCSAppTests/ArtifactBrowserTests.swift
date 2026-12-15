@@ -68,8 +68,10 @@ final class ArtifactBrowserTests: XCTestCase {
     func testPickerFollowsSelectionAndRoutesFileKeyboardActions() throws {
         _ = NSApplication.shared
         var opened = [String]()
-        let browser = ArtifactBrowser(loader: { folder, done in done(ArtifactSnapshot(files: [self.file(folder)])) },
-                                      opener: { opened.append($0.url.path); return true })
+        let browser = ArtifactBrowser(sharedSearch: true, loader: { folder, done in
+            let second = SessionArtifact(url: URL(fileURLWithPath: folder + "/notes.md"), relativePath: "notes.md", modifiedAt: Date())
+            done(ArtifactSnapshot(files: [self.file(folder), second]))
+        }, opener: { opened.append($0.url.path); return true })
         let sessions = [Session(id: "a", cwd: "/a", mtime: Date().timeIntervalSince1970, title: "First project"),
                         Session(id: "b", cwd: "/b", mtime: Date().timeIntervalSince1970, title: "Second project")]
         let popup = Popup(engine: Engine(environment: { [:] }), settings: Settings(),
@@ -94,11 +96,11 @@ final class ArtifactBrowserTests: XCTestCase {
         search.stringValue = "project"
         popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
         settle()
-        XCTAssertFalse(browser.isGlobalSearch)
-        XCTAssertEqual(browser.files.first?.url.lastPathComponent, "report.html")
-        popup.toggleFileScope(); settle()
         XCTAssertTrue(browser.isGlobalSearch)
         XCTAssertTrue(browser.files.isEmpty)
+        popup.toggleFileScope(); settle()
+        XCTAssertFalse(browser.isGlobalSearch)
+        XCTAssertEqual(browser.files.first?.url.lastPathComponent, "report.html")
         let previous = popup.selected?.id
         popup.move(1); settle()
         XCTAssertEqual(search.stringValue, "project")
@@ -110,12 +112,20 @@ final class ArtifactBrowserTests: XCTestCase {
         XCTAssertTrue(popup.handle(key(124, window: popup.panel)))
         let fileTable = popup.panel.firstResponder
         XCTAssertTrue(fileTable is NSTableView)
+        fileTable?.keyDown(with: key(49, window: popup.panel))
+        let preview = try XCTUnwrap(popup.panel.contentView!.subviews.compactMap { $0 as? FilePreview }.first)
+        XCTAssertEqual(preview.file.name, "report.html")
+        XCTAssertTrue(popup.handle(key(124, window: popup.panel)))
+        XCTAssertEqual(preview.file.name, "notes.md")
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(popup.handle(key(53, window: popup.panel)))
+        XCTAssertTrue(popup.panel.firstResponder === fileTable)
         fileTable?.keyDown(with: key(123, window: popup.panel))
         XCTAssertFalse(popup.panel.firstResponder === fileTable, "Left returns to the session list")
         XCTAssertTrue(popup.handle(key(124, window: popup.panel)))
         XCTAssertFalse(popup.handle(key(36, window: popup.panel)), "The picker must not activate a session while its files have focus")
         popup.panel.firstResponder?.keyDown(with: key(36, window: popup.panel))
-        XCTAssertEqual(opened, [browser.files[0].url.path])
+        XCTAssertEqual(opened, [browser.files[1].url.path])
         XCTAssertFalse(popup.panel.isVisible)
     }
 

@@ -5,10 +5,14 @@ public struct TerminalSwitchTarget {
     public let tab: TerminalTabSnapshot
     public let processID: Int32?
     public var key: String { session?.key ?? "terminal:\(tab.terminalID):\(tab.paneID):\(processID ?? 0)" }
-    public var title: String { session?.terminalTitle ?? "Codex tab" }
+    public var title: String {
+        if let session { return session.terminalTitle }
+        let label = tab.matchingTitle
+        return label.isEmpty ? "Codex tab" : "Codex tab · " + label
+    }
     public var subtitle: String {
-        session.map { $0.provider.title + " · " + shortPath($0.cwd) }
-            ?? "Conversation unconfirmed · " + tab.tty.replacingOccurrences(of: "/dev/", with: "")
+        guard let session else { return "Conversation unconfirmed · " + tab.tty.replacingOccurrences(of: "/dev/", with: "") }
+        return [session.topic?.name, shortPath(session.cwd).nonempty].compactMap { $0 }.joined(separator: " · ")
     }
     public init(session: Session?, tab: TerminalTabSnapshot, processID: Int32? = nil) {
         self.session = session; self.tab = tab; self.processID = processID

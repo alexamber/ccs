@@ -195,6 +195,8 @@ final class TerminalSessionPopupTests: XCTestCase {
         XCTAssertEqual(popup.phase, .expanded)
         XCTAssertTrue(popup.panel.canBecomeKey)
         XCTAssertTrue(popup.filePopover.isShown)
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        popup.reflectTopic(session, catalog: try TopicLibrary(environment: ["HOME": home.path]).load())
         let loaded = expectation(description: "file list loaded")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { loaded.fulfill() }
         wait(for: [loaded], timeout: 2)
@@ -206,6 +208,20 @@ final class TerminalSessionPopupTests: XCTestCase {
         let filesFrame = browser.convert(browser.bounds, to: popup.panel.contentView)
         XCTAssertEqual(filesFrame.minX, popup.panel.frame.width - filesFrame.maxX, accuracy: 1)
         try capture(popup, name: "terminal-popup")
+        let library = TopicLibrary(environment: ["HOME": home.path])
+        defer { try? FileManager.default.removeItem(at: home) }
+        let shortTopic = try library.create("s5")
+        session.cwd = shortTopic.folder
+        session.title = "Investigate build errors"
+        popup.collapse(restoreFocus: false)
+        popup.show(session, tab: tab(1))
+        popup.expand()
+        popup.reflectTopic(session, catalog: try library.load())
+        settle()
+        popup.panel.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(popup.filing.title, shortTopic.name)
+        XCTAssertLessThan(popup.filing.bounds.width, 80)
+        try capture(popup, name: "filed-topic")
         popup.contextEnded(.disabled)
         XCTAssertFalse(popup.panel.isVisible)
         XCTAssertTrue(browser.files.count == 3)

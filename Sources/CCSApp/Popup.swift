@@ -1,7 +1,7 @@
 import AppKit
 import CCSCore
 
-final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     let panel: PickerPanel
     let engine: Engine
     let artifactBrowser: ArtifactBrowser
@@ -12,17 +12,37 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
     var onSettings: (() -> Void)?
     var onSave: ((Settings) throws -> Void)?
     private let search = NSSearchField(), table = NSTableView(), scroll = NSScrollView()
-    private let fileScope = NSButton(title: "Search files across sessions", target: nil, action: nil)
-    private var searchingAllFolders = false
-    private var reportOnlyKeys = Set<String>()
+    private let scopeButton = NSButton()
+    private let createButton = NSButton(title: "Create topic", target: nil, action: nil)
+    private let topics = PickerTopics()
+    private let topicDivider = NSBox()
+    private let compactTopics = NSPopUpButton()
+    private var filingSession: Session?
+    private(set) var chooser: TopicChooser?
+    private var filingPopover: NSPopover?
+    private var suggestionSession: Session?
+    private var suggestionFolders: [SessionTopic] = []
+    private var feedback = ""
+    private var undoAction: (session: Session, choice: PickerTopics.Choice)?
+    private var noticeTimer: Timer?
+    private let undo = NSButton(title: "Undo", target: nil, action: nil)
+    private let newButton = NSButton(title: "New session", target: nil, action: nil)
+    private var suggested: SessionTopic?
+    private var suggestionRequest: Operation?
+    private var filingBusy = false
+    private var preview: FilePreview?
+    private var previousQuery = ""
+    private var previousSelection: String?
+    var onTopicChange: ((Session, TopicCatalog) -> Void)?
+    private var topicScope: SessionTopic?
+    private var topicCatalog: TopicCatalog?
+    private var fileScope: NSButton { artifactBrowser.scopeButton }
     private var explicitFolder = false
     private var artifactWidth: NSLayoutConstraint!
-    private let views = NSSegmentedControl(labels: ["Recent", "Folders"], trackingMode: .selectOne, target: nil, action: nil)
-    private let ranges = NSSegmentedControl(labels: ["1d", "3d", "7d", "30d", "All"], trackingMode: .selectOne, target: nil, action: nil)
+    private let grouping = NSSegmentedControl(labels: ["Recent", "Folders"], trackingMode: .selectOne, target: nil, action: nil)
     private let providers = NSSegmentedControl(labels: ProviderFilter.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+    private let ranges = NSPopUpButton()
     private let newProvider = NSPopUpButton()
-    private let newProviderValue = NSTextField(labelWithString: "")
-    private let keys = NSTextField(labelWithString: "⇧↵ New here   ⌃⇥ Recent / Folders   ⌘N New")
     private let shortcuts = NSButton(title: "Shortcuts", target: nil, action: nil)
     private var shortcutsPopover: NSPopover?
     private let count = NSTextField(labelWithString: ""), message = NSTextField(labelWithString: "")
@@ -30,6 +50,9 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
     private var sessions = [Session](), rows = [SessionRow](), timer: Timer?, monitor: Any?
     private var generation = 0, loading = false, asking = false
     private var reloading = false
+    private var rowStatus = [String: Bool]()
+    private var displayedRecent: Bool?
+    private var displayedMinute = -1
     private var wantsFileFocus = false
     private var hasLoaded = false
     private var finishedKeys = Set<String>()
@@ -53,11 +76,11 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
          loadHistory: ((@escaping (Result<HistorySnapshot, Error>) -> Void) -> Void)? = nil,
          artifactBrowser: ArtifactBrowser? = nil, reportLoader: ReportSearch.Loader? = nil) {
         self.engine = engine; self.settings = settings
-        self.artifactBrowser = artifactBrowser ?? ArtifactBrowser()
+        self.artifactBrowser = artifactBrowser ?? ArtifactBrowser(sharedSearch: true)
         self.reportSearch = ReportSearch(load: reportLoader ?? engine.loadReportReferences)
         self.loadHistory = loadHistory ?? engine.loadHistory
         days = settings.defaultDays; recent = !settings.folders
-        panel = PickerPanel(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 560), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel = PickerPanel(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 594), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
         drafts.onUpdate = { [weak self] in
             guard let self else { return }
@@ -70,7 +93,7 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
         panel.becomesKeyOnlyIfNeeded = false; panel.title = "CCS session picker"
-        let background = NSVisualEffectView(); background.material = .popover; background.state = .active
+        let background = PickerSurface()
         background.wantsLayer = true; background.layer?.cornerRadius = 14; background.layer?.masksToBounds = true
         panel.contentView = background
         let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
@@ -79,63 +102,87 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
             stack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -20),
             stack.topAnchor.constraint(equalTo: background.topAnchor, constant: 20),
             stack.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -16)])
-        search.placeholderString = "Search sessions and files"; search.font = .systemFont(ofSize: 17)
+        search.placeholderString = "Search sessions, topics and files"; search.font = .systemFont(ofSize: 17)
         search.delegate = self; search.sendsSearchStringImmediately = true
-        search.setAccessibilityLabel("Search sessions and artifact filenames")
+        search.setAccessibilityLabel("Search sessions, topics and artifact filenames")
         fileScope.target = self; fileScope.action = #selector(toggleFileScope)
-        fileScope.controlSize = .small; fileScope.isHidden = true
+        fileScope.controlSize = .small; fileScope.isHidden = true; fileScope.isBordered = false
+        fileScope.image = NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: "Switch file scope")
+        fileScope.imagePosition = .imageOnly
         search.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let searchRow = NSStackView(views: [search, fileScope]); searchRow.alignment = .centerY
+        scopeButton.target = self; scopeButton.action = #selector(leaveTopic); scopeButton.controlSize = .small
+        scopeButton.isHidden = true; scopeButton.toolTip = "Back to search results (Esc)"
+        createButton.toolTip = "Create a topic with the name in the search field"
+        createButton.controlSize = .small; createButton.target = self; createButton.action = #selector(createTopic)
+        createButton.isHidden = true
+        let searchRow = NSStackView(views: [scopeButton, search, createButton]); searchRow.alignment = .centerY
         stack.addArrangedSubview(searchRow); searchRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        let bar = NSStackView(); bar.spacing = 10
-        views.toolTip = "Recent: newest sessions first. Folders: group sessions by project folder. Switch with Control-Tab."
-        views.target = self; views.action = #selector(changeView); views.selectedSegment = recent ? 0 : 1
-        ranges.target = self; ranges.action = #selector(changeRange); ranges.selectedSegment = dateWindows.firstIndex(of: days) ?? 2
-        views.setAccessibilityLabel("Session grouping"); ranges.setAccessibilityLabel("Date range")
+        let bar = NSStackView(); bar.spacing = 8
+        ranges.addItems(withTitles: dateWindows.map { $0 == 0 ? "All dates" : $0 == 1 ? "Last day" : "Last " + String($0) + " days" })
+        ranges.controlSize = .small; ranges.font = .systemFont(ofSize: 11)
+        ranges.target = self; ranges.action = #selector(changeRange); ranges.selectItem(at: dateWindows.firstIndex(of: days) ?? 2)
+        ranges.setAccessibilityLabel("Date range")
+        grouping.target = self; grouping.action = #selector(changeView)
+        grouping.setAccessibilityLabel("Session grouping"); grouping.toolTip = "Switch Recent / Folders (⌃⇥)"
         providers.target = self; providers.action = #selector(changeProvider)
-        providers.selectedSegment = ProviderFilter.allCases.firstIndex(of: settings.providerFilter) ?? 0
-        providers.isHidden = settings.enabledProviders.count == 1
         providers.setAccessibilityLabel("Session provider"); providers.toolTip = "⌘1 All · ⌘2 Claude · ⌘3 Codex"
+        updateFilters()
         count.font = .systemFont(ofSize: 11); count.textColor = .secondaryLabelColor
-        bar.addArrangedSubview(views); bar.addArrangedSubview(providers); bar.addArrangedSubview(ranges)
-        let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal); bar.addArrangedSubview(spacer)
-        for control in [views, providers, ranges] { control.controlSize = .small; control.font = .systemFont(ofSize: 11) }
-        bar.spacing = 8
+        compactTopics.controlSize = .small; compactTopics.setAccessibilityLabel("Browse topic")
+        compactTopics.target = self; compactTopics.action = #selector(chooseCompactTopic); compactTopics.isHidden = true
+        bar.addArrangedSubview(compactTopics)
+        for control in [grouping, providers] {
+            control.controlSize = .small; control.font = .systemFont(ofSize: 11)
+            bar.addArrangedSubview(control)
+        }
+        let toolbarSpace = NSView()
+        toolbarSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        bar.addArrangedSubview(toolbarSpace)
+        newButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+        newButton.imagePosition = .imageLeading; newButton.bezelStyle = .rounded
+        newButton.toolTip = "Start a new session (⌘N)"
+        newButton.target = self; newButton.action = #selector(newInScope)
+        bar.addArrangedSubview(newButton)
+        stack.addArrangedSubview(bar)
+        bar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("session")))
         table.headerView = nil; table.backgroundColor = .clear; table.style = .fullWidth
-        table.dataSource = self; table.delegate = self; table.target = self; table.doubleAction = #selector(clicked)
+        table.dataSource = self; table.delegate = self; table.target = self; table.action = #selector(browseSessionFiles); table.doubleAction = #selector(clicked)
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle; table.intercellSpacing = NSSize(width: 0, height: 2)
         table.setAccessibilityLabel("Claude Code and Codex sessions")
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         let sectionTitle = NSTextField(labelWithString: "Sessions")
         sectionTitle.font = .systemFont(ofSize: 12, weight: .semibold)
         let headingSpace = NSView(); headingSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let sectionHeading = NSStackView(views: [sectionTitle, count, headingSpace]); sectionHeading.spacing = 8
+        let sectionHeading = NSStackView(views: [sectionTitle, count, headingSpace, ranges]); sectionHeading.spacing = 8
         sectionTitle.setContentHuggingPriority(.required, for: .horizontal)
         count.setContentHuggingPriority(.required, for: .horizontal)
-        let header = NSView()
-        for view in [sectionHeading, bar] {
-            view.translatesAutoresizingMaskIntoConstraints = false; header.addSubview(view)
-            view.leadingAnchor.constraint(equalTo: header.leadingAnchor).isActive = true
-            view.trailingAnchor.constraint(equalTo: header.trailingAnchor).isActive = true
+        sectionHeading.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        topics.onPick = { [weak self] choice in
+            if let topic = choice.topic { self?.openTopic(topic) }
+            else if choice == .all { self?.leaveTopic() }
         }
-        NSLayoutConstraint.activate([header.heightAnchor.constraint(equalToConstant: 44),
-            sectionHeading.topAnchor.constraint(equalTo: header.topAnchor), bar.bottomAnchor.constraint(equalTo: header.bottomAnchor)])
-        let left = NSStackView(views: [header, scroll]); left.orientation = .vertical; left.alignment = .leading; left.spacing = 8
-        header.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
+        let left = NSStackView(views: [sectionHeading, scroll]); left.orientation = .vertical; left.alignment = .leading; left.spacing = 8
+        sectionHeading.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
         scroll.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
-        let divider = NSBox(); divider.boxType = .separator
-        divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
-        let body = NSStackView(views: [left, divider, self.artifactBrowser]); body.orientation = .horizontal; body.alignment = .top; body.spacing = 16
+        topicDivider.boxType = .separator
+        topicDivider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        let fileDivider = NSBox(); fileDivider.boxType = .separator
+        fileDivider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        let body = NSStackView(views: [topics, topicDivider, left, fileDivider, self.artifactBrowser]); body.orientation = .horizontal; body.alignment = .top; body.spacing = 10
         stack.addArrangedSubview(body); body.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         body.heightAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
         left.heightAnchor.constraint(equalTo: body.heightAnchor).isActive = true
-        divider.heightAnchor.constraint(equalTo: body.heightAnchor).isActive = true
-        scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 340).isActive = true
-        artifactWidth = self.artifactBrowser.widthAnchor.constraint(equalToConstant: 320)
+        topicDivider.heightAnchor.constraint(equalTo: body.heightAnchor).isActive = true
+        fileDivider.heightAnchor.constraint(equalTo: body.heightAnchor).isActive = true
+        topics.heightAnchor.constraint(equalTo: body.heightAnchor).isActive = true
+        let topicWidth = topics.widthAnchor.constraint(equalTo: body.widthAnchor, multiplier: 0.17)
+        topicWidth.isActive = true
+        artifactWidth = self.artifactBrowser.widthAnchor.constraint(equalToConstant: 280)
         artifactWidth.isActive = true
         self.artifactBrowser.heightAnchor.constraint(equalTo: body.heightAnchor).isActive = true
         self.artifactBrowser.onBack = { [weak self] in guard let self else { return }; self.panel.makeFirstResponder(self.table) }
+        self.artifactBrowser.onPreview = { [weak self] in self?.showPreview($0) }
         self.artifactBrowser.onOpened = { [weak self] in self?.hide(restoreFocus: false) }
         self.artifactBrowser.onLoaded = { [weak self] _ in
             guard let self, self.wantsFileFocus else { return }
@@ -146,19 +193,18 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         NSLayoutConstraint.activate([empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor), empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)])
         message.font = .systemFont(ofSize: 11); message.textColor = .secondaryLabelColor
         message.lineBreakMode = .byTruncatingTail; message.setAccessibilityLabel("Session status")
-        stack.addArrangedSubview(message); message.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         let footer = NSStackView(); footer.spacing = 8
-        newProvider.addItems(withTitles: Provider.allCases.map { "New: " + $0.title })
-        newProvider.selectItem(at: Provider.allCases.firstIndex(of: settings.newProvider) ?? 0)
+        message.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        footer.addArrangedSubview(message)
+        undo.isBordered = false; undo.contentTintColor = .controlAccentColor
+        undo.target = self; undo.action = #selector(undoLastFiling); undo.isHidden = true
+        footer.addArrangedSubview(undo)
         newProvider.controlSize = .small; newProvider.font = .systemFont(ofSize: 11)
         newProvider.target = self; newProvider.action = #selector(changeNewProvider)
-        newProvider.setAccessibilityLabel("Provider for new dated sessions")
-        newProvider.toolTip = "Used by ⌘N and \(settings.hotkeyLabel) again. ⇧↵ uses the selected row’s provider."
-        footer.addArrangedSubview(newProvider)
-        newProviderValue.font = .systemFont(ofSize: 11, weight: .medium)
-        footer.addArrangedSubview(newProviderValue)
-        keys.font = .systemFont(ofSize: 10); keys.textColor = .secondaryLabelColor
-        footer.addArrangedSubview(keys)
+        newProvider.setAccessibilityLabel("Provider for new sessions")
+        newProvider.toolTip = "Provider for the next new session (⌘⇧N)"
+        bar.addArrangedSubview(newProvider)
+        configureNewProvider()
         shortcuts.target = self; shortcuts.action = #selector(showShortcuts)
         shortcuts.isBordered = false; shortcuts.font = .systemFont(ofSize: 10)
         shortcuts.contentTintColor = .secondaryLabelColor
@@ -170,8 +216,19 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         let footerDivider = NSBox(); footerDivider.boxType = .separator
         stack.addArrangedSubview(footerDivider); footerDivider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         stack.addArrangedSubview(footer); footer.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        panel.onFocusChange = { [weak self] in
+            guard let self else { return }
+            self.table.selectedRowIndexes.forEach { self.table.rowView(atRow: $0, makeIfNecessary: false)?.needsDisplay = true }
+            self.artifactBrowser.redrawSelection()
+            self.updateFooter()
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isVisible, !self.asking else { return event }
+
+            if self.filingPopover?.isShown == true {
+                if event.keyCode == 53 { self.endFiling(); return nil }
+                return event
+            }
             if self.shortcutsPopover?.isShown == true {
                 if event.keyCode == 53 || (event.keyCode == 44 && event.modifierFlags.contains(.command)) {
                     self.shortcutsPopover?.close(); return nil
@@ -184,29 +241,37 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
     }
     deinit { if let monitor { NSEvent.removeMonitor(monitor) }; timer?.invalidate() }
     func apply(_ settings: Settings) {
-        let sourcesChanged = self.settings.enabledProviders != settings.enabledProviders
-        if sourcesChanged { generation += 1; terminalTargets = nil; terminalStatusCurrent = false }
+        let sourcesChanged = self.settings.enabledProviders != settings.enabledProviders || self.settings.topicsDirectory != settings.topicsDirectory
+        if sourcesChanged { endFiling(); generation += 1; terminalTargets = nil; terminalStatusCurrent = false }
         if self.settings.defaultDays != settings.defaultDays { days = settings.defaultDays }
         if self.settings.folders != settings.folders { recent = !settings.folders }
         self.settings = settings
-        search.placeholderString = "Search sessions and files"
+        search.placeholderString = topicScope.map { "Search in " + $0.name } ?? "Search sessions, topics and files"
         table.setAccessibilityLabel(settings.enabledProviders.map(\.title).joined(separator: " and ") + " sessions")
-        views.selectedSegment = recent ? 0 : 1
-        ranges.selectedSegment = dateWindows.firstIndex(of: days) ?? 2
-        providers.selectedSegment = ProviderFilter.allCases.firstIndex(of: settings.providerFilter) ?? 0
-        providers.isHidden = settings.enabledProviders.count == 1
-        for (index, filter) in ProviderFilter.allCases.enumerated() {
-            providers.setEnabled(filter == .all || settings.enabledProviders.contains(where: { filter.includes($0) }), forSegment: index)
-        }
-        newProvider.removeAllItems(); newProvider.addItems(withTitles: settings.enabledProviders.map { "New: " + $0.title })
-        newProvider.selectItem(at: settings.enabledProviders.firstIndex(of: settings.newProvider) ?? 0)
-        newProvider.isEnabled = settings.enabledProviders.count > 1
-        newProvider.isHidden = settings.enabledProviders.count == 1
-        newProviderValue.isHidden = settings.enabledProviders.count > 1
-        newProviderValue.stringValue = "New: " + settings.newProvider.title
+        ranges.selectItem(at: dateWindows.firstIndex(of: days) ?? 2)
+        updateFilters()
+        configureNewProvider()
         shortcutsPopover?.close()
         if panel.isVisible { reload() }
         if sourcesChanged { refresh() }
+    }
+    private func updateCompactTopics() {
+        let topics = topicCatalog?.topics ?? []
+        let names = ["All sessions"] + topics.map(\.name)
+        if compactTopics.itemTitles != names {
+            compactTopics.removeAllItems(); compactTopics.addItems(withTitles: names)
+        }
+        compactTopics.selectItem(at: topicScope.flatMap { topics.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+    }
+    @objc private func chooseCompactTopic() {
+        let index = compactTopics.indexOfSelectedItem - 1
+        if let topics = topicCatalog?.topics, topics.indices.contains(index) { openTopic(topics[index]) }
+        else { leaveTopic() }
+    }
+    private func configureNewProvider() {
+        newProvider.removeAllItems(); newProvider.addItems(withTitles: settings.enabledProviders.map(\.title))
+        newProvider.selectItem(at: settings.enabledProviders.firstIndex(of: settings.newProvider) ?? 0)
+        newProvider.isHidden = settings.enabledProviders.count < 2
     }
     func show(repeatedHotkey: Bool = false) {
         guard !launching else { return }
@@ -217,11 +282,16 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         // Keep the last snapshot searchable while fresh metadata is collected.
         // Cached conversation metadata does not establish that its tab is still open.
         terminalStatusCurrent = false
-        searchingAllFolders = false; search.stringValue = ""; reload()
+        topicScope = nil; scopeButton.isHidden = true; previousQuery = ""; previousSelection = nil
+        search.placeholderString = "Search sessions, topics and files"; explicitFolder = false
+        search.stringValue = ""; reload()
         let point = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
         let f = screen.visibleFrame
-        panel.setContentSize(NSSize(width: min(1000, f.width - 32), height: min(560, f.height - 50)))
+        panel.setContentSize(NSSize(width: min(1080, f.width - 32), height: min(594, f.height - 50)))
+        let compact = panel.frame.width < 820
+        topics.isHidden = compact; topicDivider.isHidden = compact; compactTopics.isHidden = !compact
+        if compact { updateCompactTopics() }
         let size = panel.frame.size
         panel.setFrameOrigin(NSPoint(x: f.midX - size.width / 2,
                                      y: max(f.minY + 16, f.maxY - f.height * 0.18 - size.height)))
@@ -237,8 +307,11 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         guard panel.isVisible, !asking else { return }
         let wasActive = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
         shortcutsPopover?.close()
+        closePreview(); endFiling()
         panel.orderOut(nil); timer?.invalidate(); timer = nil
         artifactBrowser.cancel(); reportSearch.stop(); drafts.clear()
+        suggestionRequest?.cancel(); suggestionSession = nil; suggested = nil
+        clearNotice()
         if restoreFocus && wasActive {
             if let previousApplication { previousApplication.activate(options: []) }
             else { NSApp.hide(nil) }
@@ -247,10 +320,12 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         wantsFileFocus = false
     }
     func showFiles(for session: Session) {
+        endFiling(); closePreview()
+        topicScope = nil; scopeButton.isHidden = true; search.placeholderString = "Search sessions, topics and files"
         if !sessions.contains(where: { $0.key == session.key }) { sessions.append(session) }
         if !settings.providerFilter.includes(session.provider) {
             settings.providerFilter = ProviderFilter(rawValue: session.provider.rawValue) ?? .all
-            providers.selectedSegment = ProviderFilter.allCases.firstIndex(of: settings.providerFilter) ?? 0
+            updateFilters()
         }
         show(); search.stringValue = ""; reload()
         if let row = rows.firstIndex(where: { $0.session?.key == session.key }) { select(row) }
@@ -258,15 +333,14 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         artifactBrowser.show(folder: session.cwd, refresh: true)
     }
     func owns(_ window: NSWindow) -> Bool {
-        window === panel || window === shortcutsPopover?.contentViewController?.view.window
+        window === panel || window === shortcutsPopover?.contentViewController?.view.window || window === filingPopover?.contentViewController?.view.window
     }
     func windowDidResignKey(_ notification: Notification) {
-        if shortcutsPopover?.isShown != true { hide(restoreFocus: false) }
+        if shortcutsPopover?.isShown != true && filingPopover == nil { hide(restoreFocus: false) }
     }
     func refresh() {
         guard !loading else { return }; loading = true
         refreshError = nil
-        if panel.isVisible { reload() }
         let request = generation
         loadHistory { [weak self] result in
             guard let self else { return }; self.loading = false
@@ -276,6 +350,16 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
             switch result {
             case .success(let payload):
                 self.sessions = payload.sessions; self.issues = payload.issues
+                if let target = self.filingSession,
+                   payload.topicCatalog?.topics != self.topicCatalog?.topics ||
+                    payload.sessions.first(where: { $0.key == target.key }).map({ $0.topic != target.topic }) ?? true {
+                    self.endFiling()
+                }
+                self.topicCatalog = payload.topicCatalog
+                if let scope = self.topicScope, let catalog = payload.topicCatalog, !catalog.topics.contains(scope) {
+                    self.topicScope = nil; self.scopeButton.isHidden = true
+                    self.search.placeholderString = "Search sessions, topics and files"
+                }
                 self.terminalTargets = payload.terminalTargets
                 self.terminalStatusCurrent = payload.terminalTargets != nil
                 self.terminalInventoryComplete = payload.terminalInventoryComplete
@@ -292,24 +376,28 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         reloading = true
         defer { reloading = false; if panel.isVisible { updateArtifacts() } }
         let keep = selected?.key
+        let previousRows = rows, previousEvidence = evidence
         let cutoff = days == 0 ? 0 : Date().timeIntervalSince1970 - Double(days) * 86400
-        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let scoped = sessions.filter { settings.enabledProviders.contains($0.provider) && settings.providerFilter.includes($0.provider) }
-        rows = sessionRows(scoped.filter { (terminalStatusCurrent && terminalTargets?[$0.key] != nil) || $0.mtime >= cutoff },
-                           query: search.stringValue, recent: recent, tree: false)
-        evidence.removeAll(keepingCapacity: true); reportOnlyKeys.removeAll(keepingCapacity: true)
+        let sessionQuery = search.stringValue
+        let query = sessionQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scoped = sessions.filter { settings.enabledProviders.contains($0.provider) && settings.providerFilter.includes($0.provider) && (topicScope == nil || $0.topic == topicScope) }
+        rows = sessionRows(scoped.filter { topicScope != nil || (terminalStatusCurrent && terminalTargets?[$0.key] != nil) || $0.mtime >= cutoff },
+                           query: sessionQuery, recent: recent, tree: false, includeTopicNames: false)
+        evidence.removeAll(keepingCapacity: true)
         if panel.isVisible, !query.isEmpty {
             reportSearch.search(scoped)
             let ordinary = Set(rows.compactMap { $0.session?.key })
             var related = [(session: Session, action: ReportReference.Action)]()
             for session in scoped {
-                let hits = reportSearch.matches(query, for: session)
+                var hits = reportSearch.matches(query, for: session)
+                if !query.contains("/"), let topic = session.topic, topic.name.localizedStandardContains(query) {
+                    hits = hits.filter { !$0.path.hasPrefix(topic.folder + "/") || String($0.path.dropFirst(topic.folder.count)).localizedStandardContains(query) }
+                }
                 guard let best = hits.first else { continue }
                 evidence[session.key] = hits
                 if !ordinary.contains(session.key) { related.append((session, best.action)) }
             }
             if !related.isEmpty {
-                reportOnlyKeys = Set(related.map { $0.session.key })
                 rows.append(SessionRow(label: "Sessions referencing matching files · all dates"))
                 related.sort {
                     $0.action == $1.action ? $0.session.mtime > $1.session.mtime : $0.action.rawValue < $1.action.rawValue
@@ -318,44 +406,78 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
             }
         } else { reportSearch.stop() }
         let sessionCount = rows.filter { $0.session != nil }.count
-        table.reloadData(); count.stringValue = "\(sessionCount) \(sessionCount == 1 ? "session" : "sessions")"
-        empty.isHidden = rows.contains { $0.session != nil }; empty.stringValue = search.stringValue.isEmpty ? "No sessions in this range" : "No sessions match"
+        let matches = (topicCatalog?.topics ?? []).filter { topicScope != nil || query.isEmpty || $0.name.localizedStandardContains(query) }
+        if !compactTopics.isHidden { updateCompactTopics() }
+        let choices: [PickerTopics.Choice] = [.all] + matches.map { .topic($0, detail: "") }
+        topics.display(choices, filing: false, highlight: topicScope,
+                       selectFirst: topicScope == nil && !query.isEmpty && sessionCount == 0)
+        createButton.isHidden = topicScope != nil || query.isEmpty || !matches.isEmpty || sessionCount > 0
+        ranges.isEnabled = topicScope == nil
+        ranges.selectItem(at: dateWindows.firstIndex(of: topicScope == nil ? days : 0) ?? 2)
+        let nextStatus = Dictionary(rows.compactMap { row -> (String, Bool)? in
+            guard let s = row.session, let status = terminalOpen(for: s) else { return nil }
+            return (s.key, status)
+        }, uniquingKeysWith: { first, _ in first })
+        let minute = Int(Date().timeIntervalSince1970 / 60)
+        let samePositions = rows.count == previousRows.count && zip(previousRows, rows).allSatisfy {
+            $0.session?.key == $1.session?.key && $0.label == $1.label
+        }
+        if !samePositions || displayedRecent != recent {
+            table.reloadData()
+        } else {
+            let changed = IndexSet(rows.indices.filter { i in
+                guard let key = rows[i].session?.key else { return false }
+                let ageChanged = minute != displayedMinute && rows[i].session.map {
+                    ageString($0.mtime) != ageString($0.mtime, now: Double(displayedMinute * 60))
+                } == true
+                return previousRows[i] != rows[i] || ageChanged || nextStatus[key] != rowStatus[key] || previousEvidence[key] != evidence[key]
+            })
+            if !changed.isEmpty { table.reloadData(forRowIndexes: changed, columnIndexes: [0]) }
+        }
+        rowStatus = nextStatus; displayedMinute = minute; displayedRecent = recent
+        count.stringValue = String(sessionCount)
+        empty.isHidden = rows.contains { $0.selectable }; empty.stringValue = search.stringValue.isEmpty ? "No sessions in this range" : "No sessions match"
         if sessions.isEmpty, let installedProviders, installedProviders.isEmpty {
             empty.stringValue = "Install " + settings.enabledProviders.map { $0 == .claude ? "Claude Code" : "Codex" }.joined(separator: " or ") + " to get started"
         }
         if !hasLoaded { empty.stringValue = refreshError == nil ? "Loading sessions…" : "Couldn’t load sessions. Press ⌘R to retry." }
-        let warnings = issues.filter { settings.enabledProviders.contains($0.key) && settings.providerFilter.includes($0.key) }.sorted { $0.key.rawValue < $1.key.rawValue }.map(\.value)
-        message.stringValue = warnings.isEmpty ? "Refreshes every 5 seconds · \(settings.hotkeyLabel) again starts a new \(settings.newProvider.title) session" : warnings.joined(separator: " · ")
-        if let refreshError { message.stringValue = (hasLoaded ? "Showing previous results · " : "") + refreshError }
-        else if loading, hasLoaded { message.stringValue = "Updating sessions… · " + message.stringValue }
-        if reportSearch.searching { message.stringValue = "Searching session file references… · " + message.stringValue }
-        else if reportSearch.failed > 0 { message.stringValue = "File references unavailable for \(reportSearch.failed) sessions · " + message.stringValue }
         if hasLoaded, !query.isEmpty, sessionCount == 0 {
             empty.stringValue = reportSearch.searching ? "Searching session file references…" : "No matching session reference found"
         }
-        message.toolTip = message.stringValue
-        if let keep, let row = rows.firstIndex(where: { $0.session?.key == keep }) { select(row) }
-        else if let row = rows.firstIndex(where: { $0.session != nil }) { select(row) }
+        let selection = keep.flatMap { key in rows.firstIndex { $0.session?.key == key } } ?? rows.firstIndex { $0.selectable }
+        if let selection, table.selectedRow != selection { select(selection) }
+        updateSuggestion()
+        updateFooter()
     }
     private func updateArtifacts(refresh: Bool = false) {
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard preview == nil else { return }
+        if let topic = topicScope {
+            fileScope.isHidden = selected?.cwd == nil || selected?.cwd == topic.folder
+            fileScope.toolTip = explicitFolder ? "Show topic files" : "Show session files"
+            if explicitFolder, let session = selected { artifactBrowser.show(folder: session.cwd, refresh: refresh) }
+            else if topicScope != nil && !query.isEmpty { artifactBrowser.showSearch(query: query, folders: [topic.folder], topic: topic.name) }
+            else { artifactBrowser.show(folder: topic.folder, refresh: refresh) }
+            return
+        }
         fileScope.isHidden = query.isEmpty || selected == nil
-        let globalSearch = !query.isEmpty && (selected == nil || searchingAllFolders || (selected.map { reportOnlyKeys.contains($0.key) } == true && !explicitFolder))
-        fileScope.title = globalSearch ? "Show session files" : "Search files across sessions"
-        artifactWidth.constant = min(globalSearch ? 420 : 320, max(240, panel.frame.width - 503))
+        let globalSearch = !query.isEmpty && (selected == nil || !explicitFolder)
+        fileScope.toolTip = globalSearch ? "Show session files" : "Search files across sessions"
+        artifactWidth.constant = min(globalSearch ? 330 : 280, max(180, panel.frame.width * 0.29))
         if !globalSearch { artifactBrowser.show(folder: selected?.cwd, refresh: refresh) }
         else {
             // Date filters apply to conversation history. Global file search
             // includes all known folders for the selected providers.
             let folders = sessions.filter { settings.enabledProviders.contains($0.provider) && settings.providerFilter.includes($0.provider) }
                 .sorted { $0.mtime > $1.mtime }.map(\.cwd)
-            artifactBrowser.showSearch(query: query, folders: folders)
+            artifactBrowser.showSearch(query: query, folders: folders + (topicCatalog?.topics.map(\.folder) ?? []))
         }
     }
+    var selectedTopic: SessionTopic? { topicScope == nil && selected == nil && filingSession == nil ? topics.selected?.topic : nil }
     var selected: Session? { table.selectedRow >= 0 && table.selectedRow < rows.count ? rows[table.selectedRow].session : nil }
     func select(_ row: Int) { table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false); table.scrollRowToVisible(row) }
     func move(_ delta: Int) {
-        let choices = rows.indices.filter { rows[$0].session != nil }
+        let choices = rows.indices.filter { rows[$0].selectable }
         guard !choices.isEmpty else { return }
         let current = choices.firstIndex(of: table.selectedRow) ?? 0
         select(choices[min(max(0, current + delta), choices.count - 1)])
@@ -365,29 +487,42 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         let control = event.modifierFlags.contains(.control)
         let responder = panel.firstResponder
         let navigatingSessions = responder === table || responder === search || responder === search.currentEditor()
+        if let preview {
+            if event.keyCode == 53 || event.keyCode == 49 { closePreview(); return true }
+            if event.keyCode == 123 || event.keyCode == 124 {
+                preview.move(event.keyCode == 123 ? -1 : 1); return true
+            }
+            return false
+        }
         // Other controls retain their native arrows, Return, Tab and Shift-Tab.
         if [36, 76, 125, 126, 121, 116, 115, 119].contains(event.keyCode), (!navigatingSessions || !event.modifierFlags.intersection([.control, .option, .command]).isEmpty) { return false }
         switch event.keyCode {
-        case 53: hide()
+        case 53: if !search.stringValue.isEmpty { updateQuery("") } else if topicScope != nil { leaveTopic() } else { hide() }
+        case 17 where command: if let selected { beginFiling(selected) }
         case 36, 76:
-            if selected == nil, artifactBrowser.isGlobalSearch, !event.modifierFlags.contains(.shift) { artifactBrowser.openSelected() }
+            if topicScope == nil, !event.modifierFlags.contains(.shift), responder === search.currentEditor(),
+               let exact = topicCatalog?.named(search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                openTopic(exact); return true
+            }
+            if selected == nil, selectedTopic == nil, artifactBrowser.isGlobalSearch, !event.modifierFlags.contains(.shift) { artifactBrowser.openSelected() }
             else { activateSelected(fresh: event.modifierFlags.contains(.shift)) }
         case 125:
-            if selected == nil, artifactBrowser.isGlobalSearch { return artifactBrowser.focusFiles() }
-            move(1)
-        case 126: move(-1)
+            if selected == nil, selectedTopic == nil, artifactBrowser.isGlobalSearch { return artifactBrowser.focusFiles() }
+            if selectedTopic != nil { topics.move(1); updateArtifacts() } else { move(1) }
+        case 126: if selectedTopic != nil { topics.move(-1); updateArtifacts() } else { move(-1) }
         case 124 where !command && !control && !event.modifierFlags.contains(.option) && navigatingSessions:
             return artifactBrowser.focusFiles()
         case 121: move(10)
         case 116: move(-10)
         case 115: move(-rows.count)
         case 119: move(rows.count)
-        case 48 where control && !command: recent.toggle(); views.selectedSegment = recent ? 0 : 1; reload()
+        case 48 where control && !command: recent.toggle(); updateFilters(); reload()
         case 123 where command, 124 where command:
+            guard topicScope == nil else { return true }
             days = cycleWindow(days, step: event.keyCode == 124 ? 1 : -1)
-            ranges.selectedSegment = dateWindows.firstIndex(of: days) ?? 2; reload()
+            ranges.selectItem(at: dateWindows.firstIndex(of: days) ?? 2); reload()
         case 45 where command:
-            if event.modifierFlags.contains(.shift) { newProvider.performClick(nil) } else { newSession() }
+            if event.modifierFlags.contains(.shift) { newProvider.performClick(nil) } else { newInScope() }
         case 18 where command: selectFilter(.all)
         case 19 where command: selectFilter(.claude)
         case 20 where command: selectFilter(.codex)
@@ -400,29 +535,47 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
         return true
     }
     @objc func toggleFileScope() {
-        searchingAllFolders = !artifactBrowser.isGlobalSearch
-        explicitFolder = !searchingAllFolders
+        if topicScope != nil { explicitFolder.toggle() }
+        else {
+            explicitFolder = artifactBrowser.isGlobalSearch
+        }
         updateArtifacts()
         panel.makeFirstResponder(search)
     }
-    func controlTextDidChange(_ obj: Notification) { searchingAllFolders = false; explicitFolder = false; reload() }
-    @objc func changeView() { recent = views.selectedSegment == 0; reload() }
-    @objc func changeRange() { days = dateWindows[ranges.selectedSegment]; reload() }
+    func controlTextDidChange(_ obj: Notification) { updateQuery(search.stringValue) }
+    func updateQuery(_ query: String) {
+        search.stringValue = query; explicitFolder = false
+        if filingSession == nil {
+            reloading = true; table.deselectAll(nil); reloading = false
+        }
+        reload()
+    }
+    private func updateFilters() {
+        grouping.selectedSegment = recent ? 0 : 1
+        providers.selectedSegment = ProviderFilter.allCases.firstIndex(of: settings.providerFilter) ?? 0
+        providers.isHidden = settings.enabledProviders.count < 2
+    }
+    @objc private func changeView() { recent = grouping.selectedSegment == 0; reload() }
+    @objc func changeRange() { days = dateWindows[ranges.indexOfSelectedItem]; reload() }
     @objc private func changeProvider() { selectFilter(ProviderFilter.allCases[providers.selectedSegment]) }
     func selectFilter(_ filter: ProviderFilter) {
         guard filter == .all || settings.enabledProviders.contains(where: { filter.includes($0) }) else { return }
         var value = Settings.load(); value.providerFilter = filter
         do { try onSave?(value) }
-        catch { providers.selectedSegment = ProviderFilter.allCases.firstIndex(of: settings.providerFilter) ?? 0; showError(error, window: panel) }
+        catch { updateFilters(); showError(error, window: panel) }
     }
     @objc private func changeNewProvider() {
         var value = Settings.load(); value.newProvider = settings.enabledProviders[max(0, newProvider.indexOfSelectedItem)]
         do { try onSave?(value) }
         catch { newProvider.selectItem(at: settings.enabledProviders.firstIndex(of: settings.newProvider) ?? 0); showError(error, window: panel) }
     }
+    @objc private func browseSessionFiles() {
+        guard table.clickedRow >= 0, selected != nil, topicScope == nil, filingSession == nil else { return }
+        explicitFolder = true; updateArtifacts()
+    }
     @objc func clicked() {
         let row = table.clickedRow
-        guard rows.indices.contains(row), rows[row].session != nil else { return }
+        guard rows.indices.contains(row), rows[row].selectable else { return }
         select(row); activateSelected(fresh: NSEvent.modifierFlags.contains(.shift))
     }
     @objc func showShortcuts() {
@@ -437,6 +590,7 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
             ("Home / End", "First / last session"),
             ("↵", "Open selected session"),
             ("→ / ←", "Move between sessions and files"),
+            ("Space", "Preview the selected file"),
             ("⇧↵", "Start clean in the selected folder"),
             ("⌃⇥", "Switch Recent / Folders"),
             ("⇥ / ⇧⇥", "Move keyboard focus"),
@@ -447,7 +601,7 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
             reference += [("⌘1 / ⌘2 / ⌘3", "All / Claude / Codex filter"), ("⌘⇧N", "Choose provider for new sessions")]
         }
         reference += [("⌘R", "Refresh sessions"), ("⎋", "Close picker or cancel dialog"),
-                      ("⌘,", "Settings"), ("⌘/", "Show / hide shortcuts"), ("⌘Q", "Quit CCS")]
+                      ("⌘T", "File selected session in a topic"), ("⌘,", "Settings"), ("⌘/", "Show / hide shortcuts"), ("⌘Q", "Quit CCS")]
         let title = NSTextField(labelWithString: "Keyboard shortcuts")
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         let cells = reference.map { key, action -> [NSView] in
@@ -472,6 +626,8 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
     }
     @objc func settingsClicked() { onSettings?() }
     func activateSelected(fresh: Bool) {
+        if let topic = selectedTopic { openTopic(topic); return }
+        if fresh, topicScope != nil { startTopic(); return }
         guard let s = selected else { return }
         confirmActivation(s, fresh: fresh, inPicker: true) { [weak self] fresh in self?.activate(s, fresh: fresh) }
     }
@@ -507,6 +663,9 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
             else { try service.activate(s, fresh: fresh) }
         }) { if case .failure(let error) = $0 { showError(error) } }
     }
+    @objc private func newInScope() {
+        if topicScope != nil { startTopic() } else { newSession() }
+    }
     func newSession() {
         guard !asking, !launching else { return }; launching = true; hide()
         let preferences = settings
@@ -518,19 +677,218 @@ final class Popup: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableVie
     }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if !reloading, panel.isVisible { searchingAllFolders = false; explicitFolder = false; updateArtifacts() }
+        if !reloading, let filingSession, selected?.key != filingSession.key { endFiling() }
+        if !reloading, panel.isVisible {
+            explicitFolder = topicScope == nil && selected != nil
+            updateArtifacts(); updateSuggestion(); updateFooter()
+        }
     }
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { rows[row].session != nil }
-    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { rows[row].session == nil }
-    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { rows[row].session == nil ? 26 : 48 }
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PickerRow() }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { rows[row].selectable }
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { !rows[row].selectable }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { rows[row].selectable ? 48 : 26 }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = PickerRow()
+        view.activeSelection = { [weak self] in
+            guard let self else { return false }
+            return self.panel.firstResponder === self.table || self.panel.firstResponder === self.search.currentEditor()
+        }
+        return view
+    }
+    private func terminalOpen(for session: Session) -> Bool? {
+        let matched = terminalTargets?[session.key] != nil
+        return terminalStatusCurrent && (matched || terminalInventoryComplete) ? matched : nil
+    }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if let s = rows[row].session {
-            let matched = terminalTargets?[s.key] != nil
-            let known = terminalStatusCurrent && (matched || terminalInventoryComplete)
-            return SessionCell(session: s, recent: recent, terminalOpen: known ? matched : nil, unattended: finishedKeys.contains(s.key), references: evidence[s.key] ?? [], possibleDraft: known && matched && drafts.keys.contains(s.key))
+            let open = terminalOpen(for: s)
+            let cell = SessionCell(session: s, recent: recent, terminalOpen: open, unattended: finishedKeys.contains(s.key), references: evidence[s.key] ?? [], possibleDraft: open == true && drafts.keys.contains(s.key),
+                                   topicActions: true, suggested: suggestionSession?.key == s.key ? suggested : nil)
+            if let topic = s.topic { cell.onOpenTopic = { [weak self] in self?.openTopic(topic) } }
+            cell.onManageTopic = { [weak self] button in self?.beginFiling(s, anchor: button) }
+            if suggestionSession?.key == s.key, let suggested {
+                cell.onAcceptSuggestion = { [weak self] in self?.performFiling(.topic(suggested, detail: ""), for: s) }
+            }
+            return cell
         }
         let label = NSTextField(labelWithString: rows[row].label); label.font = .systemFont(ofSize: 11, weight: .semibold); label.textColor = .secondaryLabelColor; label.lineBreakMode = .byTruncatingMiddle
         return label
+    }
+}
+
+extension Popup {
+    func openTopic(_ topic: SessionTopic) {
+        endFiling()
+        if topicScope == nil {
+            previousQuery = search.stringValue
+            previousSelection = selected?.key
+        }
+        topicScope = topic; scopeButton.title = topic.name + " ×"; scopeButton.isHidden = false
+        search.placeholderString = "Search in " + topic.name
+        updateQuery(""); panel.makeFirstResponder(search)
+    }
+    @objc func leaveTopic() {
+        endFiling()
+        guard topicScope != nil else { updateQuery(""); panel.makeFirstResponder(search); return }
+        topicScope = nil; scopeButton.isHidden = true
+        search.placeholderString = "Search sessions, topics and files"
+        updateQuery(previousQuery)
+        if let previousSelection, let i = rows.firstIndex(where: { $0.session?.key == previousSelection }) { select(i) }
+        panel.makeFirstResponder(search)
+    }
+    func topicChanged(_ session: Session, catalog: TopicCatalog) {
+        topicCatalog = catalog
+        if let i = sessions.firstIndex(where: { $0.key == session.key }) { sessions[i] = catalog.applying(to: sessions[i]) }
+        generation += 1; reload(); refresh()
+    }
+    @objc private func startTopic() {
+        guard let topic = topicScope else { return }
+        let provider = settings.newProvider
+        hide()
+        engine.perform({ service, _ in try service.startTopic(topic, provider: provider) }) {
+            if case .failure(let error) = $0 { showError(error) }
+        }
+    }
+    @objc private func createTopic() {
+        let name = search.stringValue
+        engine.perform({ service, _ in try service.topicLibrary.create(name) }) { [weak self] result in
+            switch result {
+            case .success(let topic): self?.openTopic(topic); self?.refresh()
+            case .failure(let error): showError(error, window: self?.panel)
+            }
+        }
+    }
+}
+
+extension Popup {
+    private func updateSuggestion() {
+        let candidate = panel.isVisible ? selected.flatMap { $0.topic == nil ? $0 : nil } : nil
+        let folders = topicCatalog?.topics ?? []
+        guard candidate != suggestionSession || folders != suggestionFolders else { return }
+        let former = suggestionSession?.key
+        suggestionRequest?.cancel(); suggestionSession = candidate; suggestionFolders = folders; suggested = nil
+        if let former { redrawSession(former) }
+        guard let candidate, let catalog = topicCatalog, !folders.isEmpty else { return }
+        let request = Operation(); suggestionRequest = request
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            guard let self, !request.isCancelled else { return }
+            self.engine.loadTopicSuggestion(candidate, catalog: catalog, operation: request) { [weak self] result in
+                guard let self, !request.isCancelled, self.selected?.key == candidate.key else { return }
+                self.suggested = try? result.get()
+                if self.suggested != nil { self.redrawSession(candidate.key) }
+            }
+        }
+    }
+
+    private func redrawSession(_ key: String) {
+        if let i = rows.firstIndex(where: { $0.session?.key == key }) {
+            table.reloadData(forRowIndexes: [i], columnIndexes: [0])
+        }
+    }
+
+    func beginFiling(_ session: Session, anchor: NSButton? = nil) {
+        guard !filingBusy, let catalog = topicCatalog, let row = rows.firstIndex(where: { $0.session?.key == session.key }) else { return }
+        endFiling()
+        let rect = anchor.map { table.convert($0.bounds, from: $0) } ?? table.rect(ofRow: row)
+        select(row)
+        let controller = TopicChooser(session: session, catalog: catalog)
+        controller.list.onPick = { [weak self] choice in self?.performFiling(choice, for: session) }
+        controller.onCancel = { [weak self] in self?.endFiling() }
+        let popover = NSPopover()
+        popover.behavior = .transient; popover.animates = false; popover.delegate = self
+        filingSession = session; chooser = controller; filingPopover = popover
+        popover.contentViewController = controller
+        popover.show(relativeTo: NSRect(x: rect.maxX - 24, y: rect.minY, width: 24, height: rect.height), of: table, preferredEdge: .maxY)
+        if !controller.field.isHidden { controller.view.window?.makeFirstResponder(controller.field) }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, popover === filingPopover else { return }
+        filingSession = nil; chooser = nil; filingPopover = nil
+    }
+    private func endFiling() {
+        filingPopover?.close()
+        filingSession = nil; chooser = nil; filingPopover = nil
+    }
+    private func performFiling(_ choice: PickerTopics.Choice, for session: Session, undoing: Bool = false) {
+        guard !filingBusy, choice != .all else { return }
+        filingBusy = true; endFiling(); clearNotice(); updateFooter()
+        engine.perform({ service, _ in
+            switch choice {
+            case .all: break
+            case .remove: try service.undoDisplayedFiling(session)
+            case .create(let name): try service.fileFromPicker(session, in: name)
+            case .topic(let topic, _): try service.fileFromPicker(session, in: topic.folder)
+            }
+            return try service.topicLibrary.load()
+        }) { [weak self] result in
+            guard let self else { return }; self.filingBusy = false
+            switch result {
+            case .success(let catalog):
+                let updated = catalog.applying(to: session)
+                if self.panel.isVisible {
+                    if undoing { self.feedback = "Filing undone" }
+                    else if case .remove = choice {
+                        self.feedback = "Removed from " + (session.topic?.name ?? "topic")
+                        if let former = session.topic, updated.topic == nil {
+                            self.undoAction = (updated, .topic(former, detail: ""))
+                        }
+                    } else if let topic = updated.topic {
+                        self.feedback = "Filed in " + topic.name
+                        self.undoAction = (updated, .remove("Undo filing"))
+                    }
+                    self.noticeTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
+                        self?.clearNotice(); self?.updateFooter()
+                    }
+                }
+                self.topicChanged(session, catalog: catalog); self.onTopicChange?(session, catalog)
+            case .failure(let error): self.updateFooter(); showError(error, window: self.panel)
+            }
+        }
+    }
+    private func clearNotice() {
+        noticeTimer?.invalidate(); noticeTimer = nil; feedback = ""; undoAction = nil; undo.isHidden = true
+    }
+    @objc private func undoLastFiling() {
+        if let undoAction { performFiling(undoAction.choice, for: undoAction.session, undoing: true) }
+    }
+    private func updateFooter() {
+        let warnings = Provider.allCases.compactMap { settings.enabledProviders.contains($0) && settings.providerFilter.includes($0) ? issues[$0] : nil }
+        let key = undoAction?.session.key ?? selected?.key
+        let status = key.flatMap { topicCatalog?.filingStatus($0) }
+        let hint: String
+        if artifactBrowser.filesFocused { hint = "Space  Preview    ↵  Open file" }
+        else if topicScope == nil, let exact = topicCatalog?.named(search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)),
+                panel.firstResponder === search.currentEditor() { hint = "↵  Browse " + exact.name }
+        else if selectedTopic != nil { hint = "↵  Browse topic" }
+        else if selected != nil { hint = "↵  Resume session    ⌘T  File in topic" }
+        else if artifactBrowser.isGlobalSearch && !artifactBrowser.files.isEmpty { hint = "↓  Select file    ↵  Open file" }
+        else { hint = "" }
+        let notices = [refreshError, status, filingBusy ? "Filing…" : nil, feedback.isEmpty ? nil : feedback, warnings.first]
+        message.stringValue = notices.compactMap { $0 }.first ?? hint
+        if reportSearch.failed > 0 && feedback.isEmpty && warnings.isEmpty && refreshError == nil && status == nil {
+            message.stringValue = "File references unavailable for " + String(reportSearch.failed) + " sessions"
+        }
+        message.toolTip = message.stringValue
+        undo.isHidden = undoAction == nil
+    }
+
+    private func showPreview(_ file: SessionArtifact) {
+        guard let content = panel.contentView else { return }
+        closePreview()
+        let files = artifactBrowser.files
+        guard let index = files.firstIndex(where: { $0.url == file.url }) else { return }
+        let overlay = FilePreview(files: files, index: index)
+        overlay.onOpen = { [weak self] file in self?.closePreview(); self?.artifactBrowser.open(file) }
+        overlay.onClose = { [weak self] in self?.closePreview() }
+        content.addSubview(overlay); overlay.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: content.trailingAnchor), overlay.topAnchor.constraint(equalTo: content.topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: content.bottomAnchor)])
+        preview = overlay; panel.makeFirstResponder(overlay.closeButton)
+    }
+    private func closePreview() {
+        guard let preview else { return }
+        preview.removeFromSuperview(); self.preview = nil
+        _ = artifactBrowser.focusFiles(at: preview.file.url)
     }
 }

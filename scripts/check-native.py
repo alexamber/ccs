@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="ccs-native-check-") as temp:
     (bin_dir / "codex").write_text("#!" + sys.executable + "\n" + fixture.read_text().split("\n", 1)[1])
     (bin_dir / "codex").chmod(0o755)
     (home / ".codex").mkdir()
-    env = {**os.environ, "HOME": str(home), "CODEX_HOME": str(home / ".codex"), "PATH": str(bin_dir) + ":/usr/bin:/bin", "TERM": "xterm-256color", "CCS_SETTINGS_PATH": str(home / "settings.json")}
+    env = {**os.environ, "HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / ".claude"), "CODEX_HOME": str(home / ".codex"), "PATH": str(bin_dir) + ":/usr/bin:/bin", "TERM": "xterm-256color", "CCS_SETTINGS_PATH": str(home / "settings.json")}
 
     def run(*args, code=0):
         result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
@@ -84,6 +84,9 @@ with tempfile.TemporaryDirectory(prefix="ccs-native-check-") as temp:
     run("--install-cli")
     link = home / ".local/bin/ccs"
     assert link.is_symlink() and link.resolve() == binary
+    for provider_dir in (".claude", ".agents"):
+        skill = home / provider_dir / "skills/ccs-topics/SKILL.md"
+        assert str(binary) in skill.read_text(), "CLI installation must provision the matching topic skill"
     run("--install-cli")
     assert len(list(link.parent.iterdir())) == 1, "Repeated installation created a backup"
     info_path = binary.parent.parent / "Info.plist"

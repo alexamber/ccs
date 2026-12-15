@@ -143,7 +143,7 @@ final class TerminalSwitchTests: XCTestCase {
         let context = try service.terminalSwitchContext(sessions: [original, other])
         let target = try XCTUnwrap(context.targets.first)
         XCTAssertNil(target.session, "Stale resume ID must not override the current native title")
-        XCTAssertEqual(target.title, "Codex tab")
+        XCTAssertEqual(target.title, "Codex tab · Other topic")
         XCTAssertEqual(context.currentKey, target.key)
         XCTAssertEqual(target.processID, 123)
         try service.focusTerminalTarget(target, sessions: [original, other])

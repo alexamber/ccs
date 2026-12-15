@@ -32,6 +32,7 @@ public enum UnicornSize: String, CaseIterable, Codable {
 public struct Settings: Codable, Equatable {
     public var defaultDays = 7
     public var folders = false
+    public var topicsDirectory: String?
     public var newDirectory = "~/ccs-sessions"
     public var defaultTerminalID: String?
     public var cleanup = true
@@ -50,7 +51,7 @@ public struct Settings: Codable, Equatable {
     private var storedNotificationSound: Bool?
     private var storedNotificationWiggle: Bool?
     private enum CodingKeys: String, CodingKey {
-        case defaultTerminalID, defaultDays, folders, newDirectory, cleanup, hotkeyCode, hotkeyModifiers, hotkeyLabel
+        case topicsDirectory, defaultTerminalID, defaultDays, folders, newDirectory, cleanup, hotkeyCode, hotkeyModifiers, hotkeyLabel
         case storedNewProvider = "newProvider", storedProviderFilter = "providerFilter"
         case storedEnabledProviders = "enabledProviders"
         case storedTerminalPopups = "terminalPopups"

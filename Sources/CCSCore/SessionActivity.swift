@@ -94,6 +94,11 @@ extension SessionService {
         sessions += known.filter { unavailable.contains($0.provider) }.map {
             var session = $0; session.status = "unknown"; return session
         }
+        let catalog = try? topicLibrary.load()
+        for index in sessions.indices {
+            // Terminal matching still needs the provider's actual working directory.
+            sessions[index].topic = catalog?.applying(to: sessions[index]).topic
+        }
         let context = try terminalSwitchContext(sessions: sessions, includeUnconfirmedCodex: enabledProviders.contains(.codex))
         return TerminalActivitySnapshot(context: context, unavailableProviders: unavailable)
     }

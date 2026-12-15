@@ -18,7 +18,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v1.5.1/CCS-1.5.1-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v1.6.0/CCS-1.6.0-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -67,6 +67,8 @@ select a row or double-click to open it.
 | Shift-Enter | Start clean using the selected row’s provider and folder |
 | Tab / Shift-Tab | Move between controls |
 | Control-Tab | Toggle Recent / Folders |
+| Cmd-T | Manage the selected session’s topic |
+| Space in the file list | Preview the selected file |
 | Cmd-Left / Cmd-Right | Change the date range |
 | Cmd-R | Refresh |
 | Escape | Close, or cancel the large-session dialog |
@@ -194,7 +196,8 @@ menu it advances from the highlighted row and respects the search filter.
 If the unicorn is hidden, the menu opens from the CCS menu bar icon.
 
 The menu groups sessions by activity and keeps their order stable while you cycle.
-Recognized Codex clients with unconfirmed conversations appear as **Codex tab**.
+The status dot shows activity. Below the session name, Uni shows the topic and folder path, or just the path for an unfiled session. Type a topic name to filter the list.
+Recognized Codex clients with unconfirmed conversations appear as **Codex tab** followed by the terminal tab title when available.
 Selecting one focuses the existing client and preserves its title. CCS verifies
 the selected tab before focusing it. Option-Space opens the full picker with files.
 
@@ -206,17 +209,9 @@ text. Type **draft** in the Active sessions filter to find marked rows.
 
 ## Nearby reports and documents
 
-The native picker shows **Files in this folder** beside the selected session.
-Move through sessions to browse their files; press Right to enter the file list,
-Return to open a file, and Left to return to sessions. Clicks open files in their
-default app. The sidebar also has a file-name filter. In the sidebar and expanded
-bubble, click the folder icon beside the path to open the workspace in Finder.
+The picker opens on **All sessions**, with topics on the left, conversations in the center and files on the right. One search field searches all three. Select a topic to browse its sessions across dates and its shared files. Press Return on an exact topic name to open it. Leaving the topic restores the prior search. The **New session** button and ⌘N start a conversation in the current scope. Pressing the picker hotkey twice still starts a quick dated session.
 
-Typing in **Search sessions and files** filters the session list. As you move
-through matches, the sidebar shows the selected folder’s files. Use **Filter files**
-in the sidebar to narrow that folder by filename. To use the main query across
-folders, click **Search files across sessions**. When no session matches, the
-picker shows cross-folder filename and path matches automatically.
+Click a file to select it. Press Space or click its eye for Quick Look. Left and Right inside the preview step through the displayed results. Escape returns to the last inspected file. Double-click or press Return in the list to open a file externally. The folder icon opens Finder, and the scope switch beside the file heading changes between a session’s own files and topic or search results.
 
 Cross-folder results include all session dates and respect the provider filter.
 Right enters file results. When only files match, Down enters them and Return opens
@@ -268,6 +263,25 @@ project folders, such as `~/git` and `~/ccs-sessions`, remain available.
 Terminal's profile controls whether process names accompany a custom title.
 To display just the title, turn off **Show other items when there is a custom
 title** under Terminal → Settings → Profiles → Tab.
+
+## Session topics
+
+Click the tag on a session row or press **⌘T** to find or create a topic in the attached chooser. When the session has a recorded write to an artifact in exactly one topic, **File in [topic]** offers one-click filing. CCS ignores file mentions, reads and edits to the shared topic brief when suggesting a topic. The footer offers **Undo** after filing. The tag on an assigned session offers **Remove from topic** or **Undo filing**. In Uni’s expanded card, click the tag button beside the folder path or press **⌘T** to open the chooser. A suggested topic appears first when available. For a filed session, the same button shows the topic name and offers actions to open it or undo filing.
+
+Click a topic in the **Topics** column or its name on a session row to browse its conversations across dates and its files. **Shift-Return** starts a fresh chat inside the topic. **Esc** returns to the previous search.
+
+New topics default to `~/ccs-topics/<name>/`. Choose **Settings → Sessions → Topics folder** to select a parent folder. CCS discovers its immediate visible directories on refresh. Browsing leaves those folders untouched. Starting or filing a session there adds any missing topic instruction files and brief. Only the chosen root supplies topics. A session in a topic folder or any of its subfolders belongs to that topic automatically, unless you explicitly remove it. Explicit filings connect sessions working elsewhere. A dedicated dated workspace created by this version of CCS moves into the topic, with its files and folder name intact. Repository conversations, shared workspaces and older unmarked folders join in place. CCS remembers the provider and conversation ID. The original conversation remains available for resume. **Undo filing** reverses an explicit assignment and can move a dedicated workspace back.
+
+The topic starts with a short `BRIEF.md`. Put settled decisions, conventions and paths to shared outputs there. Fresh topic sessions start beside it. The filing command returns the brief, CCS-launched Claude quick sessions have a prompt hook, and live Codex filing supplies the brief through the shared server. A previously open Claude session launched outside CCS can read it with `ccs topic context`.
+
+```sh
+ccs topic join "Field notes"                 # from the current agent conversation
+ccs topic show "Field notes"
+ccs topic start "Field notes" codex
+ccs topic undo claude:SESSION_ID
+```
+
+CCS installs the Topics skill for Claude Code and Codex on first launch and refreshes it when the updated app opens. Installing the CLI, opening the terminal picker, or starting a dated chat with the CLI also syncs the skill. You can ask “file this conversation under Field notes.” CCS preserves local edits. Run `ccs topic install-skill` for a manual check or repair. The picker selection or the chat request authorizes the filing. Busy sessions wait for the turn to finish. For a live Claude move CCS needs an identifiable empty prompt in Apple Terminal. A draft, a provider trust prompt or another terminal can delay completion. Codex live moves require a reachable shared app-server with directory-update support. Physical moves use a same-volume rename. The picker reports pending filings and errors.
 
 ## Choose providers
 

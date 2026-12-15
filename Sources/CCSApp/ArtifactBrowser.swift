@@ -32,7 +32,7 @@ final class ArtifactService {
 }
 
 private final class ArtifactTable: NSTableView {
-    var onOpen: (() -> Void)?, onBack: (() -> Void)?, onInteract: (() -> Void)?
+    var onOpen: (() -> Void)?, onBack: (() -> Void)?, onInteract: (() -> Void)?, onPreview: (() -> Void)?
     private var pointerArea: NSTrackingArea?
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -48,6 +48,7 @@ private final class ArtifactTable: NSTableView {
         onInteract?()
         if event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
             if event.keyCode == 36 || event.keyCode == 76 { onOpen?(); return }
+            if event.keyCode == 49, let onPreview { onPreview(); return }
             if event.keyCode == 123 { onBack?(); return }
         }
         super.keyDown(with: event)
@@ -69,6 +70,11 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
     private let location = ArtifactLabel(labelWithString: "")
     private let status = ArtifactLabel(wrappingLabelWithString: "Select a session to see its files.")
     private let filter = NSSearchField()
+    private let sharedSearch: Bool
+    var onPreview: ((SessionArtifact) -> Void)?
+    var filesFocused: Bool { window?.firstResponder === table }
+    let scopeButton = NSButton()
+    func redrawSelection() { table.needsDisplay = true; table.selectedRowIndexes.forEach { table.rowView(atRow: $0, makeIfNecessary: false)?.needsDisplay = true } }
     private let searchHint = ArtifactLabel(labelWithString: "Filenames and paths · all session dates")
     private let searcher: ArtifactSearch
     private var searchQuery: String?, searchFolders = Set<String>()
@@ -82,34 +88,42 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
     private(set) var folder: String?
     var onBack: (() -> Void)?, onOpened: (() -> Void)?, onLoaded: ((Int) -> Void)?
 
-    init(showLocation: Bool = true, visibleRowLimit: Int? = nil, folderButton: FolderButton = FolderButton(), loader: @escaping Loader = ArtifactService.shared.load,
+    init(showLocation: Bool = true, sharedSearch: Bool = false, visibleRowLimit: Int? = nil, folderButton: FolderButton = FolderButton(), loader: @escaping Loader = ArtifactService.shared.load,
          opener: @escaping (SessionArtifact) -> Bool = ArtifactService.shared.open) {
+        self.sharedSearch = sharedSearch
         self.loader = loader; self.opener = opener; self.folderButton = folderButton
         searcher = ArtifactSearch(load: loader)
         self.visibleRowLimit = visibleRowLimit
         super.init(frame: .zero)
         folderButton.onOpened = { [weak self] in self?.onOpened?() }
         heading.font = .systemFont(ofSize: 12, weight: .semibold); heading.textColor = .labelColor
-        location.font = .systemFont(ofSize: 10); location.textColor = .labelColor.withAlphaComponent(0.8); location.lineBreakMode = .byTruncatingMiddle
-        filter.placeholderString = "Filter files"; filter.controlSize = .small; filter.delegate = self
+        location.font = .systemFont(ofSize: 10); location.textColor = sharedSearch ? .secondaryLabelColor : .labelColor.withAlphaComponent(0.8); location.lineBreakMode = .byTruncatingMiddle
+        filter.isHidden = sharedSearch; filter.placeholderString = "Filter files"; filter.controlSize = .small; filter.delegate = self
         filter.setAccessibilityLabel("Filter files in this folder")
-        searchHint.font = .systemFont(ofSize: 10); searchHint.textColor = .labelColor.withAlphaComponent(0.8)
+        searchHint.font = .systemFont(ofSize: 10); searchHint.textColor = sharedSearch ? .secondaryLabelColor : .labelColor.withAlphaComponent(0.8)
         searchHint.isHidden = true
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("artifact")))
         table.headerView = nil; table.backgroundColor = .clear; table.style = .plain
         table.rowHeight = visibleRowLimit == nil ? 48 : 42; table.intercellSpacing = NSSize(width: 0, height: 2)
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        table.dataSource = self; table.delegate = self; table.target = self; table.action = #selector(clicked)
+        table.dataSource = self; table.delegate = self; table.target = self
+        if sharedSearch { table.doubleAction = #selector(clicked) }
+        else { table.action = #selector(clicked) }
         table.setAccessibilityLabel("Files in the selected session’s folder")
         table.onOpen = { [weak self] in self?.openSelected() }
+        table.onPreview = { [weak self] in
+            guard let self, self.files.indices.contains(self.table.selectedRow) else { return }
+            self.onPreview?(self.files[self.table.selectedRow])
+        }
         table.onBack = { [weak self] in self?.onBack?() }
         table.onInteract = { [weak self] in self?.noteInteraction() }
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
-        status.font = .systemFont(ofSize: 11); status.textColor = .labelColor.withAlphaComponent(0.8)
+        status.font = .systemFont(ofSize: 11); status.textColor = sharedSearch ? .secondaryLabelColor : .labelColor.withAlphaComponent(0.8)
         status.maximumNumberOfLines = 2
         let header = NSView()
         do {
-            let headingRow = NSStackView(views: showLocation ? [heading, location, folderButton] : [heading])
+            scopeButton.isHidden = true
+            let headingRow = NSStackView(views: showLocation ? [heading, location, folderButton, scopeButton] : [heading])
             headingRow.spacing = 8; headingRow.alignment = .centerY
             heading.setContentHuggingPriority(.required, for: .horizontal)
             heading.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -120,8 +134,8 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
                 view.leadingAnchor.constraint(equalTo: header.leadingAnchor).isActive = true
                 view.trailingAnchor.constraint(equalTo: header.trailingAnchor).isActive = true
             }
-            NSLayoutConstraint.activate([header.heightAnchor.constraint(equalToConstant: 44),
-                headingRow.topAnchor.constraint(equalTo: header.topAnchor),
+            NSLayoutConstraint.activate([header.heightAnchor.constraint(equalToConstant: sharedSearch ? 24 : 44),
+                sharedSearch ? headingRow.centerYAnchor.constraint(equalTo: header.centerYAnchor) : headingRow.topAnchor.constraint(equalTo: header.topAnchor),
                 filter.bottomAnchor.constraint(equalTo: header.bottomAnchor),
                 searchHint.centerYAnchor.constraint(equalTo: filter.centerYAnchor)])
         }
@@ -153,7 +167,7 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         guard refresh || isGlobalSearch || self.folder != folder else { return }
         let changed = isGlobalSearch || self.folder != folder
         searcher.cancel(); searchQuery = nil; isGlobalSearch = false
-        heading.stringValue = "Files in this folder"; filter.isHidden = false; searchHint.isHidden = true
+        heading.stringValue = sharedSearch ? "Files" : "Files in this folder"; filter.isHidden = sharedSearch; searchHint.isHidden = true
         folderButton.isHidden = false
         table.setAccessibilityLabel("Files in the selected session’s folder")
         self.folder = folder; folderButton.setFolder(folder); request += 1; pending?.cancel()
@@ -179,14 +193,14 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
-    func showSearch(query: String, folders: [String]) {
+    func showSearch(query: String, folders: [String], topic: String? = nil) {
         guard searchQuery != query || searchFolders != Set(folders) else { return }
         request += 1; pending?.cancel(); searcher.onUpdate = nil
         searchQuery = query; searchFolders = Set(folders); isGlobalSearch = true
         interacted = false
         folder = nil; folderButton.setFolder(nil); folderButton.isHidden = true
-        heading.stringValue = "Files across sessions"; location.toolTip = "Searches folders from all dates for the selected providers."
-        filter.stringValue = ""; filter.isHidden = true; searchHint.isHidden = false
+        heading.stringValue = topic.map { "Files in " + $0 } ?? "Matching files"; location.toolTip = topic ?? "Searches folders from all dates for the selected providers."
+        filter.stringValue = ""; filter.isHidden = true; searchHint.isHidden = sharedSearch || topic != nil
         table.setAccessibilityLabel("Matching files across session folders")
         status.isHidden = false; status.stringValue = "Searching session folders…"
         // Debounce typing before scheduling any new directory reads.
@@ -229,7 +243,10 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         if commandSelector == #selector(NSResponder.insertNewline(_:)) { openSelected(); return true }
         return false
     }
-    func focusFiles() -> Bool {
+    func focusFiles(at url: URL? = nil) -> Bool {
+        if let url, let row = files.firstIndex(where: { $0.url == url }) {
+            table.selectRowIndexes([row], byExtendingSelection: false); table.scrollRowToVisible(row)
+        }
         guard !files.isEmpty else { return false }
         noteInteraction()
         if table.selectedRow < 0 { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
@@ -241,11 +258,23 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
     func openSelected() {
         let row = table.selectedRow
         guard files.indices.contains(row) else { return }
-        if opener(files[row]) { onOpened?() }
+        open(files[row])
+    }
+    func open(_ file: SessionArtifact) {
+        if opener(file) { onOpened?() }
         else { status.isHidden = false; status.stringValue = "Couldn’t open this file. It may have moved." }
     }
+    @objc private func previewClicked(_ sender: NSButton) {
+        let row = table.row(for: sender)
+        guard files.indices.contains(row) else { return }
+        table.selectRowIndexes([row], byExtendingSelection: false); onPreview?(files[row])
+    }
     func numberOfRows(in tableView: NSTableView) -> Int { files.count }
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { PickerRow() }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let view = PickerRow()
+        if sharedSearch { view.activeSelection = { [weak self] in self?.filesFocused == true } }
+        return view
+    }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let file = files[row]
         let name = ArtifactLabel(labelWithString: file.name); name.font = .systemFont(ofSize: 12, weight: .medium); name.lineBreakMode = .byTruncatingMiddle
@@ -254,17 +283,27 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         let parent = isGlobalSearch ? shortPath(file.url.deletingLastPathComponent().path) : (file.relativePath as NSString).deletingLastPathComponent
         let context = parent.isEmpty ? file.kind : parent + " · " + file.kind
         let hint = ArtifactLabel(labelWithString: context + " · " + (file.openCount > 0 ? "Opened before" : "Updated " + ageString(file.modifiedAt.timeIntervalSince1970)))
-        hint.font = .systemFont(ofSize: 10); hint.textColor = .labelColor.withAlphaComponent(0.8); hint.lineBreakMode = .byTruncatingMiddle
+        hint.font = .systemFont(ofSize: 10); hint.textColor = .secondaryLabelColor; hint.lineBreakMode = .byTruncatingMiddle
         let text = NSStackView(views: [name, hint]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
         name.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true
         name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         hint.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true; hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let cell = NSTableCellView(); cell.toolTip = file.url.path
         for view in [icon, text] { view.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(view) }
+        let trailing: NSLayoutXAxisAnchor
+        if onPreview != nil {
+            let button = NSButton(image: NSImage(systemSymbolName: "eye", accessibilityDescription: nil)!, target: self, action: #selector(previewClicked(_:)))
+            button.isBordered = false; button.contentTintColor = .secondaryLabelColor; button.toolTip = "Quick Look (Space)"
+            button.setAccessibilityLabel("Preview " + file.name)
+            cell.addSubview(button); button.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -3),
+                button.centerYAnchor.constraint(equalTo: cell.centerYAnchor), button.widthAnchor.constraint(equalToConstant: 24)])
+            trailing = button.leadingAnchor
+        } else { trailing = cell.trailingAnchor }
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10), icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 14), icon.heightAnchor.constraint(equalToConstant: 16),
-            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 7), text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -5),
+            text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 7), text.trailingAnchor.constraint(equalTo: trailing, constant: -5),
             text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
         cell.setAccessibilityLabel(file.name + ", " + file.relativePath)

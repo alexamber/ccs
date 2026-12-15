@@ -1,6 +1,6 @@
 import Foundation
 
-public struct LiveSession: Decodable {
+public struct LiveSession: Decodable, Equatable {
     public var sessionId: String
     public var id: String?
     public var cwd: String?
@@ -11,7 +11,7 @@ public struct LiveSession: Decodable {
     public var startedAt: Double?
 }
 
-public struct Session: Codable, Identifiable {
+public struct Session: Codable, Identifiable, Equatable {
     public var id: String
     public var cwd: String
     public var mtime: Double
@@ -27,6 +27,7 @@ public struct Session: Codable, Identifiable {
     // Runtime-only turn metadata; never persisted in history or CLI exports.
     public var activityTurn: SessionActivityTurn?
     public var transcriptURL: URL?
+    public var topic: SessionTopic?
     private var storedProvider: Provider?
     public var provider: Provider {
         get { storedProvider ?? .claude }
@@ -59,8 +60,12 @@ public struct Session: Codable, Identifiable {
     public var statistics: String {
         provider == .claude ? "\(turns)p\(cost.map { $0 > 0 ? " · $\(formattedCost($0))" : "" } ?? "")" : ""
     }
-    public func matches(_ query: String) -> Bool {
-        query.isEmpty || [cwd, title, name ?? "", recap, last, prompts, status, provider.title]
+    public func matches(_ query: String, includeTopicName: Bool = true) -> Bool {
+        var path = cwd
+        if !includeTopicName, !query.contains("/"), let topic, cwd == topic.folder || cwd.hasPrefix(topic.folder + "/") {
+            path = String(cwd.dropFirst(topic.folder.count))
+        }
+        return query.isEmpty || [includeTopicName ? topic?.name ?? "" : "", path, title, name ?? "", recap, last, prompts, status, provider.title]
             .joined(separator: " ").localizedCaseInsensitiveContains(query)
     }
 }

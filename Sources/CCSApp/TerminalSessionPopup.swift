@@ -194,8 +194,14 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private final class UpdateIndicator: NSImageView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
-    private final class Label: NSTextField {
+    private class Label: NSTextField {
         override var allowsVibrancy: Bool { false }
+    }
+    private final class SessionTitle: Label {
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
     }
     private final class Panel: NSPanel {
         var acceptsKeyboard = false
@@ -219,6 +225,11 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private var morph: Morph?, morphRevision = 0
     private var cornerRadius: CGFloat = 19
     let filePopover = UnicornMenu()
+    let filing = TopicActions()
+    var onUnresolvedSession: (() -> Void)?
+    var onFocusSession: ((Session, TerminalTabSnapshot) -> Void)?
+    var cachedCatalog: TopicCatalog?
+    private var catalogRequest = 0
     enum Phase { case title, collapsed, expanded }
     private var launcherPhase: Phase = .collapsed
     var phase: Phase { launcherPhase }
@@ -226,7 +237,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     let panel: NSPanel
     let artifactBrowser: ArtifactBrowser
     private let surface = Surface(frame: .zero)
-    private let title = Label(wrappingLabelWithString: "")
+    private let title = SessionTitle(wrappingLabelWithString: "")
     let folderButton: FolderButton
     private let path = Label(labelWithString: "")
     private let detail = Label(labelWithString: "")
@@ -315,6 +326,8 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         }
         intro.cell?.wraps = true; intro.cell?.usesSingleLineMode = false; intro.cell?.lineBreakMode = .byWordWrapping
         bubble.setAccessibilityLabel("CCS session files. Click to expand.")
+        title.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(focusSession)))
+        title.setAccessibilityHelp("Focus this conversation")
         title.font = .systemFont(ofSize: 13, weight: .semibold); title.maximumNumberOfLines = 2
         title.lineBreakMode = .byTruncatingTail; title.preferredMaxLayoutWidth = 280
         title.cell?.wraps = true; title.cell?.usesSingleLineMode = false
@@ -325,31 +338,36 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         heading.addSubview(title)
         NSLayoutConstraint.activate([
             title.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
-            title.trailingAnchor.constraint(equalTo: heading.trailingAnchor, constant: -UnicornMenu.headerClearance),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: heading.trailingAnchor, constant: -UnicornMenu.headerClearance),
             title.centerYAnchor.constraint(equalTo: heading.centerYAnchor),
             heading.heightAnchor.constraint(greaterThanOrEqualTo: title.heightAnchor),
             heading.heightAnchor.constraint(greaterThanOrEqualToConstant: UnicornMenu.headerIconSize),
         ])
         let metadata = NSView()
-        for view in [path, folderButton, detail] { view.translatesAutoresizingMaskIntoConstraints = false; metadata.addSubview(view) }
+        for view in [path, folderButton, filing] { view.translatesAutoresizingMaskIntoConstraints = false; metadata.addSubview(view) }
         NSLayoutConstraint.activate([
             path.leadingAnchor.constraint(equalTo: metadata.leadingAnchor), path.centerYAnchor.constraint(equalTo: metadata.centerYAnchor),
             path.trailingAnchor.constraint(equalTo: folderButton.leadingAnchor, constant: -4),
             folderButton.centerYAnchor.constraint(equalTo: metadata.centerYAnchor),
-            folderButton.trailingAnchor.constraint(equalTo: detail.leadingAnchor, constant: -8),
-            metadata.heightAnchor.constraint(greaterThanOrEqualToConstant: 20),
-            detail.trailingAnchor.constraint(equalTo: metadata.trailingAnchor), detail.firstBaselineAnchor.constraint(equalTo: path.firstBaselineAnchor),
+            folderButton.trailingAnchor.constraint(lessThanOrEqualTo: filing.leadingAnchor, constant: -12),
+            filing.trailingAnchor.constraint(equalTo: metadata.trailingAnchor),
+            filing.centerYAnchor.constraint(equalTo: metadata.centerYAnchor),
+            filing.heightAnchor.constraint(equalToConstant: 32),
+            metadata.heightAnchor.constraint(equalToConstant: 36),
         ])
         detail.setContentHuggingPriority(.required, for: .horizontal)
         detail.setContentCompressionResistancePriority(.required, for: .horizontal)
         let divider = NSBox(); divider.boxType = .separator
         let picker = NSButton(title: "Open session picker…", target: self, action: #selector(browseFiles))
         picker.isBordered = false; picker.font = .systemFont(ofSize: 11); picker.alignment = .right
-        for view in [heading, metadata, divider, self.artifactBrowser, picker] { stack.addArrangedSubview(view) }
+        let footer = NSStackView(views: [detail, NSView(), picker])
+        footer.alignment = .centerY
+        for view in [heading, metadata, filing.choices, divider, self.artifactBrowser, footer] { stack.addArrangedSubview(view) }
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
         let controller = NSViewController()
-        controller.view = NSView(frame: NSRect(x: 0, y: 0, width: 368, height: 200))
-        filePopover.contentViewController = controller; filePopover.onClose = { [weak self] in self?.stopLoading(); self?.hovering = false; self?.previousApplication = nil }
+        controller.view = UnicornMenu.Card(frame: NSRect(x: 0, y: 0, width: 368, height: 200))
+        filing.onLayout = { [weak self] in if self?.filePopover.isShown == true { self?.resizeFiles() } }
+        filePopover.contentViewController = controller; filePopover.onClose = { [weak self] in self?.stopLoading(); self?.filing.display(nil, catalog: nil); self?.hovering = false; self?.previousApplication = nil }
         stack.translatesAutoresizingMaskIntoConstraints = false; controller.view.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor, constant: 10),
@@ -607,22 +625,52 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         guard phase == .expanded else { expand(); return }
         if !persistent && filePopover.isShown { hide() } else { collapse() }
     }
+    @objc private func focusSession() {
+        guard let session, let tab else { return }
+        collapse(restoreFocus: false)
+        onFocusSession?(session, tab)
+    }
+
+    private func refreshTopics(for session: Session) {
+        catalogRequest += 1
+        let request = catalogRequest
+        filing.engine?.perform(background: true, { service, _ in try service.topicLibrary.load() }) { [weak self] result in
+            guard let self, self.catalogRequest == request, self.filePopover.isShown, self.session?.key == session.key,
+                  case .success(let catalog) = result else { return }
+            self.reflectTopic(session, catalog: catalog)
+        }
+    }
+
+    func reflectTopic(_ updated: Session, catalog: TopicCatalog) {
+        cachedCatalog = catalog
+        guard filePopover.isShown, var current = session, current.key == updated.key else { return }
+        catalogRequest += 1
+        current = catalog.applying(to: current)
+        session = current
+        folderButton.setFolder(current.cwd); path.stringValue = shortPath(current.cwd)
+        filing.display(current, catalog: catalog)
+        resizeFiles()
+    }
+
     @objc func expand() {
         if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == BrowserReportPopover.chromeID, let onChromeReport {
             onChromeReport(prepareSessionMenu()); return
         }
-        guard terminalContextActive, let session else { return }
+        guard terminalContextActive, let session else { onUnresolvedSession?(); return }
         speech.hide()
         hoverDelay?.cancel(); hovering = false
         previousApplication = NSWorkspace.shared.frontmostApplication
         setPhase(.collapsed, animate: false)
+        filing.display(session, catalog: cachedCatalog)
         artifactBrowser.show(folder: session.cwd, refresh: true)
         resizeFiles()
         filePopover.showFromUnicorn(mark)
+        refreshTopics(for: session)
         artifactBrowser.focusSearch()
         artifactTimer?.invalidate()
         artifactTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self, self.phase == .expanded, self.panel.isVisible else { return }
+            if let current = self.session { self.refreshTopics(for: current) }
             self.artifactBrowser.show(folder: self.session?.cwd, refresh: true)
         }
     }

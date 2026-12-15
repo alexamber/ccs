@@ -19,6 +19,7 @@ struct Options {
 Browse Claude Code and Codex sessions in a terminal picker or native macOS popup.
 
 Usage: ccs [options]
+       ccs topic --help    Create, join, and browse session topics
   --days DAYS        Closed-session age limit (0 = all; default: saved setting)
   --list             Print the folder tree and exit
   -r, --recent       Show newest sessions first

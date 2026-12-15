@@ -135,13 +135,26 @@ final class SessionOverviewTests: XCTestCase {
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory).appendingPathComponent("compact-session-overview.png"))
         }
     }
-    func testFilteringRetainsTypingFocusAndOpensTheFilteredTarget() {
+    func testFilteringRetainsTypingFocusAndOpensTheFilteredTarget() throws {
         _ = NSApplication.shared
         let bubble = TerminalSessionPopup(), menu = SessionOverview()
         bubble.configureFloating(enabled: true, allSpaces: true)
         defer { menu.close(); bubble.hide() }
-        let initial = snapshot([target("Authentication", status: "active"), target("Report", status: "waiting_input")])
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let report = target("Report", status: "waiting_input")
+        var session = try XCTUnwrap(report.session)
+        session.topic = try TopicLibrary(environment: ["HOME": home.path]).create("Atlas")
+        let initial = snapshot([target("Authentication", status: "active"), TerminalSwitchTarget(session: session, tab: report.tab)])
         let generation = menu.show(anchor: bubble.panel.contentView!, cached: initial)
+        menu.search.stringValue = "Atlas"
+        menu.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: menu.search))
+        XCTAssertEqual(menu.visibleKeys, ["codex:Report"])
+        let row = try XCTUnwrap(menu.tableView(NSTableView(), viewFor: nil, row: 0))
+        XCTAssertTrue(row.accessibilityLabel()?.contains("Topic: Atlas") == true)
+        let labels = try XCTUnwrap(row.subviews.compactMap { $0 as? NSStackView }.first)
+        XCTAssertEqual(labels.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue }, ["Report", "Atlas · /projects/Report"])
+        XCTAssertEqual(initial.context.targets[0].subtitle, "/projects/Authentication")
         menu.search.stringValue = "codex auth working"
         menu.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: menu.search))
         XCTAssertEqual(menu.visibleKeys, ["codex:Authentication"])

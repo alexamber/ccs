@@ -68,14 +68,14 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
             self.updateList(latest)
         }
         popover.onClose = { [weak self] in self?.menuClosed() }
-        let controller = NSViewController(); controller.view = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 120))
+        let controller = NSViewController(); controller.view = UnicornMenu.Card(frame: NSRect(x: 0, y: 0, width: 400, height: 120))
         popover.contentViewController = controller
         heading.font = .systemFont(ofSize: 12, weight: .semibold)
         message.font = .systemFont(ofSize: 10); message.textColor = .secondaryLabelColor
         message.lineBreakMode = .byTruncatingTail
         search.placeholderString = "Filter active sessions"
         search.controlSize = .small; search.delegate = self; search.sendsSearchStringImmediately = true
-        search.setAccessibilityLabel("Filter active sessions by name, folder, provider, or status")
+        search.setAccessibilityLabel("Filter active sessions by name, topic, folder, provider, or status")
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("session")))
         table.headerView = nil; table.style = .plain; table.backgroundColor = .clear
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle; table.intercellSpacing = NSSize(width: 0, height: 2)
@@ -174,7 +174,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let terms = search.stringValue.split(whereSeparator: \.isWhitespace).map(String.init)
         targets = allTargets.filter { target in
             let status = finished.contains(target.key) ? "Finished" : SessionActivity.description(for: target.session)
-            let text = [target.title, target.subtitle, target.session?.cwd ?? "", target.session?.status ?? "", status,
+            let text = [target.title, target.subtitle, target.session?.provider.title ?? "", target.session?.cwd ?? "", target.session?.status ?? "", status,
                         available.contains(target.key) && drafts.keys.contains(target.key) ? "draft" : "",
                         SessionActivity(status: target.session?.status ?? "unknown").title].joined(separator: " ")
             return terms.allSatisfy { text.localizedStandardContains($0) }
@@ -188,7 +188,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
     private func updateMessage() {
         heading.stringValue = search.stringValue.isEmpty ? "Active sessions · \(allTargets.count)" : "Active sessions · \(targets.count) of \(allTargets.count)"
-        message.stringValue = !search.stringValue.isEmpty && targets.isEmpty ? "No active sessions match. Try a name, folder, or status." : statusText
+        message.stringValue = !search.stringValue.isEmpty && targets.isEmpty ? "No active sessions match. Try a name, topic, folder, or status." : statusText
         message.toolTip = statusText
     }
     func controlTextDidChange(_ obj: Notification) { noteInteraction(); applyFilter() }
@@ -314,7 +314,8 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
         name.textColor = enabled ? .labelColor : .secondaryLabelColor
         let status = !enabled ? "No longer confirmed" : finished.contains(target.key) ? "Finished" : SessionActivity.description(for: target.session)
         let hasDraft = enabled && drafts.keys.contains(target.key)
-        let detail = NSTextField(labelWithString: status + " · " + target.subtitle)
+        let detail = NSTextField(labelWithString: target.subtitle)
+        detail.isHidden = target.subtitle.isEmpty
         detail.font = .systemFont(ofSize: 10); detail.textColor = .secondaryLabelColor
         let dot = StatusDot(color: enabled && finished.contains(target.key) ? .systemPurple : activity.tint(unattended: false), hasDraft: hasDraft)
         dot.translatesAutoresizingMaskIntoConstraints = false
@@ -333,8 +334,11 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
             label.lineBreakMode = .byTruncatingMiddle; label.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        view.toolTip = target.title + "\n" + status + (hasDraft ? " · Likely unsent input" : "") + "\n" + target.subtitle
-        view.setAccessibilityLabel(target.title + (hasDraft ? ", Draft, likely unsent input, " : ", ") + detail.stringValue)
+        let description = [target.title, status, target.session?.provider.title, target.session?.topic.map { "Topic: " + $0.name },
+                           target.session.map { shortPath($0.cwd) } ?? target.subtitle, hasDraft ? "Likely unsent input" : nil]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        view.toolTip = description.joined(separator: "\n")
+        view.setAccessibilityLabel(description.joined(separator: ", "))
         return view
     }
 }

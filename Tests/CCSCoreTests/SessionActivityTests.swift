@@ -3,6 +3,34 @@ import XCTest
 @testable import CCSCore
 
 final class SessionActivityTests: XCTestCase {
+    func testActivityLoadsCurrentTopicForConfirmedTabsOnly() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let client = MockCodexConnection { method, _ in
+            switch method {
+            case "thread/loaded/list": return ["data": ["abc"]]
+            case "thread/turns/list": return ["data": []]
+            case "thread/read": return ["thread": ["id": "abc", "cwd": "/tmp/work", "name": "Design",
+                                                   "updatedAt": 1, "preview": "", "status": ["type": "idle"]]]
+            default: XCTFail("Unexpected request " + method); return [:]
+            }
+        }
+        let service = SessionService(runner: { path, _, script, _ in
+            if path == "/bin/ps" { return CommandResult(out: "123 1 ttys001 codex\n124 1 ttys002 codex") }
+            if path == "/usr/sbin/lsof" { return CommandResult(out: "n/tmp/work") }
+            XCTAssertEqual(script, SessionService.switchTabsScript)
+            return CommandResult(out: terminalInventory([("/dev/ttys001", "Design"), ("/dev/ttys002", "Custom tab")]))
+        }, codex: CodexProvider(connector: { client }), arguments: { _ in ["codex"] }, environment: ["HOME": home.path])
+        let topic = try service.topicLibrary.create("Atlas")
+        try service.topicLibrary.locked { catalog in
+            catalog.members["codex:abc"] = TopicMembership(name: topic.name, folder: topic.folder)
+            try service.topicLibrary.save(catalog)
+        }
+        let targets = try service.terminalActivity(known: [], enabledProviders: [.codex]).context.targets
+        XCTAssertEqual(targets.count, 2)
+        XCTAssertEqual(targets.first?.session?.topic, topic)
+        XCTAssertNil(targets.last?.session)
+    }
     func testLiveCodexPollingReadsLoadedThreadsWithoutHistoryOrTurns() throws {
         let client = MockCodexConnection { method, params in
             if method == "thread/loaded/list" {
@@ -31,7 +59,7 @@ final class SessionActivityTests: XCTestCase {
         let dead = MockCodexConnection { _, _ in throw CCSError.message("Disconnected") }
         let good = MockCodexConnection { method, _ in
             if method == "thread/loaded/list" { return ["data": ["a"]] }
-            if method == "thread/turns/list" { throw CCSError.message("Unsupported") }
+            if method == "thread/turns/list" { throw CodexRequestError(message: "No turns available") }
             return ["thread": ["id": "a", "cwd": "/tmp/work", "updatedAt": 10, "preview": "", "status": ["type": "idle"]]]
         }
         var connections = 0
@@ -42,6 +70,9 @@ final class SessionActivityTests: XCTestCase {
         XCTAssertEqual(connections, 2)
         XCTAssertEqual(sessions.first?.status, "idle")
         XCTAssertNil(sessions.first?.activityTurn)
+        XCTAssertFalse(good.closed)
+        XCTAssertEqual(try provider.loadedSessions().first?.id, "a")
+        XCTAssertEqual(connections, 2)
     }
     func testLoadedPollingRejectsUnsharedAndRepeatedCursors() {
         let unshared = MockCodexConnection(shared: false) { _, _ in XCTFail("Must not query a private metadata server for activity"); return [:] }
