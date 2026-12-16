@@ -225,7 +225,7 @@ final class SessionUpdatesTests: XCTestCase {
             }
         }
     }
-    func testFilesAndHoverAreInertOutsideTerminalButRightClickAndNoticesWork() {
+    func testFilesAndHoverAreInertOutsideTerminalButSessionsAndNoticesWork() {
         _ = NSApplication.shared
         var scans = 0, menus = 0
         let popup = TerminalSessionPopup(artifactBrowser: ArtifactBrowser(loader: { _, _ in scans += 1 }))

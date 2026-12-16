@@ -107,9 +107,9 @@ Claude/Codex versions and build number. Avoid testing with unsaved work at risk.
 2. **Terminal context and hover.** Enable Show unicorn, then switch tabs with
    Terminal's own shortcuts and by clicking. Pass: the icon stays compact until
    hovered. Hover reveals the selected conversation without taking keyboard focus;
-   leaving collapses it. Clicking opens the correct folder's files, which remain
+   leaving collapses it. Right-clicking opens the correct folder's files, which remain
    open when the pointer leaves. On a plain shell tab or outside Terminal, hover
-   shows no name and left-click does nothing. Right-click still opens active
+   shows no name. A single click opens active
    sessions from any app. Tab changes and desktop returns never announce names.
 3. **Identity edge cases.** Rename a Codex tab, then separately change conversations
    inside a running Codex client. Pass: CCS either identifies the current
@@ -152,7 +152,7 @@ Claude/Codex versions and build number. Avoid testing with unsaved work at risk.
    older session outside the selected date range. Pass: global files respect the
    provider filter, show their folders, and open with Return/Right/Down as appropriate.
    ⌘F returns to search; clearing it restores the selected folder. Filter the
-   right-click active-session menu by topic/status and verify Escape clears first,
+   active-session menu by topic/status and verify Escape clears first,
    then closes. Late results must not move a file row under the pointer.
 8. **First-run account.** In a fresh macOS user account with one supported provider
    installed, install and start CCS. Pass: provider detection, default shortcuts,

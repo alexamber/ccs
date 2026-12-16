@@ -9,7 +9,7 @@ unicorn lets you see which session needs you while you work in another app.
 
 - **Resume yesterday’s work.** Search by topic or project folder and press **Return** to focus the existing Terminal tab or reopen a saved session.
 - **Switch between running sessions.** Hold **Option**, tap **Tab** to cycle through active tabs, then release **Option** to jump to the selected one.
-- **Answer a waiting session.** Enable **Settings → Floating unicorn → Show unicorn**. The firefly marks unread updates. Right-click the unicorn to see **Needs attention** at the top, then select the session.
+- **Answer a waiting session.** Enable **Settings → Floating unicorn → Show unicorn**. The firefly marks unread updates. Click the unicorn to see **Needs attention** at the top, then select the session.
 - **Find a report when you forget which chat it came from.** Type part of its filename in the picker. The file results show matching documents and their project folders. Select a file and press **Return** to open it.
 - **Start fresh.** In the picker, press **Shift-Return** to start a new conversation in the selected session’s folder, or **⌘N** to start in a new dated folder.
 
@@ -18,7 +18,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v1.7.0/CCS-1.7.0-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v1.7.1/CCS-1.7.1-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -100,9 +100,9 @@ Enable Settings → **Floating unicorn → Show unicorn** for persistent access 
 active work. Choose **Small**, **Medium** (default), or **Large** beside **Show unicorn**.
 The unicorn and its notification firefly scale together. While Terminal is focused, hover over the compact icon to reveal the
 selected session's name; moving away collapses it. Tab switches and desktop changes
-do not announce names automatically. Click the icon or name to open files for that
+do not announce names automatically. Right-click (or Control-click) the icon or name to open files for that
 identified Terminal session, with its folder, provider, and status. With Google Chrome
-in front, click the unicorn to find sessions for the selected local file or localhost
+in front, right-click the unicorn to find sessions for the selected local file or localhost
 page. A small thought bubble pulses while CCS looks. Matches open a compact list;
 an empty lookup briefly shows a minus above the unicorn. Allow Chrome Automation
 access when macOS asks. **Open in Terminal** focuses
@@ -112,7 +112,7 @@ Local file URLs and recognized Python static-server routes match full report pat
 For other local servers, filename hits are labeled **Possible match**. The expanded selector
 takes keyboard focus; clicking away, Escape, or opening a file collapses it.
 Moving the pointer away does not close a file selector opened by clicking.
-For Terminal files, Chrome report matches, and the right-click session switcher, the
+For Terminal files, Chrome report matches, and the active session switcher, the
 unicorn expands into a card. Click the unicorn again or press Escape to collapse it. The file list fits up to five rows, scrolling for more. The small bubble
 remains available across apps and, by default, all desktops. Turn off **Show on
 every desktop** to keep it on one Space. Drag the unicorn to move it; CCS remembers
@@ -122,7 +122,7 @@ identifies CCS in the menu bar.
 running in the menu bar. It uses the existing Terminal Automation permission;
 Accessibility permission is not needed.
 
-Right-click the unicorn (or Control-click), from any app, for active Terminal sessions, ordered
+Click the unicorn from any app for active Terminal sessions, ordered
 by **Needs attention or unread completion** (purple), **Draft** (ringed dot),
 **Working** (yellow), **Ready** (green), and **Status unavailable**, newest
 activity first within each group. Claude recency combines known history timestamps
@@ -155,7 +155,7 @@ for one second acknowledges its updates and skips queued notices for it, however
 switched there. Resolved waiting notices are removed; later completions remain.
 Opening the active-session list alone does not acknowledge anything. A firefly with
 a bright yellow tail perches on the unicorn launcher's lower-left rim while updates are unread.
-Right-click the unicorn to review them. Attention status remains until the provider resolves it,
+Click the unicorn to review them. Attention status remains until the provider resolves it,
 even after its notification has been read.
 
 **Finished working** reports a completed turn or an observed working-to-idle
@@ -188,7 +188,7 @@ use the same title and folder checks. Renamed tabs, conflicting IDs, unsupported
 or unavailable metadata can prevent a label. Switching quickly can skip intermediate
 tabs. Popups never rename tabs or open a session.
 
-**Option-Tab** opens the same Active sessions menu as right-clicking the unicorn.
+**Option-Tab** opens the same Active sessions menu as clicking the unicorn.
 Hold Option and tap Tab to advance through the visible rows. Add Shift to go
 backward, release Option to focus the highlighted tab, or press Escape to cancel.
 From Terminal, the first press advances from the current tab. In an already-open

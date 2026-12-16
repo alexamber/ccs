@@ -227,10 +227,11 @@ final class TerminalSessionPopupTests: XCTestCase {
         XCTAssertTrue(browser.files.count == 3)
     }
 
-    func testClickDuringTitleAnimationImmediatelyOpensFiles() throws {
+    func testUnicornClicksDuringTitleAnimationOpenSessionsAndContextFiles() throws {
         _ = NSApplication.shared
         let popup = TerminalSessionPopup(artifactBrowser: ArtifactBrowser(showLocation: false, visibleRowLimit: 5, loader: { _, done in done(ArtifactSnapshot()) }))
         defer { popup.hide() }
+        popup.configureFloating(enabled: true, allSpaces: true)
         popup.show(Session(id: "a", cwd: "/tmp", title: "Topic"), tab: tab(1))
         popup.collapse(restoreFocus: false); settle()
         popup.show(Session(id: "b", cwd: "/tmp/other", title: "Other topic"), tab: tab(2))
@@ -239,10 +240,28 @@ final class TerminalSessionPopupTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { hover.fulfill() }
         wait(for: [hover], timeout: 1)
         let mark = try XCTUnwrap(popup.panel.contentView?.subviews.compactMap { $0 as? NSButton }.first { $0.image != nil })
-        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: mark.convert(NSPoint(x: 18, y: 18), to: nil), modifierFlags: [], timestamp: 0,
-                                                   windowNumber: popup.panel.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-        XCTAssertTrue(mark.acceptsFirstMouse(for: event))
+        func event(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: mark.convert(NSPoint(x: 18, y: 18), to: nil),
+                modifierFlags: flags, timestamp: 0, windowNumber: popup.panel.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let menu = SessionOverview()
+        popup.onShowSessions = { _ = menu.show(anchor: $0) }
+        menu.onClose = { popup.sessionOverviewClosed() }
+        XCTAssertTrue(mark.acceptsFirstMouse(for: try event(.leftMouseDown)))
+        mark.mouseDown(with: try event(.leftMouseDown))
+        mark.mouseUp(with: try event(.leftMouseUp))
+        XCTAssertTrue(menu.isShown)
+        XCTAssertFalse(popup.filePopover.isShown)
         mark.performClick(nil)
+        XCTAssertFalse(menu.isShown)
+        mark.mouseDown(with: try event(.leftMouseDown, .control))
+        mark.mouseUp(with: try event(.leftMouseUp, .control))
+        XCTAssertTrue(popup.filePopover.isShown)
+        XCTAssertFalse(menu.isShown)
+        mark.rightMouseDown(with: try event(.rightMouseDown))
+        XCTAssertFalse(popup.filePopover.isShown)
+        mark.rightMouseDown(with: try event(.rightMouseDown))
         XCTAssertEqual(popup.phase, .expanded)
         XCTAssertTrue(popup.artifactBrowser.window === popup.panel, "Files appear inside the launcher")
         XCTAssertTrue(popup.filePopover.isShown)

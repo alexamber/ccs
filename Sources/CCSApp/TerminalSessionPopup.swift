@@ -277,7 +277,8 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private let lookupBadge = UpdateIndicator()
     private var clearLookupBadge: DispatchWorkItem?
     private var lookupHelp: String?
-    private var updateHelp = "Right-click for active sessions."
+    private static let clickHelp = "Click for active sessions. Right-click for session files or Chrome report matches."
+    private var updateCount = 0
     private var drag = BubbleDrag()
     private let saveAnchor: (NSPoint) -> Void
     private var placement: NSPoint?
@@ -307,10 +308,10 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
         panel.contentView = surface
         surface.onHover = { [weak self] in self?.setHovering($0) }
-        surface.onContextMenu = { [weak self] in self?.showSessions() }
+        surface.onContextMenu = { [weak self] in self?.openContext() }
         for button in [intro, bubble] {
             button.isBordered = false; button.font = .systemFont(ofSize: 13, weight: .semibold)
-            button.target = self; button.action = #selector(expand)
+            button.target = self; button.action = #selector(toggleCard)
             button.translatesAutoresizingMaskIntoConstraints = false; surface.addSubview(button)
             let leading = button.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 16)
             let trailing = button.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -10)
@@ -325,7 +326,8 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
             button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
         intro.cell?.wraps = true; intro.cell?.usesSingleLineMode = false; intro.cell?.lineBreakMode = .byWordWrapping
-        bubble.setAccessibilityLabel("CCS session files. Click to expand.")
+        bubble.setAccessibilityLabel("Show active sessions")
+        bubble.toolTip = Self.clickHelp
         title.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(focusSession)))
         title.setAccessibilityHelp("Focus this conversation")
         title.font = .systemFont(ofSize: 13, weight: .semibold); title.maximumNumberOfLines = 2
@@ -385,11 +387,11 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
             self.resizeFiles()
         }
         mark.isBordered = false; mark.imageScaling = .scaleProportionallyUpOrDown
-        mark.target = self; mark.action = #selector(toggleExpansion)
+        mark.target = self; mark.action = #selector(toggleCard)
         mark.translatesAutoresizingMaskIntoConstraints = false; surface.addSubview(mark)
         mark.wantsLayer = true
-        for button in [intro, bubble, mark] { button.onContextMenu = { [weak self] in self?.showSessions() } }
         for button in [intro, bubble, mark] {
+            button.onContextMenu = surface.onContextMenu
             button.onPointerDown = { [weak self] _ in
                 self?.beginPointerInteraction(at: NSEvent.mouseLocation)
             }
@@ -403,7 +405,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         surface.onPointerDown = mark.onPointerDown; surface.onPointerMove = mark.onPointerMove
         surface.onPointerUp = { [weak self] _ in
             guard let self else { return }
-            if self.endPointerInteraction(at: NSEvent.mouseLocation) { self.toggleExpansion() }
+            if self.endPointerInteraction(at: NSEvent.mouseLocation) { self.toggleCard() }
         }
         updateIndicator.image = BrandIcon.resource("Firefly")
         updateIndicator.imageScaling = .scaleProportionallyUpOrDown
@@ -503,13 +505,15 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     }
     func setUpdateCount(_ count: Int) {
         updateIndicator.isHidden = count == 0
-        let help = count == 0 ? "Drag to move. Right-click for active sessions." : "\(count) session update\(count == 1 ? "" : "s"). Right-click to review."
-        updateHelp = help; updateMarkHelp()
+        updateCount = count
+        updateMarkHelp()
     }
     private func updateMarkHelp() {
         let expanded = phase == .expanded
-        mark.setAccessibilityLabel(expanded ? "Close card" : (session?.terminalTitle ?? "CCS") + ". Click to open.")
-        mark.toolTip = lookupHelp ?? (expanded ? "Click to close. " + updateHelp : updateHelp)
+        mark.setAccessibilityLabel(expanded ? "Close card" : "Show active sessions")
+        let action = expanded ? "Click to close." : Self.clickHelp
+        let unread = updateCount == 0 ? nil : "\(updateCount) unread session update\(updateCount == 1 ? "" : "s")."
+        mark.toolTip = lookupHelp ?? [unread, action, "Drag to move."].compactMap { $0 }.joined(separator: " ")
         mark.setAccessibilityHelp(mark.toolTip)
     }
     func setBrowserLookupIndicator(_ state: BrowserLookupIndicator) {
@@ -559,7 +563,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         stopLoading()
         if clearSession { session = nil; tab = nil }
         intro.title = session?.terminalTitle ?? "CCS · Your active work"
-        intro.toolTip = session == nil ? "Right-click for active sessions" : "Click for files; right-click for active sessions"
+        intro.toolTip = Self.clickHelp
         setPhase(.collapsed, animate: false)
         panel.orderFrontRegardless()
     }
@@ -612,7 +616,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         path.stringValue = session.cwd.isEmpty ? "Folder unavailable" : shortPath(session.cwd)
         detail.stringValue = [session.provider.title, session.status].filter { !$0.isEmpty }.joined(separator: " · ")
         intro.title = session.terminalTitle
-        intro.toolTip = session.terminalTitle + "\n" + path.stringValue + "\nClick for files"
+        intro.toolTip = session.terminalTitle + "\n" + path.stringValue + "\n" + Self.clickHelp
         updateMarkHelp()
         guard !overviewPresented, displayedMenu == nil else { return }
         stopLoading()
@@ -621,9 +625,12 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         if !panel.isVisible && panel.isOnActiveSpace { panel.orderFrontRegardless() }
         hovering = false
     }
-    @objc private func toggleExpansion() {
-        guard phase == .expanded else { expand(); return }
+    @objc private func toggleCard() {
+        guard phase == .expanded else { showSessions(); return }
         if !persistent && filePopover.isShown { hide() } else { collapse() }
+    }
+    private func openContext() {
+        if filePopover.isShown { toggleCard() } else { expand() }
     }
     @objc private func focusSession() {
         guard let session, let tab else { return }
@@ -676,7 +683,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     }
     func collapse(restoreFocus: Bool = true) {
         intro.title = session?.terminalTitle ?? "CCS · Your active work"
-        intro.toolTip = "Click for files; right-click for active work"
+        intro.toolTip = Self.clickHelp
         let previous = previousApplication
         let wasKey = filePopover.contentViewController?.view.window?.isKeyWindow == true
         if let menu = displayedMenu { menu.close() } else { setPhase(.collapsed) }

@@ -75,7 +75,7 @@ final class Preferences: NSObject {
         cleanup.state = settings.cleanup ? .on : .off; cleanup.setAccessibilityLabel("Clean up empty session folders")
         terminalPopups.setAccessibilityLabel("Floating unicorn")
         iconSize.setAccessibilityLabel("Floating icon size")
-        terminalPopups.toolTip = "Drag to position. Click for files; right-click for active sessions. Uses Terminal Automation permission."
+        terminalPopups.toolTip = "Click for active sessions. Right-click for session files or Chrome report matches. Drag to move. Uses Terminal Automation permission."
         allSpaces.setAccessibilityLabel("Show on every desktop")
         notifyAttention.setAccessibilityLabel("Notify when a session needs attention")
         notifyCompletion.setAccessibilityLabel("Notify when a session finishes working")
