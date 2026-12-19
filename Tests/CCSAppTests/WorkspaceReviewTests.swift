@@ -163,6 +163,12 @@ final class WorkspaceReviewTests: XCTestCase {
         search.stringValue = "feature"
         browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
         XCTAssertEqual(table.numberOfRows, 1)
+        let writer = try XCTUnwrap(browser.tableView(table, pasteboardWriterForRow: 0))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(board.writeObjects([writer]))
+        let dragged = try XCTUnwrap(ReportEmbeddedTerminal.filePaths(from: board))
+        XCTAssertEqual(URL(fileURLWithPath: dragged).resolvingSymlinksInPath(), file.resolvingSymlinksInPath())
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_REVIEW_CAPTURE"] {
             win.setContentSize(NSSize(width: 720, height: 480))
             captureWindow(win, to: path + ".filter.png")
@@ -291,6 +297,10 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertTrue(payload.hasSuffix("\u{1b}[201~\r"), payload.debugDescription)
         XCTAssertEqual(item.notes.count, 0)
         XCTAssertTrue(newGutter.markers.isEmpty)
+        XCTAssertTrue(item.terminal.pasteFiles(from: board))
+        term.send(txt: "!")
+        let pasted = "\u{1b}[200~" + dragged + "\u{1b}[201~!"
+        XCTAssertTrue(waitFor { (try? String(contentsOf: captured)) == payload + pasted })
         XCTAssertEqual(try String(contentsOf: file), code)
     }
 }

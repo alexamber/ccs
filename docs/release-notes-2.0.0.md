@@ -1,11 +1,13 @@
 # CCS 2.0.0
 
-## Reissued as build 26
+## Reissued as build 27
 
-Use **Check for Updates** in CCS to install this build over the original 2.0.0, 2.0.1 or 2.1.0. Homebrew may see the same version or a lower one. The in-app updater compares build numbers. Save drafts and pending comments first.
+Use **Check for Updates** in CCS to install this build over previous builds of 2.0.0, 2.0.1 or 2.1.0. Homebrew may see the same version or a lower one. The in-app updater compares build numbers. Save drafts and pending comments first.
 
+- Typing no longer waits for Metal to provide a frame buffer. If Metal repeatedly stalls in full screen, CCS switches that terminal to Core Graphics until you exit full screen. The conversation and colors stay in place.
+- Drag files from Finder, Files or Artifacts into the terminal, or copy them in Finder and press **⌘V**. CCS inserts their full paths without submitting the prompt.
 - The terminal now colors text as it draws each line. This removes the tinted rectangles and per-command filters that could misalign in full screen. Explicit ANSI colors, links and selections keep their own styling.
-- The **⌘K** list uses native scrolling and reuses saved session rows as activity changes.
+- The **⌘K** list uses native scrolling, skips unnecessary updates to reused rows and suspends timeline pointer tracking while open.
 - **In Claude** switches to an interactive Claude terminal when CCS can verify the tab. Run `/bg` there and choose **Attach** in CCS to move the conversation into the workspace. **Saved** resumes a conversation from history.
 
 ## Getting started

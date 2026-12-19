@@ -2,8 +2,86 @@ import AppKit
 import XCTest
 import CCSCore
 @testable import CCSApp
+@testable import SwiftTerm
 
 final class ReportEmbeddedTerminalTests: XCTestCase {
+    private func withEchoTerminal(_ body: (ReportEmbeddedTerminal, LocalProcessTerminalView) throws -> Void) throws {
+        _ = NSApplication.shared
+        let pane = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 800, height: 240))
+        let window = NSWindow(contentRect: pane.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.makeKeyAndOrderFront(nil)
+        defer { pane.stop(); window.close() }
+        try pane.start(command: "printf 'ready\\n'; exec /bin/cat", directory: "/tmp", environment: [:])
+        let client = try XCTUnwrap(pane.terminal)
+        pane.focus()
+        XCTAssertTrue(eventually { client.visibleRowsText(0..<1).joined().contains("ready") })
+        try body(pane, client)
+    }
+
+    func testInputDuringBlockedDrawableAcquisition() throws {
+        try withEchoTerminal { pane, client in
+            try XCTSkipUnless(client.isUsingMetalRenderer && client.isUsingRenderLoop)
+            let owner = client.renderOwner
+            let echoed = DispatchSemaphore(value: 0)
+            pane.observeOutput { echoed.signal() }
+            let entered = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            let done = DispatchSemaphore(value: 0)
+            client.withRenderLoopSuspended {
+                XCTAssertTrue(owner.waitForMetalIdle())
+                XCTAssertTrue(MainActor.assumeIsolated { client.refreshSnapshotForMetal() })
+                DispatchQueue.global().async {
+                    owner.renderMetal(acquire: { _ in
+                        entered.signal()
+                        _ = release.wait(timeout: .now() + 2)
+                        return nil
+                    })
+                    done.signal()
+                }
+                defer {
+                    release.signal()
+                    XCTAssertEqual(done.wait(timeout: .now() + 1), .success)
+                }
+                guard entered.wait(timeout: .now() + 1) == .success else { return XCTFail("No drawable requested") }
+                let start = CACurrentMediaTime()
+                client.send(txt: "x")
+                XCTAssertTrue(owner.hasMetalRenderer)
+                XCTAssertEqual(echoed.wait(timeout: .now() + 0.4), .success)
+                XCTAssertLessThan(CACurrentMediaTime() - start, 0.5)
+            }
+            XCTAssertTrue(eventually { client.visibleRowsText(0..<3).joined().contains("x") })
+        }
+    }
+
+    func testFilePathsPreferFinderURLsAndPasteWithoutReturn() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        func item(_ path: String) -> NSPasteboardItem {
+            let item = NSPasteboardItem()
+            let file = URL(fileURLWithPath: path)
+            item.setString(file.lastPathComponent, forType: .string)
+            item.setString(file.absoluteString, forType: .fileURL)
+            return item
+        }
+        XCTAssertTrue(board.writeObjects([item("/tmp/movie.mp4"), item("/tmp/it's 100%.txt")]))
+        let expected = "/tmp/movie.mp4 '/tmp/it'\\''s 100%.txt'"
+        XCTAssertEqual(ReportEmbeddedTerminal.filePaths(from: board), expected)
+        try withEchoTerminal { pane, client in
+            XCTAssertTrue(pane.registeredDraggedTypes.contains(.fileURL))
+            XCTAssertTrue(pane.pasteFiles(from: board))
+            client.send(txt: "!")
+            XCTAssertTrue(eventually { client.visibleRowsText(1..<2).joined().contains(expected + "!") }, String(describing: client.visibleRowsText(0..<4)))
+        }
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects([item("/tmp/unsafe\nname")]))
+        XCTAssertNil(ReportEmbeddedTerminal.filePaths(from: board))
+        board.clearContents()
+        board.setString("movie.mp4", forType: .string)
+        XCTAssertNil(ReportEmbeddedTerminal.filePaths(from: board))
+    }
+
     func testTerminalPreferencesUpdateLiveSessionsAndResetToCharcoal() throws {
         _ = NSApplication.shared
         let settings = Preferences(settings: Settings(), engine: Engine(environment: { [:] }))

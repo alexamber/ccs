@@ -27,7 +27,7 @@ def tests(name, *args, **env):
               if ".xctest' passed" in line
               for match in [re.search(r"Executed (\d+) tests?,", following)] if match]
     for line in lines:
-        if "Test skipped" in line or line.startswith(("Claude list fullscreen", "Scroll Metal", "Scroll CoreGraphics")):
+        if "Test skipped" in line or line.startswith(("Claude list fullscreen", "Terminal fullscreen", "Scroll Metal", "Scroll CoreGraphics")):
             print(line)
     if result.returncode or not sum(counts):
         print("\n".join([line for line in lines if "error: -" in line or ": error:" in line][-10:] + lines[-10:]))

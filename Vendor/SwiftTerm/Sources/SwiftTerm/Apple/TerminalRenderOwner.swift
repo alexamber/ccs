@@ -534,10 +534,10 @@ final class TerminalRenderOwner: Sendable {
     /// effects value leaves the render owner.
     func renderPublishedFrame () -> MainFrameEffects? {
         guard let request = mailbox.takeRequest() else { return nil }
-        guard let prepared = prepareFrame(request) else { return nil }
+        guard var prepared = prepareFrame(request) else { return nil }
 #if canImport(MetalKit)
         if prepared.needsMetalDisplay && metalNeedsExternalDraw {
-            renderMetal()
+            prepared.mainEffects.drawableWait = renderMetal()
         }
 #endif
         return prepared.mainEffects
@@ -920,6 +920,10 @@ final class TerminalRenderOwner: Sendable {
     }
 
 #if canImport(MetalKit)
+    // The blink timer already belongs to main. Input must never wait for the
+    // render owner to acquire a drawable or finish encoding a frame.
+    @MainActor private weak var inputBlinkController: MetalCursorBlinkController?
+
     @MainActor
     func installMetalRenderer (_ renderer: MetalTerminalRenderer,
                                needsExternalDraw: Bool) {
@@ -928,6 +932,7 @@ final class TerminalRenderOwner: Sendable {
                          "Install a Metal renderer only after removing the old renderer")
             state.renderer = renderer
             state.needsExternalDraw = needsExternalDraw
+            inputBlinkController = renderer.cursorBlinkController
         }
     }
 
@@ -940,6 +945,7 @@ final class TerminalRenderOwner: Sendable {
             guard state.renderer?.waitForIdle() != false else { return false }
             state.renderer = renderer
             state.needsExternalDraw = needsExternalDraw
+            inputBlinkController = renderer.cursorBlinkController
             return true
         }
     }
@@ -954,7 +960,7 @@ final class TerminalRenderOwner: Sendable {
 
     @MainActor
     func resetMetalCursorBlinkAfterInput() {
-        withRenderState { $0.renderer?.resetCursorBlinkAfterInput() }
+        inputBlinkController?.resetAfterInput()
     }
 
     var metalHasPreparedSnapshot: Bool {
@@ -1021,8 +1027,37 @@ final class TerminalRenderOwner: Sendable {
             context: context)
     }
 
-    func renderMetal (frame: MetalDrawableFrame? = nil) {
-        withRenderState { $0.renderer?.render(frame: frame) }
+    @discardableResult
+    func renderMetal (frame: MetalDrawableFrame? = nil,
+                      acquire: (any MetalRenderSurface) -> MetalDrawableFrame? = { $0.acquireDrawableFrame() }) -> TimeInterval? {
+        if let frame {
+            withRenderState { $0.renderer?.render(frame: frame) }
+            return nil
+        }
+        // Only a thread-safe surface escapes the render domain. A full-screen
+        // layer can wait many refreshes for a drawable. Keep both the terminal
+        // and render-state locks free for the entire wait.
+        let pending = withRenderState { state -> (any MetalRenderSurface, ObjectIdentifier, UInt64)? in
+            guard let renderer = state.renderer, let surface = renderer.pendingSurface() else { return nil }
+            return (surface, ObjectIdentifier(renderer), renderer.snapshotGeneration)
+        }
+        guard let (surface, identity, generation) = pending else { return nil }
+        let interval = Profiling.begin(.metalDrawable)
+        let start = DispatchTime.now()
+        let drawable = acquire(surface)
+        let wait = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
+        interval.end()
+        withRenderState { state in
+            guard let renderer = state.renderer, ObjectIdentifier(renderer) == identity,
+                  renderer.snapshotGeneration == generation, renderer.hasPreparedSnapshot else { return }
+            guard let drawable else {
+                renderer.discardPreparedSnapshot()
+                renderer.requestRedraw?()
+                return
+            }
+            renderer.render(frame: drawable)
+        }
+        return wait
     }
 
     func discardPreparedMetalSnapshot () {
@@ -1042,6 +1077,7 @@ final class TerminalRenderOwner: Sendable {
             guard state.renderer?.waitForIdle() != false else { return false }
             state.renderer = nil
             state.needsExternalDraw = false
+            inputBlinkController = nil
             return true
         }
     }

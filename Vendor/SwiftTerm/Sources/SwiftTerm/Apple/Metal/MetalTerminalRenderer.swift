@@ -1122,7 +1122,7 @@ final class MetalTerminalRenderer {
     private var cacheSignature: CacheSignature?
     private var atlasInvalidatedDuringBuild = false
     private let redrawState: MetalRedrawState
-    private let cursorBlinkController: MetalCursorBlinkController
+    let cursorBlinkController: MetalCursorBlinkController
     private let frameSemaphore = DispatchSemaphore(value: 1)
     private let redrawLock = NSLock()
     private var activeProfileCounters = MetalProfileCounters()
@@ -1362,9 +1362,24 @@ final class MetalTerminalRenderer {
 #endif
     }
 
+    private(set) var snapshotGeneration: UInt64 = 0
+
     func prepareSnapshotForImmediateDraw(snapshot: TerminalSnapshot,
                                          context: SnapshotRenderContext) {
+        snapshotGeneration &+= 1
         preparedSnapshot = (snapshot, context)
+    }
+
+    // The render loop serializes draws. Skip the drawable wait entirely if the
+    // last GPU command still owns the frame resources. render() rechecks them.
+    func pendingSurface() -> (any MetalRenderSurface)? {
+        guard hasPreparedSnapshot, let renderSurface else { return nil }
+        guard frameSemaphore.wait(timeout: .now()) == .success else {
+            markPendingRedraw()
+            return nil
+        }
+        frameSemaphore.signal()
+        return renderSurface
     }
 
     var hasPreparedSnapshot: Bool {
@@ -1415,20 +1430,7 @@ final class MetalTerminalRenderer {
 #else
         let scale = renderContext.renderingScale
 #endif
-#if canImport(os)
-        let drawableID = OSSignpostID(log: MetalTerminalRenderer.profileLog)
-        if MetalTerminalRenderer.profileEnabled {
-            os_signpost(.begin, log: MetalTerminalRenderer.profileLog, name: "Metal.CurrentDrawable", signpostID: drawableID)
-        }
-#endif
-        let drawableInterval = Profiling.begin(.metalDrawable)
-        let drawableFrame = suppliedFrame ?? renderSurface?.acquireDrawableFrame()
-        drawableInterval.end()
-#if canImport(os)
-        if MetalTerminalRenderer.profileEnabled {
-            os_signpost(.end, log: MetalTerminalRenderer.profileLog, name: "Metal.CurrentDrawable", signpostID: drawableID)
-        }
-#endif
+        let drawableFrame = suppliedFrame ?? acquireImmediateDrawable()
 
 #if canImport(os)
         let passID = OSSignpostID(log: MetalTerminalRenderer.profileLog)
@@ -1680,6 +1682,12 @@ final class MetalTerminalRenderer {
 #endif
     }
 
+
+    private func acquireImmediateDrawable() -> MetalDrawableFrame? {
+        let interval = Profiling.begin(.metalDrawable)
+        defer { interval.end() }
+        return renderSurface?.acquireDrawableFrame()
+    }
 
     private func markPendingRedraw() {
         redrawState.markPendingRedraw()

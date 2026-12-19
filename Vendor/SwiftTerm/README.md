@@ -9,6 +9,11 @@ the embedded Metal shader source.
 
 CCS needs access to SwiftTerm's internal row snapshots and text batching.
 The renderer changes live in Apple/TerminalSnapshot.swift, Apple/SnapshotTextBuilder.swift
-and Apple/TranscriptTint.swift. Keep those changes separate when importing a new
+and Apple/TranscriptTint.swift. Apple/TerminalRenderOwner.swift and
+Apple/Metal/MetalTerminalRenderer.swift keep cursor input independent of frame
+acquisition and check snapshot freshness after the wait. Apple/AppleTerminalView.swift
+and Mac/MacTerminalView.swift report drawable delays to the host on main.
+
+Keep those changes separate when importing a new
 upstream snapshot. Regenerate the build information and terminfo table from
 the same upstream revision and retain the license in the app bundle.

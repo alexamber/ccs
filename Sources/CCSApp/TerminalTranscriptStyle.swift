@@ -129,8 +129,8 @@ final class TerminalTranscriptOverlay: NSView {
         if firstVisibleFrame && snapshot.rows.contains(where: { $0.cells.contains(where: { !$0.isBlank }) }) {
             firstVisibleFrame = false
             source.requestRedraw()
-            if source.isUsingMetalRenderer { source.drawMetalFrameNow() }
-            else { source.needsDisplay = true; source.displayIfNeeded() }
+            // A synchronous Metal draw can wait for a full-screen drawable on main.
+            if !source.isUsingMetalRenderer { source.needsDisplay = true; source.displayIfNeeded() }
         }
     }
 

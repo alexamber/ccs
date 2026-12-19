@@ -535,19 +535,22 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         cell.title.stringValue = item.title
         cell.detail.stringValue = [item.reference, item.detail].compactMap { $0 }.joined(separator: " · ")
         cell.age.stringValue = item.touched > 0 ? ageString(item.touched) : ""
-        cell.tagButton.image = item.record?.topic == nil ? Cell.tag : Cell.filedTag
+        let tagImage = item.record?.topic == nil ? Cell.tag : Cell.filedTag
+        if cell.tagButton.image !== tagImage { cell.tagButton.image = tagImage }
         cell.tagButton.restingTint = item.record?.topic == nil ? .secondaryLabelColor : .controlAccentColor
-        cell.tagButton.toolTip = item.record?.topic.map { "Manage topic · " + $0.name + " (⌥⌘T)" } ?? "Assign topic (⌥⌘T)"
-        cell.tagButton.isEnabled = !selecting
-        cell.filesButton.isEnabled = !selecting
+        let topicHelp = item.record?.topic.map { "Manage topic · " + $0.name + " (⌥⌘T)" } ?? "Assign topic (⌥⌘T)"
+        if cell.tagButton.toolTip != topicHelp { cell.tagButton.toolTip = topicHelp }
+        if cell.tagButton.isEnabled == selecting { cell.tagButton.isEnabled = !selecting }
+        if cell.filesButton.isEnabled == selecting { cell.filesButton.isEnabled = !selecting }
         cell.manage = { [weak self, weak cell] in
             guard let self, let cell, let record = item.record else { return }
             self.manage(record, row: self.table.row(for: cell))
         }
         cell.files = { [weak self] in if let session = item.record { self?.onFiles?(session) } }
-        cell.state.stringValue = item.state
-        cell.symbol.image = item.indicator.group == .saved ? Cell.saved : Cell.live
-        cell.symbol.contentTintColor = item.indicator.color
+        if cell.state.stringValue != item.state { cell.state.stringValue = item.state }
+        let symbol = item.indicator.group == .saved ? Cell.saved : Cell.live
+        if cell.symbol.image !== symbol { cell.symbol.image = symbol }
+        if cell.symbol.contentTintColor != item.indicator.color { cell.symbol.contentTintColor = item.indicator.color }
         var help = [item.title, item.detail, item.state, item.indicator.title]
         if item.record?.provider == .claude, let live = item.record?.live {
             if live.kind == "interactive" { help.append("Switch to its terminal. To continue here, run /bg there and select this session again.") }

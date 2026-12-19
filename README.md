@@ -5,7 +5,7 @@ Press **Return** to resume work. CCS finds an open session first. By default,
 new and resumed sessions open in a CCS workspace where you can browse files,
 review code and send selected passages with your next prompt.
 
-This reissue is **CCS 2.0.0, build 26**. If you have an earlier build, including 2.0.1 or 2.1.0, use **Check for Updates** in CCS.
+This reissue is **CCS 2.0.0, build 27**. If you have an earlier build, including 2.0.1 or 2.1.0, use **Check for Updates** in CCS.
 
 See [what’s new in CCS 2.0.0](docs/release-notes-2.0.0.md) before upgrading.
 
@@ -253,6 +253,8 @@ Scrolling over the active terminal gives it keyboard focus. Typing while reading
 ### Browse code and attach comments
 
 Press **⇧⌘E** to toggle **Files**, or choose it in the sidebar. **Files** starts in the active terminal’s working folder. Click the folder name above the tree to browse another directory without changing the terminal’s working directory. Click the circular arrow beside it to refresh the listing. Expand folders with a click or use the arrow keys and Return. The filter searches the visible tree.
+
+Drag files or folders from Finder, **Files** or **Artifacts** into the terminal to insert their full paths. You can also copy files in Finder and press **⌘V** in the terminal. CCS quotes paths with spaces or shell punctuation and leaves the prompt unsent. Plain text pastes as usual.
 
 The viewer is read-only. Plain text and source views show line numbers. Wrapped lines keep their original number. Source files use syntax highlighting for Java, Go, JavaScript, TypeScript, Python, Bash, Swift, Rust, C, C++, SQL and other common languages. Open HTML through **Files** to read its source or **Artifacts** for the interactive report. Highlighting uses local patterns and may miss syntax across page boundaries.
 

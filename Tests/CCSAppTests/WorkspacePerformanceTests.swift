@@ -137,8 +137,8 @@ final class WorkspacePerformanceTests: XCTestCase {
         let screen = try XCTUnwrap(NSScreen.main)
         desk.openTerminal(folder: folder, screen: screen, scratch: true)
         let window = try XCTUnwrap(desk.header.window)
-        window.setContentSize(NSSize(width: 940, height: 660))
-        window.center()
+        // Compare native full screen with a nearly identical normal window.
+        window.setFrame(screen.visibleFrame, display: true)
         window.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -146,6 +146,14 @@ final class WorkspacePerformanceTests: XCTestCase {
         defer {
             popup.configureFloating(enabled: false, allSpaces: true)
             _ = desk.prepareForTermination {}
+        }
+        // Queue only in this test process. No global event posting or Accessibility permission.
+        func dispatchKey(_ event: NSEvent) throws {
+            NSApp.postEvent(event, atStart: true)
+            let next = try XCTUnwrap(NSApp.nextEvent(matching: .keyDown, until: Date().addingTimeInterval(0.1),
+                                                     inMode: .default, dequeue: true))
+            guard next.characters == "x", next.window === window else { throw CCSError.message("Unexpected benchmark event") }
+            NSApp.sendEvent(next)
         }
         func pump(_ duration: Double) {
             let end = Date().addingTimeInterval(duration)
@@ -244,7 +252,66 @@ final class WorkspacePerformanceTests: XCTestCase {
                   "step ms p50/p95/max", steps.sorted()[90], steps.sorted()[171], steps.max()!,
                   "interval p95", deltas.sorted()[171], "over 16.7ms", deltas.filter { $0 > 16.7 }.count, "cpu", cpu)
         }
-        window.toggleFullScreen(nil)
-        pump(1)
+        // Repeat in reverse order with a real, idle PTY. No provider, network or saved session.
+        let item = ReportRunningSession(key: "claude:echo", title: "Echo", folder: folder.path, provider: "Claude", report: nil)
+        XCTAssertTrue(desk.sessions.reserve(item.key))
+        try desk.sessions.start(item, command: "exec /bin/cat", environment: env)
+        desk.focusEmbedded(item)
+        let client = try XCTUnwrap(item.terminal.terminal)
+        let times = OSAllocatedUnfairLock(initialState: (echo: 0.0, frame: 0.0))
+        item.terminal.observeOutput {
+            times.withLock { $0 = (CACurrentMediaTime(), 0) }
+        }
+        type(of: client).onFramePresented = {
+            times.withLock { if $0.echo > 0 && $0.frame == 0 { $0.frame = CACurrentMediaTime() } }
+        }
+        defer {
+            type(of: client).onFramePresented = nil
+            desk.sessions.close(item)
+        }
+        let startedWithMetal = client.isUsingMetalRenderer
+        for full in [true, false] {
+            if !full { window.toggleFullScreen(nil) }
+            pump(full ? 0.6 : 1.4)
+            XCTAssertEqual(window.styleMask.contains(.fullScreen), full)
+            XCTAssertTrue(window.firstResponder === client)
+            if !full { XCTAssertEqual(client.isUsingMetalRenderer, startedWithMetal) }
+            var key = [Double](), echo = [Double](), frame = [Double]()
+            for _ in 0..<32 {
+                pump(0.045)
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7))
+                times.withLock { $0 = (0, 0) }
+                let start = CACurrentMediaTime()
+                try dispatchKey(event)
+                key.append((CACurrentMediaTime() - start) * 1000)
+                while times.withLock({ $0.frame }) == 0 && CACurrentMediaTime() - start < 1 { pump(0.001) }
+                let stamp = times.withLock { $0 }
+                guard stamp.echo >= start else { return XCTFail("Missing echo: \(stamp) at \(start)") }
+                echo.append((stamp.echo - start) * 1000)
+                if stamp.frame >= stamp.echo { frame.append((stamp.frame - start) * 1000) }
+            }
+            XCTAssertGreaterThanOrEqual(frame.count, 30)
+            print("Terminal fullscreen", full, "points", client.bounds.size, "metal", client.isUsingMetalRenderer,
+                  "p95 ms dispatch/echo/frame", key.sorted()[30], echo.sorted()[30], frame.sorted().dropFirst(frame.count * 95 / 100).first ?? -1,
+                  "frames", frame.count)
+            if full && client.isUsingMetalRenderer {
+                // Simulate persistent starvation on a fast test display.
+                pump(2.05)
+                client.metalDrawableAcquired(after: 0.050)
+                XCTAssertTrue(client.isUsingMetalRenderer)
+                client.metalDrawableAcquired(after: 0.050)
+                client.metalDrawableAcquired(after: 0.050)
+                XCTAssertFalse(client.isUsingMetalRenderer)
+                client.send(txt: "y")
+                pump(0.25)
+                XCTAssertTrue(client.visibleRowsText(0..<2).joined().contains("y"))
+                if let path = ProcessInfo.processInfo.environment["CCS_TEST_FALLBACK_CAPTURE"] {
+                    captureWindow(window, to: path)
+                }
+            }
+        }
+        XCTAssertTrue(client.visibleRowsText(0..<2).joined().filter { $0 == "x" }.count == 64)
     }
 }

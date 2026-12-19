@@ -143,6 +143,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         table.style = .inset
         table.backgroundColor = .clear
         table.dataSource = self
+        table.setDraggingSourceOperationMask(.copy, forLocal: true)
         table.delegate = self
         table.target = self
         table.action = #selector(clicked)
@@ -406,6 +407,12 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard section != .topics, rows.indices.contains(row),
+              let url = rows[row].url, url.isFileURL else { return nil }
+        return url as NSURL
+    }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         rows[row].detail == nil ? (section == .files ? 26 : 30) : 44

@@ -27,6 +27,8 @@ the already-current result and rejection of an altered archive. The test
 uses disposable copies. Repeat with the release identity and signed bundle
 for the hardened runtime check before publication.
 
+For a reissue, set `CCS_TEST_UPGRADE_FROM` to an extracted, signed copy of the previous CCS.app before running verification. The local update rehearsal then uses the two bundles’ actual build numbers. It copies both apps to a temporary directory and signs the copies for the test. The standard publish command verifies an existing latest release and will not replace its assets.
+
 ## Automated release
 
 Use the signing Mac with an unlocked desktop, the [signing prerequisites](#signing-prerequisites), GitHub CLI access to `alexamber/ccs`, Python 3, the Codex CLI and Gitleaks. Set `GITLEAKS` or `CCS_TEST_REPORT_CODEX` to an executable path if needed. Keep `CCS_SIGN_IDENTITY` and `CCS_NOTARY_PROFILE` in the environment. The release script reads no private configuration files.

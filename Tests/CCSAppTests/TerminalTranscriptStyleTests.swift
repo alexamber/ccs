@@ -19,6 +19,9 @@ final class TerminalTranscriptStyleTests: XCTestCase {
 
     func testNeutralTranscriptUsesVisualAccentsWithoutChangingPTYContent() throws {
         _ = NSApplication.shared
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.accessory)
+        defer { NSApp.setActivationPolicy(policy) }
         let pane = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 640, height: 245))
         let window = NSWindow(contentRect: pane.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Conversation"
@@ -66,6 +69,14 @@ final class TerminalTranscriptStyleTests: XCTestCase {
         XCTAssertTrue(rows[8].text.hasPrefix("› This prompt"))
         XCTAssertTrue(rows[9].isWrapped)
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_TRANSCRIPT_CAPTURE"] {
+            window.makeKeyAndOrderFront(nil)
+            let until = Date().addingTimeInterval(0.35)
+            while Date() < until {
+                if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.005), inMode: .default, dequeue: true) {
+                    NSApp.sendEvent(event)
+                }
+                NSApp.updateWindows()
+            }
             captureWindow(window, to: path)
             window.appearance = NSAppearance(named: .aqua)
             let light = URL(fileURLWithPath: path).deletingPathExtension().path + "-light.png"

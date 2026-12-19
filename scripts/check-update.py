@@ -50,9 +50,21 @@ def rehearse(work, feed, base_url):
     installed = work / "installed/CCS.app"
     candidate = work / "candidate/CCS.app"
     info = Path("Contents/Info.plist")
-    for bundle, version in [(installed, "1"), (candidate, "2")]:
+    # For reissues, exercise the actual previous build and its version number
+    # in the same disposable installation as the synthetic upgrade.
+    previous = os.environ.get("CCS_TEST_UPGRADE_FROM")
+    old_app = Path(previous).resolve() if previous else app
+    before, after = "1", "2"
+    if previous:
+        run("codesign", "--verify", "--deep", "--strict", old_app)
+        old_info = plistlib.loads((old_app / info).read_bytes())
+        new_info = plistlib.loads((app / info).read_bytes())
+        before, after = old_info["CFBundleVersion"], new_info["CFBundleVersion"]
+        if old_info["CFBundleIdentifier"] != new_info["CFBundleIdentifier"] or int(before) >= int(after):
+            raise RuntimeError("Expected an older CCS build for the upgrade rehearsal")
+    for bundle, original, version in [(installed, old_app, before), (candidate, app, after)]:
         bundle.parent.mkdir()
-        run("ditto", app, bundle)
+        run("ditto", original, bundle)
         settings = plistlib.loads((bundle / info).read_bytes())
         settings.update(CFBundleIdentifier=identifier, CFBundleVersion=version,
                         SUPublicEDKey=public.decode(), SUFeedURL=base_url + "appcast.xml")
@@ -69,8 +81,8 @@ def rehearse(work, feed, base_url):
     tamper_test.parent.mkdir()
     run("ditto", installed, tamper_test)
     run(*command)
-    if plistlib.loads((installed / info).read_bytes())["CFBundleVersion"] != "2":
-        raise RuntimeError("Sparkle did not install build 2")
+    if plistlib.loads((installed / info).read_bytes())["CFBundleVersion"] != after:
+        raise RuntimeError(f"Sparkle did not install build {after}")
     run("codesign", "--verify", "--strict", "--deep", installed)
     run(installed / "Contents/MacOS/ccs", "--version")
     current = subprocess.run(command, timeout=120)
@@ -85,9 +97,9 @@ def rehearse(work, feed, base_url):
     rejected = subprocess.run([client, "--check-immediately", "--verbose", tamper_test], timeout=120, capture_output=True, text=True)
     print(rejected.stderr, flush=True)
     if (rejected.returncode != 1 or "improperly signed" not in rejected.stderr
-            or plistlib.loads((tamper_test / info).read_bytes())["CFBundleVersion"] != "1"):
-        raise RuntimeError("Sparkle did not reject the altered archive and retain build 1")
-    print("Passed: altered archive rejected, build 1 upgraded to build 2, installed build current.")
+            or plistlib.loads((tamper_test / info).read_bytes())["CFBundleVersion"] != before):
+        raise RuntimeError(f"Sparkle did not reject the altered archive and retain build {before}")
+    print(f"Passed: altered archive rejected, build {before} upgraded to build {after}, installed build current.")
 
 
 if __name__ == "__main__":

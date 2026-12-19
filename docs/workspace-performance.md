@@ -1,5 +1,20 @@
 # Workspace performance review
 
+## Full-screen input in 2.0.0 build 27
+
+On the affected 16-inch M4 Pro, the build 26 profile showed the Metal render thread waiting in `CAMetalLayer.nextDrawable()` in 834 of 835 and 897 of 897 full-screen samples, compared with 9 of 104 and 8 of 66 windowed samples. Key handling waited for the same lock in all sampled input stacks. These are sample counts. They do not measure individual key latency or prove what caused the display to withhold drawables.
+
+Build 27 resets cursor blink on the main thread without taking the renderer lock. The render loop acquires the drawable outside that lock, then checks that the renderer and prepared snapshot are still current. The first transcript draw is asynchronous. After three drawable waits of at least 32 ms within four seconds on a visible full-screen terminal, CCS switches that terminal to Core Graphics. Leaving full screen restores Metal. Both renderers use the same transcript colors.
+
+The blocked-drawable regression test holds a drawable request open until a local PTY echoes a key. The full-screen fixture also injects three slow draws, checks typing with the fallback active and checks Metal restoration. It sends 32 keystrokes to a local echo process in each window mode. One optimized run on the signing Mac measured these 95th percentiles in milliseconds.
+
+| Mode | Key dispatch | PTY echo | Next frame callback |
+| --- | ---: | ---: | ---: |
+| Windowed | 1.51 | 4.40 | 11.90 |
+| Full screen | 1.36 | 2.73 | 12.01 |
+
+The session list detaches the terminal and stops its render loop. Its separate test compares a window filling the visible desktop with native full screen. In the same run the 5,000-session list took 4.08 ms windowed and 3.95 ms full screen to process a wheel event at p95. The test drives AppKit directly and cannot measure physical display refresh or establish performance on the affected Mac.
+
 ## What the sample showed
 
 A ten-second macOS sample of the running development build with four embedded Codex clients found work on the main thread in both SwiftTerm drawing and CCS transcript styling. The sample included 30 observations in terminal drawing and 27 in the styling callback. They are sampling counts, so they do not measure frame latency. Provider checks and Apple Terminal inventory were on background queues.

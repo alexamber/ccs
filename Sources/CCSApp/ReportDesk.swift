@@ -12,7 +12,7 @@ private final class ReportWindow: NSWindow {
         } else if event.type == .scrollWheel, event.scrollingDeltaY != 0 {
             let point = event.locationInWindow
             let location = event.window == nil ? convertPoint(fromScreen: point) : point
-            if isKeyWindow && event.momentumPhase.isEmpty { onPointerMove?(location) }
+            if acceptsMouseMovedEvents && isKeyWindow && event.momentumPhase.isEmpty { onPointerMove?(location) }
             if onScroll?(location, event) == true { return }
         }
         super.sendEvent(event)
@@ -144,9 +144,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         search = ReportSearch(load: engine.loadReportReferences)
         super.init()
         window.delegate = self; window.isReleasedWhenClosed = false
-        // The terminal receives pointer events even when the timeline is
-        // transparent to hit testing. Observe movement before AppKit routes it.
-        window.acceptsMouseMovedEvents = true
         window.onPointerMove = { [weak self] point in
             self?.displayedSession?.terminal.timeline.pointerMoved(to: point)
         }
@@ -985,6 +982,9 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         guard content.superview !== sidebar else { return }
         reviewPopover?.close()
         sidebar.subviews.forEach { $0.removeFromSuperview() }
+        // Only the terminal timeline needs continuous pointer positions. The
+        // chooser's buttons use enter/exit tracking even during live scrolling.
+        window.acceptsMouseMovedEvents = content is ReportEmbeddedTerminal
         var area = sidebar.bounds
         if content is ReportEmbeddedTerminal {
             let slices = area.divided(atDistance: SessionFooter.height, from: .minYEdge)

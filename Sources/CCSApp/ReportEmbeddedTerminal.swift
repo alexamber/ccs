@@ -24,13 +24,49 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         // SwiftTerm binds its Metal surface to a window. Background restores
         // should not allocate GPU resources until the session is displayed.
         private var attemptedMetal = false
+        private var slowDrawables = [TimeInterval]()
+        private var usingFullscreenFallback = false
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard window != nil, !attemptedMetal else { return }
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didExitFullScreenNotification, object: nil)
+            slowDrawables.removeAll()
+            guard let window else { return }
+            center.addObserver(self, selector: #selector(restoreWindowedRenderer(_:)),
+                               name: NSWindow.didExitFullScreenNotification, object: window)
+            if !window.styleMask.contains(.fullScreen) { restoreWindowedRenderer(nil) }
+            guard !attemptedMetal else { return }
             attemptedMetal = true
             guard ProcessInfo.processInfo.environment["CCS_DISABLE_METAL"] != "1" else { return }
             // SwiftTerm retains its Core Graphics renderer if setup fails.
             try? setUseMetal(true)
+        }
+
+        // A single slow frame during a Space transition is normal. If drawable
+        // starvation persists, render this terminal with Core Graphics until exit.
+        override func metalDrawableAcquired(after wait: TimeInterval) {
+            guard wait >= 0.032, isUsingMetalRenderer, let window,
+                  window.styleMask.contains(.fullScreen), !window.inLiveResize,
+                  window.occlusionState.contains(.visible) else { return }
+            let now = CACurrentMediaTime()
+            slowDrawables.removeAll { now - $0 > 4 }
+            slowDrawables.append(now)
+            guard slowDrawables.count >= 3 else { return }
+            slowDrawables.removeAll()
+            do {
+                try setUseMetal(false)
+                usingFullscreenFallback = true
+                requestRedraw()
+            } catch { return }
+        }
+
+        @objc private func restoreWindowedRenderer(_ notification: Notification?) {
+            slowDrawables.removeAll()
+            guard usingFullscreenFallback else { return }
+            usingFullscreenFallback = false
+            try? setUseMetal(true)
+            requestRedraw()
         }
 
         // A committed GPU command may still own the drawable at shutdown.
@@ -45,6 +81,16 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         override func mouseDown(with event: NSEvent) {
             if let window, window.firstResponder !== self { window.makeFirstResponder(self) }
             super.mouseDown(with: event)
+        }
+
+        override func paste(_ sender: Any) {
+            let board = NSPasteboard.general
+            guard board.availableType(from: [.fileURL]) != nil else {
+                super.paste(sender)
+                return
+            }
+            guard let pane = terminalDelegate as? ReportEmbeddedTerminal,
+                  pane.pasteFiles(from: board) else { NSSound.beep(); return }
         }
 
         override func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
@@ -174,6 +220,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
             close(descriptor)
         }
         terminal = view
+        registerForDraggedTypes([.fileURL])
         observeOutput()
         readingScrollback = false
         liveEdge = nil
@@ -267,6 +314,10 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
               !event.modifierFlags.contains(.function),
               !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v",
               event.characters?.isEmpty == false else { return }
+        returnToInput(terminal)
+    }
+
+    private func returnToInput(_ terminal: LocalProcessTerminalView) {
         // SwiftTerm already follows the caret. Only force a jump for a
         // user browsing history. Both scroll getters lock the parser.
         if timeline.isReadingHistory { timeline.dismissReader() }
@@ -275,6 +326,49 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
             terminal.scroll(toPosition: 1)
         }
         transcript.noteInput()
+    }
+
+    // Finder advertises a display name as plain text alongside the actual file URL.
+    // Read only explicit local URLs. Never interpret ordinary clipboard text as a file.
+    static func filePaths(from board: NSPasteboard) -> String? {
+        guard let items = board.pasteboardItems, !items.isEmpty else { return nil }
+        var paths = [String]()
+        for item in items {
+            guard let value = item.string(forType: .fileURL),
+                  let url = URL(string: value), url.isFileURL,
+                  (url.host ?? "").isEmpty || url.host == "localhost" else { return nil }
+            let path = url.path
+            // A control character must never turn a drop into a keystroke or Return.
+            guard path.hasPrefix("/"), path.rangeOfCharacter(from: .controlCharacters) == nil,
+                  path.rangeOfCharacter(from: .newlines) == nil else { return nil }
+            let simple = path.allSatisfy { $0.isLetter || $0.isNumber || "/-_.+".contains($0) }
+            paths.append(simple ? path : shellQuote(path))
+        }
+        return paths.joined(separator: " ")
+    }
+
+    @discardableResult
+    func pasteFiles(from board: NSPasteboard) -> Bool {
+        guard let terminal, let window, window.attachedSheet == nil,
+              let paths = Self.filePaths(from: board) else { return false }
+        focus()
+        guard window.firstResponder === terminal else { return false }
+        returnToInput(terminal)
+        // Send in the same queue as keystrokes. The clipboard delegate's deferred
+        // delivery could otherwise let the next keystroke overtake a drop.
+        let bracketed = terminal.terminalInputStateSnapshot()?.bracketedPasteMode == true
+        terminal.send(txt: bracketed ? "\u{1b}[200~" + paths + "\u{1b}[201~" : paths)
+        return true
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard terminal != nil, sender.draggingSourceOperationMask.contains(.copy),
+              sender.draggingPasteboard.availableType(from: [.fileURL]) != nil else { return [] }
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        draggingEntered(sender) == .copy && pasteFiles(from: sender.draggingPasteboard)
     }
 
     func stop(completion: (() -> Void)? = nil) {

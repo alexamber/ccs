@@ -709,6 +709,7 @@ struct FrameTerminalSize: Sendable, Equatable {
 /// It contains only checked-Sendable values. Cursor render data stays with
 /// `PreparedFrame` in the render owner.
 struct MainFrameEffects: Sendable {
+    var drawableWait: TimeInterval? = nil
     var rangeChanged: FrameChangedRange?
     var notifyAccessibility: Bool
     var scrollPosition: Double
@@ -4497,6 +4498,7 @@ extension TerminalView {
             updateScroller()
         }
 #if os(macOS)
+        if let wait = effects.drawableWait { metalDrawableAcquired(after: wait) }
         if let scroller = effects.scroller {
             applyScrollerState(scroller)
         }

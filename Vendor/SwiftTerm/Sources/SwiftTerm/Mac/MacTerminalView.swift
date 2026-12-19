@@ -665,6 +665,9 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         }
     }
 
+    /// Called on main after the render thread has finished a drawable request.
+    open func metalDrawableAcquired(after wait: TimeInterval) {}
+
     func updateMetalRenderer(enabled: Bool) throws {
         if enabled {
             if metalView != nil {
