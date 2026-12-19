@@ -117,4 +117,87 @@ final class WorkspacePerformanceTests: XCTestCase {
                   "over 16.7ms", intervals.filter { $0 > 16.7 }.count, "draws", frames)
         }
     }
+
+    func testLargeClaudeListDuringActivityChanges() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["CCS_TEST_REPORT_SPACES"] == "1")
+        _ = NSApplication.shared
+        let prior = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(prior) }
+        let picker = ReportSessionPicker()
+        let window = NSWindow(contentViewController: picker)
+        window.styleMask = [.titled, .closable, .resizable]
+        window.collectionBehavior = [.fullScreenPrimary]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 940, height: 660))
+        window.center()
+        window.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        func pump(_ duration: Double) {
+            let end = Date().addingTimeInterval(duration)
+            while Date() < end {
+                if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.002), inMode: .default, dequeue: true) {
+                    // This fixture drives the table programmatically. Physical
+                    // input during the Space transition can filter or select rows.
+                    if event.window !== window || ![.keyDown, .leftMouseDown, .scrollWheel].contains(event.type) {
+                        NSApp.sendEvent(event)
+                    }
+                }
+                NSApp.updateWindows()
+            }
+        }
+        let scroll = try XCTUnwrap(picker.view.subviews.compactMap { $0 as? NSScrollView }.first)
+        let table = try XCTUnwrap(scroll.documentView as? NSTableView)
+        picker.useAllSessionsScope()
+        let now = Date().timeIntervalSince1970
+        let rows = (0..<5000).map { index in
+            (Session(id: "saved-\(index)", cwd: "/tmp/project-\(index % 80)", mtime: now - Double(index),
+                     title: "Review the implementation of feature \(index) and update the tests", provider: .claude), "")
+        }
+        var active = Session(id: "waiting", cwd: "/tmp/project", mtime: now, title: "Live session")
+        func update() {
+            active.status = active.status == "idle" ? "busy" : "idle"
+            picker.update(open: [(active, "")], saved: rows, active: nil, remembered: nil, searching: false, selecting: false)
+        }
+        update()
+        XCTAssertEqual(table.numberOfRows, rows.count + 1)
+        for full in [false, true] {
+            if full { window.toggleFullScreen(nil) }
+            // A preceding Spaces test may still be leaving full screen.
+            // Wait for this window's actual presentation before measuring.
+            let deadline = Date().addingTimeInterval(6)
+            while Date() < deadline && (window.styleMask.contains(.fullScreen) != full ||
+                                        !window.isOnActiveSpace || !window.occlusionState.contains(.visible)) {
+                pump(0.03)
+            }
+            pump(full ? 0.8 : 0.25)
+            XCTAssertEqual(window.styleMask.contains(.fullScreen), full)
+            guard window.isOnActiveSpace && window.occlusionState.contains(.visible) else {
+                return XCTFail("Session picker benchmark window unavailable, full screen = \(full)")
+            }
+            var steps = [Double](), updates = [Double]()
+            for index in 0..<90 {
+                let start = CACurrentMediaTime()
+                table.scrollRowToVisible(150 + index * 3)
+                if index % 10 == 5 {
+                    let before = CACurrentMediaTime()
+                    update()
+                    updates.append((CACurrentMediaTime() - before) * 1000)
+                }
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                steps.append((CACurrentMediaTime() - start) * 1000)
+                pump(0.003)
+            }
+            XCTAssertTrue(picker.query.isEmpty)
+            XCTAssertEqual(table.numberOfRows, rows.count + 1)
+            XCTAssertTrue(table.rows(in: table.visibleRect).contains(417))
+            XCTAssertEqual(table.selectedRow, 0)
+            print("Claude list fullscreen", full, "step ms p50/p95/max", steps.sorted()[45], steps.sorted()[85], steps.max()!, "update ms median", updates.sorted()[4])
+        }
+        window.toggleFullScreen(nil)
+        pump(1)
+    }
 }

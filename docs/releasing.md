@@ -27,10 +27,25 @@ the already-current result and rejection of an altered archive. The test
 uses disposable copies. Repeat with the release identity and signed bundle
 for the hardened runtime check before publication.
 
-## Workspace checks for 2.0
+## Automated release
+
+Use the signing Mac with an unlocked desktop, the [signing prerequisites](#signing-prerequisites), GitHub CLI access to `alexamber/ccs`, Python 3, the Codex CLI and Gitleaks. Set `GITLEAKS` or `CCS_TEST_REPORT_CODEX` to an executable path if needed. Keep `CCS_SIGN_IDENTITY` and `CCS_NOTARY_PROFILE` in the environment. The release script reads no private configuration files.
+
+1. Work on `main`. Review and stage the intended changes, including `docs/release-notes-X.Y.Z.md` headed `# CCS X.Y.Z`. Leave unrelated drafts untracked. Use the new stable version in place of `X.Y.Z`.
+2. Run `python3 scripts/release.py prepare X.Y.Z`. It increments the build number when advancing the version, runs the desktop checks, signs and notarizes the app and DMG, generates the ZIP, feed and checksums, and stages the generated version, README and cask changes.
+3. Review `git diff --cached` and the checks in `build/checks/`. Inspect the app and do the manual checks below. Commit the reviewed files. No command stages the entire checkout.
+4. Only when ready to publish, run `python3 scripts/release.py publish X.Y.Z`. It checks the verified Git tree and asset hashes, scans Git history, tags the commit and pushes main and the tag atomically. It checks all four draft asset digests before marking the release latest, then downloads and compares the public assets and checks the cask.
+
+For a signed build already produced from the current sources, `python3 scripts/release.py verify X.Y.Z` repeats the package checks without another notarization. Both prepare and verify scan a staged export, compare the mounted DMG and unzipped app to the signed bundle, verify the signatures and feed, test the packaged CLI and rehearse a local Sparkle update. The verification record stays in `build/release/`. Rebuild after app source changes. Review and reverify documentation-only changes.
+
+If an upload stops, rerun publish with the same commit and artifacts. It can supply missing files to the existing draft. It stops on conflicting files or notes. After publication use `python3 scripts/release.py verify-public X.Y.Z` to retry public checks without publishing again.
+
+## Workspace checks
 
 - For timeline changes use `bash scripts/dev.sh timeline`. Use `rerun` for an unchanged binary. Use `bash scripts/dev.sh workspace` for terminal, focus, history, file review and navigation changes. `bash scripts/dev.sh app` builds a host-only debug app for UI iteration.
-- Before packaging, run `swift test -c release` on an unlocked desktop. Set `CCS_TEST_REPORT_CODEX` to an absolute Codex CLI path to include the offline integration fixture. Run the [scroll and refresh benchmarks](workspace-performance.md) separately from other CPU-intensive builds. Run the opt-in Spaces tests separately as described below.
+- `bash scripts/dev.sh bg` starts low-priority tests in a detached process. It covers the core, artifact search, notification queue, timeline history, workspace session history and offline release checks. It limits SwiftPM to four jobs. `bash scripts/dev.sh status` reports progress or the final exit code. Logs stay in `build/checks/`. Starting it twice while running leaves the first run in place.
+- `bash scripts/dev.sh desktop` runs the full suite and the picker, scrolling, fallback renderer and Spaces checks in separate processes. It can take focus. Inspect skips, particularly Accessibility-dependent desktop switching. Run it on an unlocked desktop before manual packaging.
+- For a manual baseline, run `swift test -c release` on an unlocked desktop. Set `CCS_TEST_REPORT_CODEX` to an absolute Codex CLI path to include the offline integration fixture. Run the [scroll and refresh benchmarks](workspace-performance.md) separately from other CPU-intensive builds. Run the opt-in Spaces tests separately as described below.
 - Test an upgrade from 1.7.1 with Automatic and with Apple Terminal selected. Check that picker launches use the expected destination and that existing tabs remain discoverable. Close one session with ⌘W and a different window with ⇧⌘W. Quit and reopen. Only the latter should restore. Verify ⇧⌘T recovers the first.
 - Resize a short and a long conversation. Check the last status line, typing after scroll, timeline jumps and return to live output. Repeat with `CCS_DISABLE_METAL=1` for the fallback renderer. Select a source passage, add a comment, jump back from the list and check the next prompt in a disposable session.
 - A full package starts in a fresh bundle. Check both architecture slices, the bundled CLI version, SwiftTerm and Sparkle licenses, DMG integrity and archive hashes. Exercise an Intel Mac before declaring Intel runtime compatibility verified. Keep the public cask and download link on the last published version until the signed artifacts are available.

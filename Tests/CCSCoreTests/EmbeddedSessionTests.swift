@@ -18,6 +18,33 @@ final class EmbeddedSessionTests: XCTestCase {
         XCTAssertThrowsError(try service.embeddedResumeCommand(session))
     }
 
+    func testWorkspaceFocusesOnlyAVerifiedClaudeOwnerAndRechecksHandoff() throws {
+        var listing = #"[{"sessionId":"abc","kind":"interactive","pid":123}]"#
+        var processes = "123 1 ttys001 claude"
+        var focuses = 0
+        let service = SessionService(runner: { path, _, script, _ in
+            if path == "/usr/bin/env" { return CommandResult(out: listing) }
+            if path == "/bin/ps" { return CommandResult(out: processes) }
+            if script == SessionService.switchTabsScript {
+                return CommandResult(out: terminalInventory([("/dev/ttys001", "Topic")]))
+            }
+            XCTAssertEqual(script, SessionService.focusScript)
+            focuses += 1
+            return CommandResult(out: "ok")
+        }, arguments: { _ in ["claude"] })
+        let session = Session(id: "abc", cwd: "/tmp/example", title: "Topic")
+        func select() throws -> String? { try service.workspaceResumeCommand(session, cancelled: { false }) }
+        XCTAssertNil(try select())
+        XCTAssertEqual(focuses, 1)
+        processes = "321 1 ttys001 claude"
+        XCTAssertThrowsError(try select()) { XCTAssertTrue($0.localizedDescription.contains("/bg")) }
+        listing = #"[{"sessionId":"abc","kind":"background","id":"deadbeef"}]"#
+        XCTAssertEqual(try select(), "claude attach 'deadbeef'")
+        listing = "[]"
+        XCTAssertEqual(try select(), "claude --resume 'abc'")
+        XCTAssertEqual(focuses, 1)
+    }
+
     func testCodexRejectsUnverifiedLiveOwnerAndMetadataOnlySnapshot() throws {
         let session = Session(id: "abc", cwd: "/tmp/example", provider: .codex)
         for shared in [true, false] {

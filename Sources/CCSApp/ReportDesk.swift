@@ -295,7 +295,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         root.layoutSubtreeIfNeeded()
         divider.install(report: artifactPane, sidebar: sidebar, fraction: defaults.object(forKey: "reportDeskSplit") as? Double ?? 0.6)
         divider.onChange = { [weak self] value in self?.defaults.set(value, forKey: "reportDeskSplit") }
-        search.onUpdate = { [weak self] in self?.updateChoices() }
+        search.onUpdate = { [weak self] in self?.refreshActivity() }
         for name in [ReportSessionStore.changed, ReportSessionStore.externalChanged] {
             NotificationCenter.default.addObserver(self, selector: #selector(sessionsChanged), name: name, object: nil)
         }
@@ -952,7 +952,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                 self.history = snapshot
                 self.refreshLinkedFiles()
                 self.searchHistory()
-                self.updateChoices()
+                self.refreshActivity()
             case .failure(let error):
                 self.picker.showError(error.localizedDescription)
             }
@@ -1008,10 +1008,13 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
     }
     @objc private func sessionsChanged(_ notification: Notification) {
-        if notification.object as? ReportSessionStore === sessions, showingPicker { updateChoices() }
+        if notification.object as? ReportSessionStore === sessions, showingPicker { refreshActivity() }
     }
 
-    func refreshActivity() { updateChoices() }
+    func refreshActivity() {
+        guard showingPicker else { updateChoices(); return }
+        picker.refreshWhenIdle { [weak self] in self?.updateChoices() }
+    }
 
     private func updateChoices() {
         guard let folder = folder?.path else { return }
@@ -1048,8 +1051,11 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             if embeddedKeys.contains(session.key) { records[session.key] = session; continue }
             guard picker.allSessions || related else { continue }
             let reason = ref?.action.label ?? (session.key == originKey ? "Opened from this session" : session.cwd == folder ? "Same folder" : related ? "Related conversation" : "Active session")
-            if sessions.externalKeys.contains(session.key) { openRows.append((session, reason)) }
-            else if session.isLive || session.isSaved { savedRows.append((session, reason)) }
+            // Claude reports interactive and background owners even when the
+            // Terminal inventory is incomplete. Neither is a saved conversation.
+            if sessions.externalKeys.contains(session.key) || (session.provider == .claude && session.live != nil) {
+                openRows.append((session, reason))
+            } else if session.isLive || session.isSaved { savedRows.append((session, reason)) }
         }
         if let index = openRows.firstIndex(where: { $0.0.key == originKey }) {
             openRows.insert(openRows.remove(at: index), at: 0)
@@ -1083,7 +1089,10 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             else if scratch { launch(.new(.dated(provider))) }
             else { launch(.new(.folder(folder.path, provider))) }
         } else if let session = history?.sessions.first(where: { $0.key == key }) {
-            select(.resume(session), attachHere: true)
+            // Foreground Claude clients cannot be attached. Ask the same
+            // verified focus path as Option-Space before offering a /bg handoff.
+            let needsOwner = session.provider == .claude && session.live?.kind == "interactive"
+            select(.resume(session), attachHere: !needsOwner)
         } else {
             picker.showError("That session ended. Choose another session.")
             loadHistory()

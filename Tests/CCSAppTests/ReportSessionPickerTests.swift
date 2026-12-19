@@ -172,6 +172,39 @@ final class ReportSessionPickerTests: XCTestCase {
         XCTAssertEqual(key, current.key)
     }
 
+    func testScrollCoalescesBackgroundChangesAndKeepsUnchangedCells() throws {
+        let panel = try Panel()
+        let scroll = try XCTUnwrap(panel.table.enclosingScrollView)
+        var calls = [Int]()
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        for index in 1...4 {
+            panel.picker.refreshWhenIdle { calls.append(index) }
+        }
+        XCTAssertTrue(calls.isEmpty)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        XCTAssertEqual(calls, [4])
+        var live = other
+        func update(_ kind: String, _ status: String) throws {
+            live.live = try JSONDecoder().decode(LiveSession.self, from: Data("""
+                {"sessionId":"2","kind":"\(kind)","status":"\(status)"}
+                """.utf8))
+            live.status = status
+            panel.picker.update(open: [(live, "")], saved: [(current, "")], active: nil,
+                                remembered: nil, searching: false, selecting: false)
+        }
+        try update("interactive", "busy")
+        let saved = try panel.cell(1)
+        XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("In Claude") == true)
+        XCTAssertTrue(try panel.cell(0).toolTip?.contains("/bg") == true)
+        try update("background", "idle")
+        XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("Attach") == true)
+        XCTAssertTrue(try panel.cell(1) === saved)
+        panel.picker.update(open: [], saved: [(other, ""), (current, "")], active: nil,
+                            remembered: nil, searching: false, selecting: false)
+        XCTAssertEqual(panel.table.numberOfRows, 2)
+        XCTAssertTrue(try panel.cell(1).accessibilityLabel()?.contains("Saved session") == true)
+    }
+
     func testActivityColorsAndTouchOrderIncludeInactiveConversations() throws {
         let panel = try Panel()
         panel.picker.useAllSessionsScope()

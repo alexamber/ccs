@@ -44,6 +44,23 @@ Both optimized renderers sustained the requested input rate. Metal used about 43
 
 The chooser now compares the complete ordered row data before rebuilding unchanged results. The latest optimized medians across three batches were 1.98 ms per unchanged 2,000-session update and 0.337 ms per styling refresh. Recheck with the same window size and fixture after dependency changes.
 
+## Full-screen session picker
+
+Run the following on an unlocked desktop. The test opens a temporary window and enters and exits full screen.
+
+```sh
+CCS_TEST_REPORT_SPACES=1 swift test -c release --filter WorkspacePerformanceTests.testLargeClaudeListDuringActivityChanges
+```
+
+The test scrolls over 5,000 synthetic saved Claude sessions and changes one live status every tenth step. It measures the time to scroll, update rows, lay out the list and request display. It excludes provider calls, input hardware and display scanout. The test also checks that the original selection and the scrolled viewport survive the updates.
+
+| Window | Original 95th percentile per step | After reusing saved rows and updating changed cells |
+| --- | ---: | ---: |
+| Windowed | 98.6 ms | 9.8 ms |
+| Full screen | 110.1 ms | 9.4 ms |
+
+These measurements come from one Apple Silicon Mac. Programmatic scrolling exercises the refresh path even when a status arrives mid-scroll. During an actual trackpad gesture, the workspace also combines background history, search and status notifications into one refresh after scrolling ends.
+
 ## Typing latency
 
 The workspace key monitor still handles focus recovery and comment submission. Ordinary typing uses the last scroll callback to decide whether to return to the prompt, avoiding synchronous scroll queries against the terminal parser. Embedded Codex starts with `-c disable_paste_burst=true`. The client can echo individual characters without waiting for a possible paste. Explicit bracketed paste remains available. This setting applies only to CCS-launched embedded clients.

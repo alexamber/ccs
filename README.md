@@ -5,7 +5,7 @@ Press **Return** to resume work. CCS finds an open session first. By default,
 new and resumed sessions open in a CCS workspace where you can browse files,
 review code and send selected passages with your next prompt.
 
-See [what’s new in CCS 2.0](docs/release-notes-2.0.0.md) before upgrading.
+See [what’s new in CCS 2.1](docs/release-notes-2.1.0.md) before upgrading.
 
 ## Common uses
 
@@ -20,7 +20,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.0.0/CCS-2.0.0-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.1.0/CCS-2.1.0-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -279,7 +279,9 @@ Choose **Settings → Sessions → Internal terminal background** to set a color
 
 **Input prompt** replaces the active `›` or `❯` arrow in place. Choose **Plain**, **Colors** or **Uni** (default). Changing the marker keeps the terminal width, cursor position and copied text intact.
 
-Uni and Option-Tab list Apple Terminal and embedded sessions together. Selecting a verified Apple Terminal session focuses its tab. Selecting an embedded session raises its workspace, including after its window was closed. A saved conversation can resume directly in a terminal-only workspace. For Claude, a background conversation can attach in CCS after its native client has been backgrounded.
+Uni and Option-Tab list Apple Terminal and embedded sessions together. Selecting a verified Apple Terminal session focuses its tab. Selecting an embedded session raises its workspace, including after its window was closed. A saved conversation can resume directly in a terminal-only workspace.
+
+In the workspace session list (**⌘K**), **In Claude** means an interactive Claude Code session already owns the conversation. Selecting it switches to its terminal when CCS can verify the tab. To continue in CCS, run `/bg` in the original Claude Code prompt and select the session again. **Attach** opens a background session in CCS. A saved session resumes from history. See [Claude Code’s guide to background sessions](https://code.claude.com/docs/en/agent-view).
 
 Cross-folder results include all session dates and respect the provider filter.
 From a session row, Left focuses Topics and Right focuses Files. In Topics, Up and Down immediately show the highlighted topic’s sessions and files. Right moves focus into the session list. When only files match, Down enters them and Return opens
@@ -511,7 +513,9 @@ For terminal UI changes, run `bash scripts/dev.sh timeline` to build and check j
 
 Use `bash scripts/dev.sh test --filter TestClassName` for other targeted tests. To try the UI, `bash scripts/dev.sh app` packages the host’s debug build at `build/dev/CCS.app` without creating a disk image. Set `CCS_DEVELOPMENT_APP_PATH` to a separate destination if that copy is running.
 
-Before distributing a build, run the full checks.
+Run `bash scripts/dev.sh bg` to check core logic and non-windowed workspace features in the background. Use `bash scripts/dev.sh status` for the result. Run `bash scripts/dev.sh check` to wait for the same checks in the current shell. Use `bash scripts/dev.sh desktop` for the complete optimized suite and separate desktop benchmarks on an unlocked Mac.
+
+See the [automated release workflow](docs/releasing.md#automated-release) for signed updates. For a development package, run the following checks.
 
 ```sh
 swift test
@@ -520,8 +524,7 @@ python3 scripts/check-native.py build/CCS.app/Contents/MacOS/ccs
 ```
 
 The developer-only smoke script checks the packaged CLI, installation, cleanup
-with a real process, and terminal interaction. Python is used only for this test
-harness. The retired Python/Hammerspoon implementation and sandbox experiment
+with a real process, and terminal interaction. Python runs developer checks and release automation. The app and CLI are native. The retired Python/Hammerspoon implementation and sandbox experiment
 are available in Git history.
 
 [MIT license](LICENSE).
