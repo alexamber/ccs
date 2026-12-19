@@ -2,6 +2,23 @@ import CCSCore
 import Foundation
 import Darwin
 
+// A workspace status line may have its own command. Forward the exact input
+// to it, including on malformed or oversized reports, without logging the data.
+if CommandLine.arguments.dropFirst().first == "--ccs-status-line" {
+    let args = CommandLine.arguments
+    guard args.count >= 3, UUID(uuidString: args[2]) != nil else { exit(0) }
+    var data = Data()
+    while let part = try? FileHandle.standardInput.read(upToCount: 16_384), !part.isEmpty {
+        if args.last == "--forward" { try? FileHandle.standardOutput.write(contentsOf: part) }
+        if data.count <= 1_048_576 { data.append(part) }
+    }
+    if let payload = ClaudeLimits.payload(data) {
+        DistributedNotificationCenter.default().postNotificationName(ClaudeLimits.notification,
+            object: args[2], userInfo: ["limits": payload], deliverImmediately: true)
+    }
+    exit(0)
+}
+
 // Hook failures must never block or alter Claude's tool/approval behavior.
 if CommandLine.arguments.dropFirst().elementsEqual(["--ccs-activity-hook"]) {
     var data = Data()

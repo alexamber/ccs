@@ -386,7 +386,21 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertTrue(timeline.stops.isEmpty)
         try typeAndCheck("xx")
 
-        // Both views reach the full conversation. Only the list button opens the log.
+        let shortcut = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "L", charactersIgnoringModifiers: "L",
+            isARepeat: false, keyCode: 37))
+        XCTAssertTrue(window.performKeyEquivalent(with: shortcut))
+        let keyboardList = try XCTUnwrap(views(timeline).compactMap { $0 as? NSTableView }.first)
+        XCTAssertTrue(waitUntil { keyboardList.numberOfRows == 20 })
+        XCTAssertTrue(window.firstResponder === keyboardList)
+        keyboardList.selectRowIndexes([1], byExtendingSelection: false)
+        XCTAssertTrue(window.firstResponder === keyboardList)
+        XCTAssertTrue(window.performKeyEquivalent(with: shortcut))
+        XCTAssertFalse(timeline.logVisible)
+        XCTAssertTrue(window.firstResponder === view)
+        root.layoutSubtreeIfNeeded()
+
+        // Both views reach the full conversation. Strip clicks never open the log.
         let file = home.appendingPathComponent("saved.jsonl")
         var saved = ""
         for turn in 1...80 {
@@ -517,6 +531,8 @@ final class ReportDeskTests: XCTestCase {
             let filter = try XCTUnwrap(views(browser).compactMap { $0 as? NSSearchField }.first)
             let table = try XCTUnwrap(views(browser).compactMap { $0 as? NSTableView }.first)
             XCTAssertTrue(waitUntil { table.numberOfRows == 3 && button.title == "No topic" })
+            XCTAssertTrue(button.toolTip?.contains("⌥⌘T") == true)
+            XCTAssertTrue(views(browser).compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("⌘↵ Attach") })
             let pid = item.terminal.terminal?.process.shellPid
             if name == topic.name {
                 win.makeFirstResponder(filter)
@@ -541,7 +557,41 @@ final class ReportDeskTests: XCTestCase {
             XCTAssertEqual(item.terminal.terminal?.process.shellPid, pid)
             XCTAssertTrue(win.firstResponder === item.terminal.terminal)
             XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("ccs-topics/" + name + "/BRIEF.md").path))
+            XCTAssertTrue(button.toolTip?.contains("Remove from topic") == true)
+            if name == "Created here" {
+                let manage = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.option, .command],
+                    timestamp: 0, windowNumber: win.windowNumber, context: nil, characters: "†",
+                    charactersIgnoringModifiers: "t", isARepeat: false, keyCode: 17))
+                XCTAssertTrue(win.performKeyEquivalent(with: manage))
+                XCTAssertEqual(try library.load().topic(for: session)?.name, name)
+                XCTAssertTrue(desk.displayedSession === item)
+            }
         }
+    }
+
+    func testTopicShortcutRespectsExistingAssignmentAndUnavailableSessions() throws {
+        _ = NSApplication.shared
+        let browser = WorkspaceBrowser()
+        let current = URL(fileURLWithPath: "/topics/Current")
+        let other = URL(fileURLWithPath: "/topics/Other")
+        let entries = [WorkspaceBrowser.Entry(title: "Current", url: current, symbol: "tag", topicAction: .manage),
+                       WorkspaceBrowser.Entry(title: "Other", url: other, symbol: "tag")]
+        browser.updateTopics(entries, selected: current, root: "/topics", issue: nil, mode: .manage("Remove from topic"))
+        browser.present(.topics)
+        let field = try XCTUnwrap(browser.subviews.compactMap { $0 as? NSSearchField }.first)
+        field.stringValue = "Other"
+        browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        var actions = 0
+        browser.onTopicAction = { action, _ in
+            guard case .manage = action else { return XCTFail("Changing topics must first manage the current filing.") }
+            actions += 1
+        }
+        browser.attachSelected()
+        XCTAssertEqual(actions, 1)
+        browser.updateTopics(entries, selected: current, root: "/topics", issue: nil, mode: .unavailable("Missing session ID"))
+        browser.attachSelected()
+        XCTAssertEqual(actions, 1)
+        XCTAssertTrue(browser.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "Missing session ID" })
     }
 
     func testLinkedSessionShowsTopicAndRelatedSessionsWithoutMovingSharedFolders() throws {
@@ -650,6 +700,18 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertTrue(views(root).contains { $0.identifier?.rawValue == "new" })
         XCTAssertTrue(registry.sessions.pending.isEmpty)
         XCTAssertEqual(registry.sessions.running.count, 2)
+
+        // A regular unfiled window has an existing directory. New in the
+        // chooser must start fresh just like the header's + in that window.
+        desk.openTerminal(folder: home, screen: try XCTUnwrap(NSScreen.main))
+        let create = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "new" })
+        XCTAssertEqual(create.toolTip, plus.toolTip)
+        XCTAssertTrue(create.toolTip?.contains("Claude session in a new dated folder") == true)
+        create.performClick(nil)
+        XCTAssertTrue(waitUntil { desk.displayedSession != nil })
+        let folder = URL(fileURLWithPath: try XCTUnwrap(desk.displayedSession?.folder))
+        XCTAssertEqual(physicalPath(folder.deletingLastPathComponent().path), physicalPath(home.appendingPathComponent("quick").path))
+        XCTAssertEqual(Set(registry.sessions.running.map(\.folder)).count, 3)
     }
 
     func testNewSessionUsesTopicOrFreshUnfiledDirectoryWithoutArtifact() throws {
@@ -688,6 +750,8 @@ final class ReportDeskTests: XCTestCase {
         let browser = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceBrowser }.first)
         let filter = try XCTUnwrap(views(browser).compactMap { $0 as? NSSearchField }.first)
         XCTAssertTrue(waitUntil { topics.title == "Notes" })
+        let newButton = try XCTUnwrap(controls.first { $0.identifier?.rawValue == "new" })
+        XCTAssertTrue(newButton.toolTip?.contains("/Notes") == true)
         desk.showArtifactMenu()
         select("No artifact", in: browser, filter: filter)
         XCTAssertEqual(files.title, "No artifact")

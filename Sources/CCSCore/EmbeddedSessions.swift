@@ -3,8 +3,8 @@ import Foundation
 extension SessionService {
     /// An explicit workspace selection may focus a native client. Check all live candidates so title
     /// matching cannot assign an ambiguous tab to the only session we supplied.
-    package func workspaceResumeCommand(_ session: Session, transcript: CodexTranscript = .folded, cancelled: () -> Bool) throws -> String? {
-        try embeddedCommand(session, transcript: transcript) { current in
+    package func workspaceResumeCommand(_ session: Session, transcript: CodexTranscript = .folded, claudeCommand: String? = nil, cancelled: () -> Bool) throws -> String? {
+        try embeddedCommand(session, transcript: transcript, claudeCommand: claudeCommand) { current in
             guard !cancelled() else { throw CancellationError() }
             let candidates: [Session]
             if current.provider == .codex {
@@ -34,12 +34,12 @@ extension SessionService {
 
     /// Resolve again when the user chooses the row. The terminal runs this command
     /// inside CCS. No external terminal window or existing process is moved.
-    package func embeddedResumeCommand(_ session: Session, transcript: CodexTranscript = .folded) throws -> String {
-        guard let command = try embeddedCommand(session, transcript: transcript, focusLive: { _ in false }) else { throw CancellationError() }
+    package func embeddedResumeCommand(_ session: Session, transcript: CodexTranscript = .folded, claudeCommand: String? = nil) throws -> String {
+        guard let command = try embeddedCommand(session, transcript: transcript, claudeCommand: claudeCommand, focusLive: { _ in false }) else { throw CancellationError() }
         return command
     }
 
-    private func embeddedCommand(_ session: Session, transcript: CodexTranscript, focusLive: (Session) throws -> Bool) throws -> String? {
+    private func embeddedCommand(_ session: Session, transcript: CodexTranscript, claudeCommand: String?, focusLive: (Session) throws -> Bool) throws -> String? {
         if session.provider == .codex {
             let native = try codex.current(session.id)
             if native.isLive {
@@ -75,7 +75,7 @@ extension SessionService {
         guard session.isSaved || session.isLive else {
             throw CCSError.message("Refresh the session list to check whether this conversation can resume.")
         }
-        let base = session.topic == nil ? "claude" : Self.claudeTopicLaunch(cli: AppInstallation.cli.path)
+        let base = claudeCommand ?? (session.topic == nil ? "claude" : Self.claudeTopicLaunch(cli: AppInstallation.cli.path))
         let access = session.topic.map { " --add-dir " + shellQuote($0.folder) } ?? ""
         return base + access + " --resume " + shellQuote(session.id)
     }

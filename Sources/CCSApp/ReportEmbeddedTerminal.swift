@@ -21,52 +21,39 @@ extension NSColor {
 /// SwiftTerm handles rendering, input methods, job control, resizing and reaping.
 final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     private final class SessionView: LocalProcessTerminalView {
-        // SwiftTerm binds its Metal surface to a window. Background restores
-        // should not allocate GPU resources until the session is displayed.
-        private var attemptedMetal = false
-        private var slowDrawables = [TimeInterval]()
-        private var usingFullscreenFallback = false
+        private let metalAllowed = ProcessInfo.processInfo.environment["CCS_DISABLE_METAL"] != "1"
+        private var retryPending = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            let center = NotificationCenter.default
-            center.removeObserver(self, name: NSWindow.didExitFullScreenNotification, object: nil)
-            slowDrawables.removeAll()
-            guard let window else { return }
-            center.addObserver(self, selector: #selector(restoreWindowedRenderer(_:)),
-                               name: NSWindow.didExitFullScreenNotification, object: window)
-            if !window.styleMask.contains(.fullScreen) { restoreWindowedRenderer(nil) }
-            guard !attemptedMetal else { return }
-            attemptedMetal = true
-            guard ProcessInfo.processInfo.environment["CCS_DISABLE_METAL"] != "1" else { return }
-            // SwiftTerm retains its Core Graphics renderer if setup fails.
-            try? setUseMetal(true)
+            if let window {
+                configureRenderer(fullScreen: (terminalDelegate as? ReportEmbeddedTerminal)?.fullScreen
+                                  ?? window.styleMask.contains(.fullScreen))
+            }
         }
 
-        // A single slow frame during a Space transition is normal. If drawable
-        // starvation persists, render this terminal with Core Graphics until exit.
-        override func metalDrawableAcquired(after wait: TimeInterval) {
-            guard wait >= 0.032, isUsingMetalRenderer, let window,
-                  window.styleMask.contains(.fullScreen), !window.inLiveResize,
-                  window.occlusionState.contains(.visible) else { return }
-            let now = CACurrentMediaTime()
-            slowDrawables.removeAll { now - $0 > 4 }
-            slowDrawables.append(now)
-            guard slowDrawables.count >= 3 else { return }
-            slowDrawables.removeAll()
+        // Full-screen presentation can starve the Metal layer even when each
+        // individual wait falls below the old threshold. Switch before entering
+        // the Space. Keep the same terminal, parser, scrollback and PTY.
+        func configureRenderer(fullScreen: Bool) {
+            let enable = metalAllowed && !fullScreen
+            guard enable != isUsingMetalRenderer, !enable || window != nil else { return }
             do {
-                try setUseMetal(false)
-                usingFullscreenFallback = true
+                try setUseMetal(enable)
                 requestRedraw()
-            } catch { return }
-        }
-
-        @objc private func restoreWindowedRenderer(_ notification: Notification?) {
-            slowDrawables.removeAll()
-            guard usingFullscreenFallback else { return }
-            usingFullscreenFallback = false
-            try? setUseMetal(true)
-            requestRedraw()
+            } catch {
+                // A retiring command buffer may still own the surface. Recheck
+                // the current mode instead of restoring a stale transition.
+                guard !enable, !retryPending else { return }
+                retryPending = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    guard let self else { return }
+                    self.retryPending = false
+                    guard self.window != nil,
+                          (self.terminalDelegate as? ReportEmbeddedTerminal)?.fullScreen == true else { return }
+                    self.configureRenderer(fullScreen: true)
+                }
+            }
         }
 
         // A committed GPU command may still own the drawable at shutdown.
@@ -104,6 +91,12 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     var onNotification: ((String) -> Void)?
     var onExit: ((Int32) -> Void)?
     private(set) var terminal: LocalProcessTerminalView?
+    private var stopCallbacks: [() -> Void]?
+
+    // Set before attaching a pane, including a session moved from another window.
+    var fullScreen = false {
+        didSet { (terminal as? SessionView)?.configureRenderer(fullScreen: fullScreen) }
+    }
 
     private(set) var tty: String?
     private let transcript = TerminalTranscriptOverlay()
@@ -179,7 +172,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     }
 
     func start(command: String, directory: String, environment: [String: String]) throws {
-        guard terminal == nil else { throw CCSError.message("This terminal already has a session.") }
+        guard terminal == nil, stopCallbacks == nil else { throw CCSError.message("This terminal already has a session.") }
         var isDirectory: ObjCBool = false
         guard directory.hasPrefix("/"), !directory.utf8.contains(0),
               FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
@@ -372,7 +365,12 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     }
 
     func stop(completion: (() -> Void)? = nil) {
+        if stopCallbacks != nil {
+            if let completion { stopCallbacks?.append(completion) }
+            return
+        }
         guard let terminal, let process = terminal.process else { completion?(); return }
+        stopCallbacks = completion.map { [$0] } ?? []
         transcript.removeFromSuperview()
         transcript.prompt.removeFromSuperview()
         timeline.removeFromSuperview()
@@ -386,14 +384,22 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         // AppKit can retain the view after removal. Don't rely on deinit for
         // shutdown. Signal only our PTY's foreground job, never a cached PID.
         func check(_ attempt: Int) {
-            guard process.running && attempt < 30 else { completion?(); return }
+            guard process.running else {
+                let callbacks = stopCallbacks
+                stopCallbacks = nil
+                callbacks?.forEach { $0() }
+                return
+            }
             if attempt == 14, case .success(let fd?) = process.duplicatePrimaryDescriptor() {
                 defer { close(fd) }
                 _ = ioctl(fd, TIOCSIG, SIGKILL)
             }
             // AppKit runs a modal loop during deferred termination. A quit
             // initiated by a main-queue callback can block that queue.
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) {
+            // A timeout cannot release the session key while its client is
+            // alive. Poll slowly after the grace period. Quit has its own cap.
+            let delay = attempt < 30 ? 0.05 : 0.5
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
                 RunLoop.main.perform(inModes: [.default, .modalPanel]) { check(attempt + 1) }
             }
         }

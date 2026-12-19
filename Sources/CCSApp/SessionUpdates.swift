@@ -94,6 +94,7 @@ final class SessionUpdateMonitor {
     typealias ResultType = Result<TerminalActivitySnapshot, Error>
     private let load: (@escaping (ResultType) -> Void) -> Void
     private let receive: (TerminalActivitySnapshot) -> Void
+    private let failed: () -> Void
     private let now: () -> Date
     private(set) var cached: (snapshot: TerminalActivitySnapshot, date: Date)?
     var recentSnapshot: TerminalActivitySnapshot? {
@@ -131,8 +132,8 @@ final class SessionUpdateMonitor {
     }
 
     init(load: @escaping (@escaping (ResultType) -> Void) -> Void, receive: @escaping (TerminalActivitySnapshot) -> Void,
-         now: @escaping () -> Date = Date.init) {
-        self.load = load; self.receive = receive; self.now = now
+         failed: @escaping () -> Void = {}, now: @escaping () -> Date = Date.init) {
+        self.load = load; self.receive = receive; self.failed = failed; self.now = now
     }
     deinit { timer?.invalidate() }
     func configure(enabled: Bool, reset: Bool = false) {
@@ -195,6 +196,10 @@ final class SessionUpdateMonitor {
                 let snapshot = self.removingClosedClients(self.reconcilePoll(loaded, started: started))
                 self.cached = (snapshot, self.now()); self.receive(snapshot)
                 delivered = .success(snapshot)
+            } else {
+                // Keep the recent inventory available for the switcher. A
+                // workspace must not infer that a client is still safe to close.
+                self.failed()
             }
             let callbacks = self.completions; self.completions = []
             callbacks.forEach { $0(delivered) }

@@ -8,6 +8,7 @@ final class ReportRunningSession {
     let key: String, folder: String, provider: String
     private let initialTitle: String
     var metadata: Session?
+    private(set) var claudeStatus: ClaudeWorkspaceStatus?
     private(set) var cleanup: (() -> Void)?
 
     func scheduleCleanup(environment: [String: String]) {
@@ -36,6 +37,12 @@ final class ReportRunningSession {
         return TerminalSwitchTarget(session: record, tab: tab)
     }
     weak var owner: ReportDesk?
+
+    convenience init(launch: WorkspaceLaunch.Prepared, report: URL?, terminal: ReportEmbeddedTerminal = ReportEmbeddedTerminal()) {
+        self.init(key: launch.key, title: launch.title, folder: launch.folder, provider: launch.provider, report: report, terminal: terminal)
+        claudeStatus = launch.status
+        claudeStatus?.listen()
+    }
 
     init(key: String, title: String, folder: String, provider: String, report: URL?,
          terminal: ReportEmbeddedTerminal = ReportEmbeddedTerminal()) {
@@ -70,7 +77,10 @@ final class ReportSessionStore {
         }
     }
     private(set) var pending = Set<String>()
+    private var restoring = Set<String>()
+    private var restoreFocus: (key: String, activate: () -> Void)?
     private var closing = Set<String>()
+    private let reaping = DispatchGroup()
     private var afterClose = [String: () -> Void]()
     private var associations = [String: String]()
     private(set) var terminating = false
@@ -85,7 +95,18 @@ final class ReportSessionStore {
     func reserve(_ key: String) -> Bool {
         !terminating && session(key) == nil && pending.insert(key).inserted
     }
-    func cancel(_ key: String) { pending.remove(key) }
+    func cancel(_ key: String) {
+        pending.remove(key)
+        restoring.remove(key)
+        if restoreFocus?.key == key { restoreFocus = nil }
+    }
+
+    /// Only the latest selection should raise a window. An interactive launch
+    /// already has a destination, whereas a restored client may start offscreen.
+    func deferFocusIfPending(_ key: String, activate: @escaping () -> Void) -> Bool {
+        restoreFocus = restoring.contains(key) ? (key, activate) : nil
+        return pending.contains(key)
+    }
 
     func start(_ item: ReportRunningSession, command: String, environment: [String: String]) throws {
         guard !terminating, pending.remove(item.key) != nil, session(item.key) == nil else {
@@ -124,9 +145,11 @@ final class ReportSessionStore {
     func close(_ item: ReportRunningSession) {
         guard session(item.key) === item, pending.insert(item.key).inserted else { return }
         closing.insert(item.key)
+        reaping.enter()
         item.terminal.onExit = nil
         remove(item, status: 0)
-        item.terminal.stop { [weak self] in
+        item.terminal.stop { [weak self, reaping = self.reaping] in
+            defer { reaping.leave() }
             item.cleanup?()
             self?.cancel(item.key)
             self?.closing.remove(item.key)
@@ -134,30 +157,48 @@ final class ReportSessionStore {
         }
     }
 
-    // A quick ⌘W followed by ⇧⌘T can arrive before SwiftTerm reaps the old client.
     func reopenLast(engine: Engine, settings: Settings, completion: @escaping (ReportRunningSession?) -> Void) -> Bool {
-        guard let ref = history?.recentlyClosed.first(where: { settings.enabledProviders.contains($0.provider) }),
-              afterClose[ref.key] == nil, !terminating else { return false }
-        if closing.contains(ref.key) {
-            afterClose[ref.key] = { [weak self] in
-                self?.restore([ref], engine: engine, settings: settings, onFirst: completion)
-            }
-        } else {
-            guard !pending.contains(ref.key) else { return false }
-            restore([ref], engine: engine, settings: settings, onFirst: completion)
-        }
+        guard !terminating,
+              let candidates = history?.recentlyClosed.filter({ settings.enabledProviders.contains($0.provider) }),
+              let first = candidates.first, afterClose[first.key] == nil,
+              !pending.contains(first.key) || closing.contains(first.key) else { return false }
+        reopen(candidates[...], engine: engine, settings: settings, completion: completion)
         return true
     }
 
-    /// Reserve all keys before dispatching work. The engine resolves them in
-    /// order so the first available session can appear while the rest load.
+    // A deleted transcript or an empty Claude session may have no saved history.
+    // Try one at a time and keep unavailable references in case the provider recovers.
+    private func reopen(_ candidates: ArraySlice<WorkspaceSessionHistory.Reference>, engine: Engine, settings: Settings,
+                        completion: @escaping (ReportRunningSession?) -> Void) {
+        guard let ref = candidates.first else { completion(nil); return }
+        // A quick ⌘W followed by ⇧⌘T can arrive before SwiftTerm reaps the old client.
+        if closing.contains(ref.key), afterClose[ref.key] == nil {
+            afterClose[ref.key] = { [weak self] in
+                self?.reopen(candidates, engine: engine, settings: settings, completion: completion)
+            }
+            return
+        }
+        restore([ref], engine: engine, settings: settings) { [weak self] item in
+            if let item { completion(item) }
+            else { self?.reopen(candidates.dropFirst(), engine: engine, settings: settings, completion: completion) }
+        }
+    }
+
+    /// Reserve all keys up front, then enqueue one provider check at a time so
+    /// interactive launches can use the engine between background restores.
     func restore(_ references: [WorkspaceSessionHistory.Reference], engine: Engine, settings: Settings,
                  onFirst: @escaping (ReportRunningSession?) -> Void) {
         let requested = references.filter { settings.enabledProviders.contains($0.provider) && reserve($0.key) }
-        guard !requested.isEmpty else { onFirst(nil); return }
+        let keys = Set(requested.map(\.key))
+        restoring.formUnion(keys)
+        weak var first: ReportRunningSession?
         var presented = false
-        var remaining = requested.count
-        for ref in requested {
+        var iterator = requested.makeIterator()
+        func restoreNext() {
+            guard let ref = iterator.next() else {
+                if !presented { onFirst(first) }
+                return
+            }
             engine.perform({ service, env -> (Session, WorkspaceLaunch.Prepared) in
                 guard ref.provider.isInstalled(environment: env) else {
                     throw CCSError.message("The session provider is unavailable.")
@@ -171,30 +212,58 @@ final class ReportSessionStore {
                 return (session, launch)
             }) { [weak self] result in
                 guard let self, !self.terminating else { return }
-                defer {
-                    remaining -= 1
-                    if remaining == 0 && !presented { onFirst(nil) }
-                }
+                defer { if !self.terminating { restoreNext() } }
                 guard self.pending.contains(ref.key) else { return }
-                defer { self.cancel(ref.key) }
                 do {
                     let (session, launch) = try result.get()
-                    let item = ReportRunningSession(key: launch.key, title: launch.title, folder: launch.folder,
-                                                    provider: launch.provider, report: nil)
+                    let item = ReportRunningSession(launch: launch, report: nil)
                     item.metadata = session
                     item.artifactVisible = false
                     try self.start(item, command: "exec " + launch.command, environment: launch.environment)
+                    self.restoring.remove(ref.key)
+                    if let focus = self.restoreFocus, focus.key == ref.key {
+                        self.restoreFocus = nil
+                        focus.activate()
+                    }
                     if !presented {
-                        presented = true
-                        onFirst(item)
+                        // Avoid opening the default window over a selection
+                        // made before the first provider check finished.
+                        if first == nil { first = item }
+                        if self.restoreFocus.map({ keys.contains($0.key) }) != true {
+                            presented = true
+                            onFirst(first)
+                        }
                     }
                     self.changed()
                 } catch {
+                    self.cancel(ref.key)
                     // A temporarily offline provider must not erase the user's list.
                     NSLog("CCS could not restore a %@ session: %@", ref.provider.title, error.localizedDescription)
                 }
             }
         }
+        restoreNext()
+    }
+
+    /// A local poll only establishes readiness. Preserve titles, topics and
+    /// verified native tabs. A failed poll invalidates any prior ready status.
+    func reflectEmbedded(_ snapshot: TerminalActivitySnapshot?) {
+        let targets = snapshot?.context.targets ?? []
+        let statuses = Dictionary(targets.compactMap { target in
+            target.session.map { (target.key, $0.status) }
+        }, uniquingKeysWith: { _, latest in latest })
+        var dirty = !finished.isEmpty
+        finished.removeAll()
+        for item in running {
+            guard var record = item.metadata ?? item.target.session else { continue }
+            let status = statuses[item.key] ?? "unknown"
+            guard record.status != status || record.activityTurn != nil else { continue }
+            record.status = status
+            record.activityTurn = nil
+            item.metadata = record
+            dirty = true
+        }
+        if dirty { running.compactMap(\.owner).forEach { $0.refreshActivity() } }
     }
 
     func reflect(_ snapshot: TerminalActivitySnapshot, finished: Set<String>) {
@@ -223,13 +292,17 @@ final class ReportSessionStore {
     @discardableResult
     func stopAll(completion: @escaping () -> Void = {}) -> Bool {
         // Quitting the app leaves history intact. Only individual exits remove keys.
+        guard !terminating else { return false }
         terminating = true
         afterClose.removeAll()
+        restoring.removeAll()
+        restoreFocus = nil
         pending.removeAll(); associations.removeAll()
         let clients = running
         running.removeAll()
-        guard !clients.isEmpty else { return false }
-        let group = DispatchGroup()
+        // A terminal closed just before Quit can still be draining its PTY.
+        guard !clients.isEmpty || !closing.isEmpty else { return false }
+        let group = reaping
         for item in clients {
             group.enter()
             item.terminal.onExit = nil

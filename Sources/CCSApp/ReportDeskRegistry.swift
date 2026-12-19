@@ -26,10 +26,13 @@ final class ReportDeskRegistry {
 
     init(makeDesk: @escaping () -> ReportWorkspace) { self.makeDesk = makeDesk }
 
-    /// Only explicit user selections raise a window. An in-progress provider
-    /// check already owns the request, so don't launch another client.
+    /// A selection during restoration should focus the verified client as
+    /// soon as it starts, without launching a second copy.
     func focusEmbedded(sessionKey: String) -> Bool {
-        guard let item = sessions.session(sessionKey) else { return sessions.pending.contains(sessionKey) }
+        if sessions.deferFocusIfPending(sessionKey, activate: { [weak self] in
+            _ = self?.focusEmbedded(sessionKey: sessionKey)
+        }) { return true }
+        guard let item = sessions.session(sessionKey) else { return false }
         if let owner = item.owner { owner.focusEmbedded(item); return true }
         guard let screen = NSScreen.main else { return true }
         let visible = item.artifactVisible

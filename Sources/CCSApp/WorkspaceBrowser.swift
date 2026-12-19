@@ -82,6 +82,20 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         case attach(URL), create(String), manage
     }
 
+    enum TopicMode {
+        case attach, manage(String), unavailable(String)
+
+        static let moveHint = "Only single-session dated folders move."
+
+        var help: String {
+            switch self {
+            case .attach: return "Assign a topic to this session (⌥⌘T)"
+            case .manage(let undo): return "Manage this session’s topic (⌥⌘T)\nChoose “" + undo + "” before switching topics."
+            case .unavailable(let reason): return reason
+            }
+        }
+    }
+
     struct Entry {
         let title: String
         let url: URL?
@@ -103,7 +117,9 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     var onRefreshTopics: (() -> Void)?
     private var topicRoot: String?
     private var topicIssue: String?
-    private var canAttach = false
+    private var topicMode = TopicMode.unavailable("Loading topics…")
+    private let topicHint = NSTextField(wrappingLabelWithString: "")
+    private lazy var collapseHint = topicHint.heightAnchor.constraint(equalToConstant: 0)
     private let tree = WorkspaceFileTree()
     private var workspaceRoot: URL?
     private var treeMessage: String?
@@ -153,6 +169,11 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         empty.textColor = .secondaryLabelColor
+        topicHint.font = .systemFont(ofSize: 11)
+        topicHint.textColor = .secondaryLabelColor
+        topicHint.maximumNumberOfLines = 3
+        topicHint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        topicHint.isHidden = true
         WorkspaceControls.icon(refresh, "arrow.clockwise", "Refresh files")
         refresh.target = self
         refresh.action = #selector(refreshSection)
@@ -171,7 +192,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         browse.toolTip = "Open another file (⌘O)"
         let edge = NSBox()
         edge.boxType = .separator
-        for item in [search, scroll, empty, actions, edge] {
+        for item in [search, scroll, topicHint, empty, actions, edge] {
             item.translatesAutoresizingMaskIntoConstraints = false
             addSubview(item)
         }
@@ -187,7 +208,11 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             scroll.topAnchor.constraint(equalTo: actions.bottomAnchor, constant: 4),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            scroll.bottomAnchor.constraint(equalTo: topicHint.topAnchor, constant: -4),
+            topicHint.leadingAnchor.constraint(equalTo: search.leadingAnchor),
+            topicHint.trailingAnchor.constraint(equalTo: search.trailingAnchor),
+            topicHint.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            collapseHint,
             empty.centerXAnchor.constraint(equalTo: centerXAnchor),
             empty.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 18),
             edge.widthAnchor.constraint(equalToConstant: 1),
@@ -233,16 +258,27 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         tree.refresh()
     }
 
-    func updateTopics(_ entries: [Entry], selected: URL?, root: String?, issue: String?, canAttach: Bool) {
+    func updateTopics(_ entries: [Entry], selected: URL?, root: String?, issue: String?, mode: TopicMode) {
         topicRoot = root
         topicIssue = issue
-        self.canAttach = canAttach
+        topicMode = mode
         if section == .topics && !isHidden { configureTopics() }
         update(.topics, entries: entries, selected: selected)
     }
 
     private func configureTopics() {
-        search.placeholderString = canAttach ? "Find or create a topic" : "Filter topics"
+        search.placeholderString = "Filter topics"
+        switch topicMode {
+        case .attach:
+            search.placeholderString = "Find or create a topic"
+            topicHint.stringValue = "↵ Browse   ·   ⌘↵ Attach\n" + TopicMode.moveHint
+        case .manage(let undo):
+            topicHint.stringValue = "↵ Browse   ·   ⌘↵ Manage\nTo switch, first choose “" + undo + "”."
+        case .unavailable(let reason):
+            topicHint.stringValue = reason
+        }
+        search.setAccessibilityLabel(search.placeholderString)
+        topicHint.toolTip = topicMode.help
         browse.title = topicRoot.map { shortPath($0) } ?? "Topics"
         browse.isEnabled = topicRoot != nil && topicIssue == nil
         browse.setAccessibilityLabel("Show topics folder in Finder")
@@ -265,6 +301,8 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     func present(_ section: Section) {
         self.section = section
+        topicHint.isHidden = section != .topics
+        collapseHint.isActive = topicHint.isHidden
         let name = section.title.lowercased()
         search.placeholderString = "Filter " + name
         search.setAccessibilityLabel("Filter " + name)
@@ -328,7 +366,20 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func attachSelected() {
-        performTopicAction(table.selectedRow, anchor: search)
+        guard section == .topics else { return }
+        switch topicMode {
+        case .attach:
+            if rows.indices.contains(table.selectedRow), rows[table.selectedRow].topicAction != nil {
+                performTopicAction(table.selectedRow, anchor: search)
+            } else {
+                onTopicAction?(.manage, search)
+            }
+        case .manage:
+            // A different highlighted row is a browsing destination. A
+            // filing must be explicitly undone before it can be changed.
+            onTopicAction?(.manage, search)
+        case .unavailable: break
+        }
     }
 
     private func performTopicAction(_ row: Int, anchor: NSView) {
@@ -348,7 +399,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         rows = (lists[section] ?? []).filter {
             query.isEmpty || $0.title.localizedStandardContains(query) || $0.detail?.localizedStandardContains(query) == true
         }
-        if section == .topics, canAttach, TopicLibrary.isValidName(query),
+        if section == .topics, case .attach = topicMode, TopicLibrary.isValidName(query),
            !rows.contains(where: { $0.title.caseInsensitiveCompare(query) == .orderedSame }) {
             rows.append(Entry(title: "Create & attach “" + query + "”", url: nil, symbol: "plus",
                               topicAction: .create(query)))
@@ -485,9 +536,10 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             switch entry.topicAction {
             case .attach:
                 WorkspaceControls.icon(actionButton, "link", "Attach this session to " + entry.title)
-                actionButton.toolTip = "Attach this session to " + entry.title + " (⌘Return)"
+                actionButton.toolTip = "Attach this session to " + entry.title + " (⌘Return)\n" + TopicMode.moveHint
             case .manage:
                 WorkspaceControls.icon(actionButton, "ellipsis", "Manage session topic")
+                actionButton.toolTip = "Manage this session’s topic (⌥⌘T)"
             default:
                 actionButton.isHidden = true
             }

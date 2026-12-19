@@ -46,6 +46,7 @@ final class TerminalTimeline: NSView {
         super.init(frame: frame)
         wantsLayer = true
         WorkspaceControls.icon(expand, "list.bullet", "Open timeline")
+        expand.toolTip = "Open timeline (⇧⌘L)"
         expand.target = self
         expand.action = #selector(showLog)
         expand.isHidden = true
@@ -70,6 +71,13 @@ final class TerminalTimeline: NSView {
         expand.frame = NSRect(x: strip.midX - 12, y: 12, width: 24, height: 24)
         archive?.frame = area
         return area
+    }
+
+    var logVisible: Bool { log != nil }
+
+    func toggleLog() {
+        if logVisible { closeLog() }
+        else { showLog(); log?.focusList() }
     }
 
     @objc private func showLog() {

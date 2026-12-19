@@ -23,9 +23,12 @@ public final class SessionIndex {
 
     public func load(days: Int = 0, requireComplete: Bool = false) throws -> [String: Session] {
         isComplete = true
-        let saved = (try? JSONDecoder().decode([String: Entry].self, from: Data(contentsOf: cache))) ?? [:]
+        let decoded = try? JSONDecoder().decode([String: Entry].self, from: Data(contentsOf: cache))
+        let saved = decoded ?? [:]
+        var needsWrite = decoded == nil
         var updated = [String: Entry](), result = [String: Session]()
         let cutoff = days == 0 ? 0 : Date().timeIntervalSince1970 - Double(days) * 86400
+        let metadata: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey]
         let directories: [URL]
         do { directories = try fm.contentsOfDirectory(at: projects, includingPropertiesForKeys: [.isDirectoryKey]) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [:] }
@@ -36,15 +39,15 @@ public final class SessionIndex {
                 continue
             }
             guard isDirectory else { continue }
-            guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]) else {
+            guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(metadata)) else {
                 isComplete = false
                 if requireComplete { throw CCSError.message("Could not read every saved project; folders were kept.") }
                 continue
             }
             for file in files where file.pathExtension == "jsonl" {
-                guard let attrs = try? fm.attributesOfItem(atPath: file.path),
-                      let date = attrs[.modificationDate] as? Date,
-                      let size = attrs[.size] as? NSNumber else {
+                guard let attrs = try? file.resourceValues(forKeys: metadata),
+                      let date = attrs.contentModificationDate, let bytes = attrs.fileSize,
+                      let size = UInt64(exactly: bytes) else {
                     isComplete = false
                     if requireComplete { throw CCSError.message("Could not inspect every saved transcript; folders were kept.") }
                     continue
@@ -55,7 +58,7 @@ public final class SessionIndex {
                     continue
                 }
                 let entry: Entry
-                if let old = saved[file.path], old.version == Entry.currentVersion, old.modified == stamp, old.size == size.uint64Value {
+                if let old = saved[file.path], old.version == Entry.currentVersion, old.modified == stamp, old.size == size {
                     entry = old
                 } else {
                     guard var scanned = try? Self.scanMetadata(file) else {
@@ -63,8 +66,9 @@ public final class SessionIndex {
                         if requireComplete { throw CCSError.message("Could not read every saved transcript; folders were kept.") }
                         continue
                     }
+                    needsWrite = true
                     scanned.session.mtime = stamp
-                    entry = Entry(complete: scanned.complete, size: size.uint64Value, modified: stamp, session: scanned.session)
+                    entry = Entry(complete: scanned.complete, size: size, modified: stamp, session: scanned.session)
                 }
                 if !entry.complete {
                     isComplete = false
@@ -78,6 +82,9 @@ public final class SessionIndex {
                 }
             }
         }
+        // Without any rescans, updated is a subset of saved. Only deletions
+        // can then change it. Avoid encoding and reading the whole cache again.
+        guard needsWrite || updated.count != saved.count else { return result }
         // Cache failure must not block browsing. Atomic replacement prevents partial JSON.
         let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
         if let data = try? encoder.encode(updated) {
@@ -85,10 +92,8 @@ public final class SessionIndex {
             do {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
-                if (try? Data(contentsOf: cache)) != data {
-                    try data.write(to: cache, options: .atomic)
-                    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cache.path)
-                }
+                try data.write(to: cache, options: .atomic)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cache.path)
             } catch { /* Cache is optional. */ }
         }
         return result

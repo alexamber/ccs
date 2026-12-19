@@ -198,28 +198,7 @@ public final class SessionService {
         return Self.candidateTTYs(s, live: live, processList: result.out, arguments: arguments)
     }
     public static func candidateTTYs(_ s: Session, live: LiveSession, processList: String, viewerTTY: String? = nil, arguments: ((Int32) -> [String]?)? = nil) -> [String] {
-        var procs = [Int: (Int, String, String)](), viewers = [String]()
-        let keys = Set([s.id, live.id, live.name].compactMap { $0 })
-        for line in processList.split(separator: "\n") {
-            let p = line.split(maxSplits: 3, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
-            guard p.count >= 3, let pid = Int(p[0]), let parent = Int(p[1]) else { continue }
-            let command = p.count == 4 ? String(p[3]) : ""
-            procs[pid] = (parent, String(p[2]), command)
-            // Keep every parent for ancestry, but inspect attach arguments only on the requested device.
-            if let viewerTTY, p[2] != viewerTTY { continue }
-            if let arguments, let words = arguments(Int32(clamping: pid)) {
-                if words.count >= 3, URL(fileURLWithPath: words[0]).lastPathComponent == "claude", words[1] == "attach", keys.contains(words[2]) { viewers.append(String(p[2])) }
-            } else if arguments == nil, let range = command.range(of: #"(?:^|/)claude attach "#, options: .regularExpression) {
-                let target = String(command[range.upperBound...])
-                if keys.contains(target) || shellWords(target).first.map(keys.contains) == true { viewers.append(String(p[2])) }
-            }
-        }
-        var pid = live.pid, seen = Set<Int>()
-        while let current = pid, seen.insert(current).inserted, let p = procs[current] {
-            viewers.append(p.1); pid = p.0
-        }
-        var unique = Set<String>()
-        return viewers.filter { !$0.isEmpty && $0 != "??" && unique.insert($0).inserted }
+        TerminalProcesses(processList, devices: viewerTTY.map { [$0] }, arguments: arguments).candidateTTYs(s, live: live)
     }
     static let titleScript = AppleTerminalAdapter.titleScript
     public static let launchScript = AppleTerminalAdapter.launchScript

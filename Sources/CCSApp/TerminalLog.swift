@@ -89,6 +89,10 @@ final class TerminalLog: NSView, NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
+    func focusList() { window?.makeFirstResponder(table) }
+
+    override func cancelOperation(_ sender: Any?) { onClose?() }
+
     @objc private func dismiss() { onClose?() }
     @objc private func jumpToLatest() {
         table.deselectAll(nil)
@@ -99,7 +103,10 @@ final class TerminalLog: NSView, NSTableViewDataSource, NSTableViewDelegate {
     // Keyboard and accessibility selections need the same navigation as clicks.
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !updating, !table.trackingClick else { return }
+        let browsing = window?.firstResponder === table
         jump()
+        // Arrow navigation stays in the list. Mouse clicks return to the prompt.
+        if browsing { focusList() }
     }
 
     @objc private func jump() {

@@ -11,8 +11,9 @@ CCS needs access to SwiftTerm's internal row snapshots and text batching.
 The renderer changes live in Apple/TerminalSnapshot.swift, Apple/SnapshotTextBuilder.swift
 and Apple/TranscriptTint.swift. Apple/TerminalRenderOwner.swift and
 Apple/Metal/MetalTerminalRenderer.swift keep cursor input independent of frame
-acquisition and check snapshot freshness after the wait. Apple/AppleTerminalView.swift
-and Mac/MacTerminalView.swift report drawable delays to the host on main.
+acquisition and check snapshot freshness after the wait. Mac/MacTerminalView.swift
+coalesces scrolling work. CCS chooses the renderer when attaching a session
+or entering and leaving full screen.
 
 Keep those changes separate when importing a new
 upstream snapshot. Regenerate the build information and terminfo table from

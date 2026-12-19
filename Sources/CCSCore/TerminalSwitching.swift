@@ -65,9 +65,14 @@ extension SessionService {
         guard processes.code == 0 else { throw CCSError.message("Couldn’t inspect running Terminal sessions.") }
         var targets = [TerminalSwitchTarget](), seen = Set<String>()
         var currentKey: String?, keysByTTY = [String: String]()
-        for tab in tabs {
-            let session = terminalSession(tty: tab.tty, title: tab.title, sessions: live, processList: processes.out, codexSocketPath: codexSocketPath)
-            let process = CodexProvider.terminalProcess(tty: String(tab.tty.dropFirst(5)), processList: processes.out, arguments: processArguments)
+        let devices = Set(tabs.filter { $0.tty.hasPrefix("/dev/tty") }.map { String($0.tty.dropFirst(5)) })
+        let snapshot = TerminalProcesses(processes.out, devices: devices, arguments: processArguments)
+        let claude = snapshot.claudeSessionsByTTY(live)
+        for tab in tabs where tab.tty.hasPrefix("/dev/tty") {
+            let device = String(tab.tty.dropFirst(5))
+            let process = snapshot.codexProcess(on: device)
+            let session = terminalSession(title: tab.title, sessions: live, claude: claude[device], process: process,
+                                          codexSocketPath: codexSocketPath)
             guard session != nil || (includeUnconfirmedCodex && process != nil) else { continue }
             let target = TerminalSwitchTarget(session: session, tab: tab, processID: process?.pid)
             keysByTTY[tab.tty] = target.key
@@ -121,13 +126,14 @@ extension SessionService {
         return try adapter.focusIfVerified(target.tab) { tab in
             let processes = try runner("/bin/ps", ["-axo", "pid=,ppid=,tty=,command="], nil, 5)
             guard processes.code == 0 else { throw CCSError.message("Couldn’t inspect running terminal sessions.") }
-            if let expected = target.processID {
-                let client = CodexProvider.terminalProcess(tty: String(tab.tty.dropFirst(5)), processList: processes.out,
-                                                          arguments: processArguments)
-                guard client?.pid == expected else { return nil }
-            }
+            guard tab.tty.hasPrefix("/dev/tty") else { return nil }
+            let device = String(tab.tty.dropFirst(5))
+            let snapshot = TerminalProcesses(processes.out, devices: [device], arguments: processArguments)
+            let client = snapshot.codexProcess(on: device)
+            if let expected = target.processID, client?.pid != expected { return nil }
             guard let session = expectedSession else { return "" }
-            let match = terminalSession(tty: tab.tty, title: tab.title, sessions: live, processList: processes.out)
+            let match = terminalSession(title: tab.title, sessions: live, claude: snapshot.claudeSessionsByTTY(live)[device],
+                                        process: client)
             guard match?.key == session.key else { return nil }
             return match?.terminalTitle
         }

@@ -269,13 +269,14 @@ final class WorkspacePerformanceTests: XCTestCase {
             type(of: client).onFramePresented = nil
             desk.sessions.close(item)
         }
-        let startedWithMetal = client.isUsingMetalRenderer
+        let pid = client.process.shellPid
         for full in [true, false] {
             if !full { window.toggleFullScreen(nil) }
             pump(full ? 0.6 : 1.4)
             XCTAssertEqual(window.styleMask.contains(.fullScreen), full)
             XCTAssertTrue(window.firstResponder === client)
-            if !full { XCTAssertEqual(client.isUsingMetalRenderer, startedWithMetal) }
+            XCTAssertEqual(client.process.shellPid, pid)
+            if full { XCTAssertFalse(client.isUsingMetalRenderer) }
             var key = [Double](), echo = [Double](), frame = [Double]()
             for _ in 0..<32 {
                 pump(0.045)
@@ -296,22 +297,32 @@ final class WorkspacePerformanceTests: XCTestCase {
             print("Terminal fullscreen", full, "points", client.bounds.size, "metal", client.isUsingMetalRenderer,
                   "p95 ms dispatch/echo/frame", key.sorted()[30], echo.sorted()[30], frame.sorted().dropFirst(frame.count * 95 / 100).first ?? -1,
                   "frames", frame.count)
-            if full && client.isUsingMetalRenderer {
-                // Simulate persistent starvation on a fast test display.
-                pump(2.05)
-                client.metalDrawableAcquired(after: 0.050)
-                XCTAssertTrue(client.isUsingMetalRenderer)
-                client.metalDrawableAcquired(after: 0.050)
-                client.metalDrawableAcquired(after: 0.050)
-                XCTAssertFalse(client.isUsingMetalRenderer)
-                client.send(txt: "y")
-                pump(0.25)
-                XCTAssertTrue(client.visibleRowsText(0..<2).joined().contains("y"))
-                if let path = ProcessInfo.processInfo.environment["CCS_TEST_FALLBACK_CAPTURE"] {
-                    captureWindow(window, to: path)
-                }
+            if full, let path = ProcessInfo.processInfo.environment["CCS_TEST_FALLBACK_CAPTURE"] {
+                captureWindow(window, to: path)
             }
         }
+        // Re-enter with an existing PTY, then open and dismiss the real picker.
+        let windowedMetal = client.isUsingMetalRenderer
+        window.toggleFullScreen(nil)
+        pump(1.4)
+        XCTAssertTrue(window.styleMask.contains(.fullScreen))
+        XCTAssertFalse(client.isUsingMetalRenderer)
+        let toggle = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40))
+        XCTAssertTrue(window.performKeyEquivalent(with: toggle))
+        pump(0.2)
+        XCTAssertNil(client.window)
+        XCTAssertTrue(table.window === window)
+        XCTAssertTrue(window.performKeyEquivalent(with: toggle))
+        pump(0.2)
+        XCTAssertTrue(window.firstResponder === client)
+        XCTAssertFalse(client.isUsingMetalRenderer)
+        window.toggleFullScreen(nil)
+        pump(1.4)
+        XCTAssertFalse(window.styleMask.contains(.fullScreen))
+        XCTAssertEqual(client.isUsingMetalRenderer, windowedMetal)
+        XCTAssertEqual(client.process.shellPid, pid)
         XCTAssertTrue(client.visibleRowsText(0..<2).joined().filter { $0 == "x" }.count == 64)
     }
 }

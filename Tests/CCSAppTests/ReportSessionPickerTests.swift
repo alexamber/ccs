@@ -40,6 +40,34 @@ final class ReportSessionPickerTests: XCTestCase {
         }
     }
 
+    func testNarrowPickerKeepsProviderChoiceInFiltersAndCarriesItBackToTheToolbar() throws {
+        let panel = try Panel()
+        var settings = Settings()
+        settings.enabledProviders = [.claude, .codex]
+        settings.newProvider = .claude
+        let controls = panel.picker.filters
+        controls.onSave = { settings = $0 }
+        panel.picker.apply(settings)
+        func resize(_ width: CGFloat) {
+            panel.picker.view.setFrameSize(NSSize(width: width, height: 240))
+            panel.picker.view.layoutSubtreeIfNeeded()
+        }
+        resize(270)
+        XCTAssertTrue(controls.newProvider.isHidden)
+        XCTAssertFalse(controls.compact.isHidden)
+        let menu = try XCTUnwrap(controls.compact.menu?.items.compactMap(\.submenu).first)
+        let codex = try XCTUnwrap(menu.item(withTitle: Provider.codex.title))
+        XCTAssertEqual(menu.item(withTitle: Provider.claude.title)?.state, .on)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(codex.action), to: codex.target, from: codex))
+        XCTAssertEqual(settings.newProvider, .codex)
+        XCTAssertEqual(settings.providerFilter, .all)
+        XCTAssertTrue(controls.newProvider.isHidden)
+        resize(360)
+        XCTAssertFalse(controls.newProvider.isHidden)
+        XCTAssertEqual(controls.newProvider.titleOfSelectedItem, Provider.codex.title)
+        XCTAssertTrue(controls.compact.menu?.items.compactMap(\.submenu).isEmpty == true)
+    }
+
     func testPickerFiltersAndFolderHeadersDoNotHideLiveSessionsOrOpenHeaders() throws {
         let panel = try Panel()
         var settings = Settings()
@@ -71,6 +99,8 @@ final class ReportSessionPickerTests: XCTestCase {
         }
         panel.type("example.pdf")
         XCTAssertEqual(panel.table.numberOfRows, 2)
+        let hit = try panel.cell(1)
+        XCTAssertTrue((hit.accessibilityValue() as? String)?.contains("example.pdf") == true)
         panel.command(#selector(NSResponder.insertNewline(_:)))
         XCTAssertEqual(choices.last, previous.key)
     }

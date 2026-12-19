@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var browserReports = BrowserReportPopover(engine: engine)
     private lazy var activity = SessionActivityCoordinator(load: { [weak self] providers, done in
         self?.engine.loadTerminalActivity(enabledProviders: providers, completion: done)
+    }, loadEmbedded: { [weak self] providers, done in
+        self?.engine.loadEmbeddedActivity(enabledProviders: providers, completion: done)
     }, remember: { [weak self] in self?.engine.rememberActivity($0) })
     private let codexEvents = CodexActivityListener()
     private var claudeEvents: NSObjectProtocol?
@@ -154,6 +156,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         activity.onHide = { [weak self] in self?.terminalPopup.speech.hide() }
         activity.onUnreadChange = { [weak self] in self?.terminalPopup.setUpdateCount($0) }
+        activity.onEmbeddedSnapshot = { [weak self] snapshot in
+            self?.reportDesks.sessions.reflectEmbedded(snapshot)
+        }
         activity.onSnapshot = { [weak self] snapshot, finished in
             guard let self else { return }
             self.reportDesks.sessions.reflect(snapshot, finished: finished)
@@ -307,6 +312,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             edit.addItem(NSMenuItem(title: title, action: action, keyEquivalent: key))
         }
         let editRoot = NSMenuItem(title: "Edit", action: nil, keyEquivalent: ""); editRoot.submenu = edit; main.addItem(editRoot)
+        let workspace = NSMenu(title: "Workspace")
+        workspace.addItem(withTitle: "Switch Session", action: #selector(ReportDesk.toggleChooser), keyEquivalent: "k")
+        workspace.addItem(withTitle: "Show Timeline", action: #selector(ReportDesk.toggleTimeline), keyEquivalent: "L")
+        let topic = workspace.addItem(withTitle: "Manage Topic…", action: #selector(ReportDesk.manageCurrentTopic), keyEquivalent: "t")
+        topic.keyEquivalentModifierMask = [.option, .command]
+        workspace.addItem(.separator())
+        workspace.addItem(withTitle: "Show Files", action: #selector(ReportDesk.toggleFiles), keyEquivalent: "E")
+        workspace.addItem(withTitle: "Open File…", action: #selector(ReportDesk.browseArtifact), keyEquivalent: "o")
+        workspace.addItem(withTitle: "Show Artifact", action: #selector(ReportDesk.toggleArtifact), keyEquivalent: "0")
+        main.addItem(withTitle: "Workspace", action: nil, keyEquivalent: "").submenu = workspace
         let windows = NSMenu(title: "Window")
         windows.addItem(withTitle: "New Session", action: #selector(ReportDesk.newSessionHere), keyEquivalent: "t")
         windows.addItem(withTitle: "Reopen Closed Session", action: #selector(ReportDesk.reopenLastSession), keyEquivalent: "T")
@@ -503,18 +518,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if reportDesks.sessions.terminating { return .terminateLater }
         let count = reportDesks.sessions.running.count
-        guard count > 0 else {
-            reportDesks.sessions.stopAll()
-            return .terminateNow
+        if count > 0 {
+            let alert = NSAlert()
+            alert.messageText = count == 1 ? "Quit CCS and close 1 embedded terminal?" : "Quit CCS and close \(count) embedded terminals?"
+            alert.informativeText = "Work in these terminals may stop. CCS will reopen saved conversations next time. Unsent input and comments will be lost."
+            alert.addButton(withTitle: "Keep CCS Open")
+            alert.addButton(withTitle: "Quit CCS")
+            alert.buttons.last?.hasDestructiveAction = true
+            sender.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         }
-        let alert = NSAlert()
-        alert.messageText = count == 1 ? "Quit CCS and close 1 embedded terminal?" : "Quit CCS and close \(count) embedded terminals?"
-        alert.informativeText = "Work in these terminals may stop. CCS will reopen saved conversations next time. Unsent input and comments will be lost."
-        alert.addButton(withTitle: "Keep CCS Open")
-        alert.addButton(withTitle: "Quit CCS")
-        alert.buttons.last?.hasDestructiveAction = true
-        sender.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         let waiting = reportDesks.prepareForTermination { sender.reply(toApplicationShouldTerminate: true) }
         return waiting ? .terminateLater : .terminateNow
     }
@@ -530,7 +543,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func tip() { if let url = Product.donationURL { NSWorkspace.shared.open(url) } }
     @objc func about() {
         popup.hide()
-        let alert = NSAlert(); alert.messageText = "CCS \(Product.version)"
+        let alert = NSAlert(); alert.messageText = "CCS \(Product.displayVersion)"
         alert.informativeText = "A quick way back to your Claude Code and Codex sessions.\n\nNative macOS popup and terminal picker. Session data stays on your Mac.\n\nMIT licensed · github.com/alexamber/ccs"
         alert.addButton(withTitle: "OK"); alert.addButton(withTitle: "Project Website")
         if Product.donationURL != nil { alert.addButton(withTitle: "Buy me a coffee") }

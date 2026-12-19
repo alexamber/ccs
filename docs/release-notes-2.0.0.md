@@ -1,10 +1,15 @@
 # CCS 2.0.0
 
-## Reissued as build 27
+## Reissued as build 28
 
 Use **Check for Updates** in CCS to install this build over previous builds of 2.0.0, 2.0.1 or 2.1.0. Homebrew may see the same version or a lower one. The in-app updater compares build numbers. Save drafts and pending comments first.
 
-- Typing no longer waits for Metal to provide a frame buffer. If Metal repeatedly stalls in full screen, CCS switches that terminal to Core Graphics until you exit full screen. The conversation and colors stay in place.
+- Full-screen terminals use Core Graphics from the first frame, avoiding the Metal frame-buffer waits seen on the 16-inch MacBook Pro. Returning to a window restores Metal when available. Colors, scrollback and the running session stay in place.
+- **⌘K** draws fewer controls per session and reuses section headers. On adaptive displays, CCS requests a higher refresh rate while you type or scroll in full screen. The Uni prompt mark now fills more of its line.
+- The Claude footer shows **5h** and **7d** percentages left and spending limits when the provider reports them. Hover to see reset times. An existing user status line keeps working.
+- The **Workspace** menu puts navigation in one place. Press **⇧⌘L** to browse the timeline with arrow keys or **⌥⌘T** to manage the current topic. Hover over **+** to see where a new session will start.
+- Session restore lets interactive work run between launches. **⇧⌘T** skips missing conversations. Hiding the floating unicorn keeps status checks active for workspace sessions.
+- From the picker, a second press of **Option-Space** now follows **New** and **⌘N**. It starts a conversation in the open topic or a dated folder from All sessions.
 - Drag files from Finder, Files or Artifacts into the terminal, or copy them in Finder and press **⌘V**. CCS inserts their full paths without submitting the prompt.
 - The terminal now colors text as it draws each line. This removes the tinted rectangles and per-command filters that could misalign in full screen. Explicit ANSI colors, links and selections keep their own styling.
 - The **⌘K** list uses native scrolling, skips unnecessary updates to reused rows and suspends timeline pointer tracking while open.

@@ -4,7 +4,7 @@ import SwiftTerm
 
 /// Paint over the live prompt glyph without changing the PTY grid or input.
 final class TerminalPromptMarker: NSView {
-    private let icon = BrandIcon.image(size: 24)
+    private static let icon = BrandIcon.image()
     private static let stripes = ["#EE98AB", "#FFB987", "#FFE7A3", "#ACDFA9", "#ABB9FC"]
         .compactMap { NSColor(terminalHex: $0) }
     var style: TerminalPromptStyle = .uni {
@@ -13,13 +13,18 @@ final class TerminalPromptMarker: NSView {
     var paper: NSColor = .clear {
         didSet { if paper != oldValue { needsDisplay = true } }
     }
+    // Cover the prompt glyph only. A blank neighboring cell can have a
+    // different background, which should still show through the icon.
+    fileprivate var glyphBounds: NSRect = .zero {
+        didSet { if glyphBounds != oldValue { needsDisplay = true } }
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
         guard style != .plain else { return }
         paper.setFill()
-        bounds.fill()
+        (style == .uni ? glyphBounds : bounds).fill()
         let width = bounds.width * 0.94
         if style == .colors {
             let step = width / CGFloat(Self.stripes.count + 1)
@@ -40,10 +45,13 @@ final class TerminalPromptMarker: NSView {
             }
         }
         if style == .uni {
-            // Trim the icon's transparent padding without touching the input cell.
-            let size = min(bounds.width, bounds.height) * 1.14
-            bounds.clip()
-            icon.draw(in: NSRect(x: bounds.midX - size / 2, y: bounds.midY - size / 2, width: size, height: size))
+            // Unicorn.png has ~17% transparent space on either side. Use the
+            // full line height even when the caret leaves just one column.
+            let size = Self.icon.size
+            let artwork = NSRect(x: size.width * 0.165, y: 0,
+                                 width: size.width * 0.67, height: size.height)
+            Self.icon.draw(in: bounds.insetBy(dx: bounds.width * 0.035, dy: 0),
+                           from: artwork, operation: .sourceOver, fraction: 1)
         }
     }
 }
@@ -186,13 +194,22 @@ final class TerminalTranscriptOverlay: NSView {
             prompt.paper = NSColor(srgbRed: CGFloat(color.red) / 65535, green: CGFloat(color.green) / 65535,
                                    blue: CGFloat(color.blue) / 65535, alpha: 1)
         }
-        // Use the provider's existing spacer only when it is safe to cover.
-        let next = column + 1
-        let spacer = row.cells.indices.contains(next) && (row.cells[next].text == " " || row.cells[next].isBlank)
-            && row.cells[next].attribute.bg == background
-            && (row.absoluteRow != snapshot.cursorRow || next < snapshot.cursorColumn)
-        let rect = NSRect(x: CGFloat(column) * metrics.width, y: CGFloat(index) * metrics.height,
-                          width: metrics.width * (spacer ? 2 : 1), height: metrics.height)
+        func isSpacer(_ index: Int) -> Bool {
+            guard row.cells.indices.contains(index),
+                  row.absoluteRow != snapshot.cursorRow || index < snapshot.cursorColumn else { return false }
+            let cell = row.cells[index]
+            return (cell.text == " " || cell.isBlank) && cell.width == 1
+                && (prompt.style == .uni || cell.attribute.bg == background)
+                && cell.attribute.style.isDisjoint(with: [.inverse, .underline, .crossedOut])
+        }
+        // Prefer the provider's spacer. For an indented prompt with the caret
+        // immediately after the arrow, borrow the indent on the left instead.
+        let trailing = isSpacer(column + 1)
+        let leading = prompt.style == .uni && !trailing && isSpacer(column - 1)
+        let offset = leading ? metrics.width : 0
+        prompt.glyphBounds = NSRect(origin: NSPoint(x: offset, y: 0), size: metrics)
+        let rect = NSRect(x: CGFloat(column) * metrics.width - offset, y: CGFloat(index) * metrics.height,
+                          width: metrics.width * (leading || trailing ? 2 : 1), height: metrics.height)
         let target = convert(rect, to: prompt.superview)
         if prompt.frame != target { prompt.frame = target; prompt.needsDisplay = true }
         prompt.isHidden = false

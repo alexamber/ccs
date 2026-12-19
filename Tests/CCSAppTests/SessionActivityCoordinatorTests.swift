@@ -18,6 +18,93 @@ final class SessionActivityCoordinatorTests: XCTestCase {
         return value
     }
 
+    func testHiddenLauncherPollsOnlyEmbeddedClientsAndKeepsExplicitSwitcherIndependent() {
+        var full = [(SessionUpdateMonitor.ResultType) -> Void]()
+        var local = [(SessionUpdateMonitor.ResultType) -> Void]()
+        var statuses = [String]()
+        let activity = SessionActivityCoordinator(load: { _, reply in full.append(reply) },
+            loadEmbedded: { _, reply in local.append(reply) })
+        defer { activity.stop() }
+        activity.onEmbeddedSnapshot = { statuses.append($0?.context.targets.first?.session?.status ?? "unknown") }
+        activity.onShow = { _ in XCTFail("Hidden monitoring must not present alerts") }
+        var hidden = settings(); hidden.terminalPopups = false
+        activity.configure(hidden)
+        activity.syncEmbedded([])
+        activity.syncEmbedded(["claude:disabled"])
+        XCTAssertTrue(local.isEmpty)
+        activity.syncEmbedded(["codex:topic"])
+        activity.syncEmbedded(["codex:topic"])
+        XCTAssertEqual(local.count, 1)
+        XCTAssertTrue(full.isEmpty)
+        local[0](.success(snapshot(target("active"))))
+        XCTAssertEqual(statuses.last, "active")
+        XCTAssertNil(activity.recentSnapshot, "A local-only result cannot become a global inventory")
+
+        activity.refresh { _ in }
+        XCTAssertEqual(full.count, 1)
+        full[0](.failure(CCSError.message("Provider unavailable")))
+        XCTAssertEqual(statuses.last, "unknown")
+        activity.syncEmbedded(["codex:topic", "codex:second"])
+        XCTAssertEqual(local.count, 2)
+        activity.syncEmbedded([])
+        local[1](.success(snapshot(target("idle"))))
+        XCTAssertEqual(statuses.last, "unknown", "A result from before close cannot make a replacement client ready")
+        XCTAssertEqual(local.count, 2)
+
+        activity.syncEmbedded(["codex:topic"])
+        activity.configure(settings())
+        local[2](.success(snapshot(target("idle"))))
+        XCTAssertEqual(statuses.last, "unknown", "Changing monitor mode invalidates in-flight workspace reads")
+        XCTAssertEqual(full.count, 2)
+    }
+
+    func testEmbeddedStatusChecksSkipTerminalInventoryAndClearUnavailableClaude() {
+        var calls = 0
+        let engine = Engine(environment: { [:] }, makeService: { _ in
+            SessionService(runner: { path, args, _, _ in
+                XCTAssertEqual(path, "/usr/bin/env")
+                XCTAssertEqual(args, ["claude", "agents", "--json"])
+                calls += 1
+                return calls == 1 ? CommandResult(out: #"[{"sessionId":"topic","status":"busy"}]"#) : CommandResult(code: 1)
+            }, codex: CodexProvider(enabled: false))
+        })
+        let client = target("idle", provider: .claude)
+        engine.embeddedTargets = { [client] }
+        for expected in ["busy", "unknown"] {
+            let loaded = expectation(description: expected)
+            engine.loadEmbeddedActivity(enabledProviders: [.claude, .codex]) { result in
+                let snapshot = try? result.get()
+                XCTAssertEqual(snapshot?.context.targets.first?.session?.status, expected)
+                XCTAssertEqual(snapshot?.unavailableProviders, expected == "busy" ? [] : [.claude])
+                loaded.fulfill()
+            }
+            wait(for: [loaded], timeout: 2)
+        }
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testPartialPollChangesOnlyLocalReadinessAndInvalidatesItOnFailure() throws {
+        _ = NSApplication.shared
+        let store = ReportSessionStore()
+        defer { store.stopAll() }
+        let external = target("active", provider: .claude)
+        store.reflect(snapshot(external), finished: [])
+        let local = target("idle")
+        var record = try XCTUnwrap(local.session)
+        let item = ReportRunningSession(key: record.key, title: "Test", folder: NSTemporaryDirectory(), provider: "Codex", report: nil)
+        record.title = "Renamed during poll"
+        record.status = "active"
+        item.metadata = record
+        XCTAssertTrue(store.reserve(record.key))
+        try store.start(item, command: "exec /bin/cat", environment: [:])
+        store.reflectEmbedded(snapshot(TerminalSwitchTarget(session: local.session, tab: item.target.tab)))
+        XCTAssertEqual(item.metadata?.status, "idle")
+        XCTAssertEqual(item.title, "Renamed during poll")
+        store.reflectEmbedded(nil)
+        XCTAssertEqual(item.metadata?.status, "unknown")
+        XCTAssertTrue(store.externalKeys.contains(external.key))
+    }
+
     func testClosedClientStaysClosedWhenAnOlderPollCompletes() throws {
         var reply: ((SessionUpdateMonitor.ResultType) -> Void)?
         let activity = SessionActivityCoordinator(load: { _, done in reply = done })

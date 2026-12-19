@@ -3,6 +3,9 @@ import CCSCore
 import ServiceManagement
 
 final class Preferences: NSObject {
+    private final class SettingsDocument: NSView {
+        override var isFlipped: Bool { true }
+    }
     let window: NSWindow
     var settings: Settings
     var onSave: ((Settings) throws -> Void)?
@@ -47,7 +50,7 @@ final class Preferences: NSObject {
         self.settings = settings; self.engine = engine
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 772), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
-        window.title = "CCS Settings"; window.isReleasedWhenClosed = false; window.center()
+        window.title = "CCS Settings"; window.isReleasedWhenClosed = false
         shortcut.controlSize = .small; shortcut.font = .systemFont(ofSize: 12)
         shortcut.title = settings.hotkeyLabel; shortcut.savedTitle = settings.hotkeyLabel
         shortcut.setAccessibilityLabel("Change global shortcut")
@@ -153,14 +156,32 @@ final class Preferences: NSObject {
         let cliLeading = NSStackView(views: [cliIcon, cliText]); cliLeading.spacing = 9
         cliAction.controlSize = .small; cliAction.bezelStyle = .rounded; cliAction.target = self; cliAction.action = #selector(cliClicked)
         let terminal = section("Command-line tool", rows: [row(cliLeading, cliAction, minimumHeight: 32)])
-        let version = label("CCS " + Product.version); version.font = .systemFont(ofSize: 10); version.textColor = .tertiaryLabelColor
+        let version = label("CCS " + Product.displayVersion); version.font = .systemFont(ofSize: 10); version.textColor = .tertiaryLabelColor
         let help = PlainButton(title: "Help", target: self, action: #selector(openHelp)); help.font = .systemFont(ofSize: 11); help.restingTint = .linkColor
         help.toolTip = "Open CCS help"
         let footer = row(version, help, minimumHeight: 16)
         let stack = NSStackView(views: [picker, sessions, unicorn, terminal, footer]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false; window.contentView!.addSubview(stack)
+        let scroll = NSScrollView(frame: window.contentView!.bounds)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        let document = SettingsDocument()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = document
+        window.contentView = scroll
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
         for child in stack.arrangedSubviews { child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
-        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor, constant: 16), stack.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor, constant: -16), stack.topAnchor.constraint(equalTo: window.contentView!.topAnchor, constant: 14), stack.bottomAnchor.constraint(lessThanOrEqualTo: window.contentView!.bottomAnchor, constant: -10)])
+        NSLayoutConstraint.activate([
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -16),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 14),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -10)
+        ])
+        window.center()
         window.initialFirstResponder = shortcut
         apply(settings); refreshInstallation(); refreshEnvironment()
     }
@@ -189,6 +210,11 @@ final class Preferences: NSObject {
     }
     func show() {
         refreshInstallation(); refreshEnvironment()
+        if !window.isVisible, let screen = window.screen ?? NSScreen.main {
+            let available = window.contentRect(forFrameRect: screen.visibleFrame).height - 16
+            window.setContentSize(NSSize(width: 480, height: min(772, max(240, available))))
+            window.center()
+        }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     func apply(_ value: Settings) {

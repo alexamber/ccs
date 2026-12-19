@@ -33,13 +33,17 @@ public final class NewSessions {
             let folder = root.appendingPathComponent("\(day)-\(number)")
             do {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: false)
-                do { try TopicLibrary.markQuick(folder) }
-                catch { _ = rmdir(folder.path); throw error }
-                counts[day] = number
-                do { try JSONEncoder().encode(counts).write(to: counter, options: .atomic) }
-                catch { try? fm.removeItem(at: folder); throw error }
-                return folder
             } catch let error as CocoaError where error.code == .fileWriteFileExists { continue }
+            do {
+                try TopicLibrary.markQuick(folder)
+                counts[day] = number
+                try JSONEncoder().encode(counts).write(to: counter, options: .atomic)
+                return folder
+            } catch {
+                // Another process may already have put files in the new directory.
+                _ = rmdir(folder.path)
+                throw error
+            }
         }
         throw CCSError.message("No session folder numbers remain for today.")
     }

@@ -1,19 +1,28 @@
 # Workspace performance review
 
-## Full-screen input in 2.0.0 build 27
+## Full-screen input in 2.0.0 build 28
 
 On the affected 16-inch M4 Pro, the build 26 profile showed the Metal render thread waiting in `CAMetalLayer.nextDrawable()` in 834 of 835 and 897 of 897 full-screen samples, compared with 9 of 104 and 8 of 66 windowed samples. Key handling waited for the same lock in all sampled input stacks. These are sample counts. They do not measure individual key latency or prove what caused the display to withhold drawables.
 
-Build 27 resets cursor blink on the main thread without taking the renderer lock. The render loop acquires the drawable outside that lock, then checks that the renderer and prepared snapshot are still current. The first transcript draw is asynchronous. After three drawable waits of at least 32 ms within four seconds on a visible full-screen terminal, CCS switches that terminal to Core Graphics. Leaving full screen restores Metal. Both renderers use the same transcript colors.
+Build 27 kept cursor blink updates independent of the renderer lock and acquired the drawable outside that lock. Its fallback needed three waits of at least 32 ms in four seconds. A full-screen display can miss several 120 Hz refreshes on shorter stalls without meeting this threshold. Users still reported lag in both the terminal and ⌘K.
 
-The blocked-drawable regression test holds a drawable request open until a local PTY echoes a key. The full-screen fixture also injects three slow draws, checks typing with the fallback active and checks Metal restoration. It sends 32 keystrokes to a local echo process in each window mode. One optimized run on the signing Mac measured these 95th percentiles in milliseconds.
+Build 28 switches to Core Graphics before entering full screen and when attaching another terminal there. Leaving full screen or cancelling the transition restores Metal when available. Both renderers use the same transcript colors. The blocked-drawable test still exercises the windowed input path. The full-screen test now changes sessions via ⌘K, repeats the transition, checks the process identity and sends 32 keystrokes to a local echo process in each mode.
 
-| Mode | Key dispatch | PTY echo | Next frame callback |
+| Mode | Key dispatch p95 | PTY echo p95 | Frame callback p95 |
 | --- | ---: | ---: | ---: |
-| Windowed | 1.51 | 4.40 | 11.90 |
-| Full screen | 1.36 | 2.73 | 12.01 |
+| Windowed, Metal | 1.37 ms | 7.40 ms | 12.99 ms |
+| Full screen, Core Graphics | 1.20 ms | 2.96 ms | 11.40 ms |
 
-The session list detaches the terminal and stops its render loop. Its separate test compares a window filling the visible desktop with native full screen. In the same run the 5,000-session list took 4.08 ms windowed and 3.95 ms full screen to process a wheel event at p95. The test drives AppKit directly and cannot measure physical display refresh or establish performance on the affected Mac.
+These timings are from one optimized run on the signing Mac. The 5,000-session list took 3.43 ms windowed and 3.59 ms full screen to process a wheel event at p95, with zero intervals over 16.7 ms in either mode. This covers AppKit event handling. The affected 16-inch Mac needs its own measurement of frames presented on screen.
+
+The session list detaches the terminal and stops its render loop. It draws four labels in a single cell, keeps accessible labels and native action buttons, and reuses section headers. On adaptive high-refresh displays, both views request up to 120 Hz during full-screen scrolling, dragging and typing. The request pauses after 250 ms of inactivity. macOS controls the actual cadence.
+
+## Session work outside the drawing loop
+
+- Each activity poll indexes the process list once and reuses parent relationships and command arguments. Focusing a tab performs a fresh check. Matching activity records against history runs on the activity queue.
+- Warm history reads skip encoding and rewriting an unchanged transcript cache. Startup reserves session keys, then checks one conversation at a time so new requests can run between restores.
+- Hiding the floating launcher leaves a smaller check for workspace clients. It skips terminal inventory, topics and history. Failed checks clear stale readiness. Closing reserves the key until the old PTY has exited, with a separate bounded quit deadline.
+- Claude reports quota changes through a launch-scoped command. Only the percentages and reset times pass through local notifications. Updating the footer requires no account request or extra transcript scan.
 
 ## What the sample showed
 
@@ -44,7 +53,7 @@ CCS_BENCHMARK=1 swift test -c release --filter WorkspacePerformanceTests
 
 ## 2.0 scroll and refresh checks
 
-A follow-up seven-second sample during active scrolling found 706 of 928 main-thread samples inside SwiftTerm’s Core Graphics drawing path. CCS now attempts Metal on the first visible attachment of each terminal. Core Graphics remains available if initialization fails or the app starts with `CCS_DISABLE_METAL=1`. Build 26 moves transcript colors into the SwiftTerm text builder. It removes the full-window blend and individual dim-text backdrop filters. The earlier overlay timings above are historical.
+A follow-up seven-second sample during active scrolling found 706 of 928 main-thread samples inside SwiftTerm’s Core Graphics drawing path. CCS attempts Metal for windowed terminals. Core Graphics remains available if initialization fails or the app starts with `CCS_DISABLE_METAL=1`. Build 26 moves transcript colors into the SwiftTerm text builder. It removes the full-window blend and individual dim-text backdrop filters. The earlier overlay timings above are historical.
 
 A synthetic transcript on a built-in 120 Hz display showed three backdrop filters in the full-screen baseline and zero in the direct-color prototype. Metal display-link callbacks stayed near 8.3 ms in both cases. This checks callback timing and layer removal. It does not establish a frame-rate improvement on the affected 16-inch Mac.
 
@@ -102,7 +111,7 @@ The test dispatches 12 AppKit key events to an idle, reopened workspace. The tes
 | Metal | 4.01 ms | 9.73 ms | 12.72 ms |
 | Core Graphics | 2.56 ms | 3.76 ms | 11.37 ms |
 
-These are samples from one run with Codex 0.179.0 in **Fold commands** mode. The relative order varied between runs. The callbacks also occur at different stages of rendering. CCS keeps Metal as the default based on the scrolling measurements.
+These are samples from one run with Codex 0.179.0 in **Fold commands** mode. The relative order varied between runs. The callbacks also occur at different stages of rendering. CCS keeps Metal as the windowed default based on the scrolling measurements.
 
 ## Space beneath the inline prompt
 

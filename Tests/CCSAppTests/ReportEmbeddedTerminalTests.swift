@@ -98,7 +98,17 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
             settings?.apply(value)
         }
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
-        let controls = views(try XCTUnwrap(settings.window.contentView))
+        let scroll = try XCTUnwrap(settings.window.contentView as? NSScrollView)
+        settings.window.setContentSize(NSSize(width: 480, height: 500))
+        scroll.layoutSubtreeIfNeeded()
+        let document = try XCTUnwrap(scroll.documentView)
+        XCTAssertGreaterThan(document.frame.height, scroll.contentSize.height)
+        let controls = views(document)
+        let help = try XCTUnwrap(controls.compactMap { $0 as? NSButton }.first { $0.title == "Help" })
+        help.scrollToVisible(help.bounds)
+        XCTAssertTrue(help.visibleRect.intersects(help.bounds))
+        settings.window.setContentSize(NSSize(width: 480, height: 772))
+        scroll.layoutSubtreeIfNeeded()
         let well = try XCTUnwrap(controls.compactMap { $0 as? NSColorWell }.first)
         let reset = try XCTUnwrap(controls.compactMap { $0 as? NSButton }.first { $0.title == "Reset" })
         let item = ReportRunningSession(key: "codex:colors", title: "Colors", folder: "/tmp", provider: "codex", report: nil)
@@ -314,16 +324,43 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
         let pane = ReportEmbeddedTerminal()
         pane.onExit = { _ in XCTFail("Intentional stop should not report an unexpected exit") }
         try pane.start(command: "trap '' TERM; print Ready; exec /bin/sleep 15", directory: "/tmp", environment: [:])
-        let pid = try XCTUnwrap(pane.terminal?.process.shellPid)
+        let process = try XCTUnwrap(pane.terminal?.process)
+        let pid = process.shellPid
         XCTAssertGreaterThan(pid, 0)
         XCTAssertTrue(eventually { String(decoding: pane.terminal!.getBufferAsData(), as: UTF8.self).contains("Ready") })
         var completions = 0
-        pane.stop { completions += 1 }
-        pane.stop()
+        for _ in 0..<2 {
+            pane.stop {
+                XCTAssertFalse(process.running)
+                completions += 1
+            }
+        }
         XCTAssertNil(pane.terminal)
-        XCTAssertTrue(eventually { completions == 1 })
+        XCTAssertEqual(completions, 0)
+        XCTAssertThrowsError(try pane.start(command: "exit 1", directory: "/tmp", environment: [:]))
+        XCTAssertTrue(eventually { completions == 2 })
         XCTAssertEqual(kill(pid, 0), -1)
         XCTAssertEqual(errno, ESRCH)
+    }
+
+    func testQuitWaitsForAlreadyClosingSession() throws {
+        _ = NSApplication.shared
+        let store = ReportSessionStore()
+        defer { store.stopAll() }
+        let item = ReportRunningSession(key: "codex:local-closing", title: "Test", folder: "/tmp", provider: "Codex", report: nil)
+        XCTAssertTrue(store.reserve(item.key))
+        try store.start(item, command: "trap '' TERM; print Ready; exec /bin/sleep 5", environment: [:])
+        let terminal = try XCTUnwrap(item.terminal.terminal)
+        XCTAssertTrue(eventually { String(decoding: terminal.getBufferAsData(), as: UTF8.self).contains("Ready") })
+        store.close(item)
+        XCTAssertTrue(store.running.isEmpty)
+        XCTAssertFalse(store.reserve(item.key))
+        let finished = expectation(description: "Quit after SwiftTerm has reaped the closing client")
+        XCTAssertTrue(store.stopAll {
+            XCTAssertFalse(terminal.process.running)
+            finished.fulfill()
+        })
+        wait(for: [finished], timeout: 3)
     }
 
     func testInvalidDirectoryNeverLaunchesInTheHostWorkingDirectory() {

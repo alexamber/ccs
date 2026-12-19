@@ -39,6 +39,43 @@ final class SessionTests: XCTestCase {
         try FileManager.default.removeItem(at: file)
         XCTAssertTrue(try index.load().isEmpty)
     }
+    func testWarmIndexPreservesCacheAndInvalidatesChangedOrDeletedTranscripts() throws {
+        let root = try temporary(), project = root.appendingPathComponent("projects/test")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let file = project.appendingPathComponent("saved.jsonl")
+        let cache = root.appendingPathComponent("cache/index.json")
+        let index = SessionIndex(projects: project.deletingLastPathComponent(), cache: cache)
+        let prompt = #"{"cwd":"/work","type":"user","message":{"content":"Test"}}"# + "\n"
+        func write(_ text: String, offset: TimeInterval = 0) throws {
+            try Data(text.utf8).write(to: file)
+            let date = Date(timeIntervalSince1970: 1_700_000_000 + offset)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        }
+        try write(prompt)
+        XCTAssertEqual(try index.load()["saved"]?.turns, 1)
+        // Valid alternate formatting exposes even a rewrite with identical entries.
+        let original = try Data(contentsOf: cache) + Data("\n".utf8)
+        try original.write(to: cache)
+        XCTAssertTrue(try index.load(days: 1).isEmpty)
+        XCTAssertEqual(try index.load()["saved"]?.turns, 1)
+        XCTAssertEqual(try Data(contentsOf: cache), original)
+
+        try write(prompt + prompt)
+        XCTAssertEqual(try index.load()["saved"]?.turns, 2, "Size changed at the same mtime")
+        try write(prompt + "{partial")
+        XCTAssertEqual(try index.load()["saved"]?.turns, 1)
+        XCTAssertFalse(index.isComplete)
+        XCTAssertThrowsError(try index.load(requireComplete: true), "Cached incomplete metadata must still block cleanup")
+        try write(prompt)
+        XCTAssertEqual(try index.load(requireComplete: true)["saved"]?.turns, 1)
+        try write(prompt.replacingOccurrences(of: "Test", with: "Next"), offset: 1)
+        XCTAssertEqual(try index.load()["saved"]?.title, "Next", "Only the mtime changed")
+        try FileManager.default.removeItem(at: file)
+        XCTAssertTrue(try index.load().isEmpty)
+        let entries = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: cache)) as? [String: Any])
+        XCTAssertTrue(entries.isEmpty)
+    }
+
     func testIndexUsesLatestClaudeRelocationAndRebuildsOldCache() throws {
         let root = try temporary()
         let project = root.appendingPathComponent("projects/topic")
@@ -160,6 +197,19 @@ final class SessionTests: XCTestCase {
         try service.activate(s)
         XCTAssertEqual(scripts, [SessionService.switchTabsScript, SessionService.focusScript])
     }
+    func testFolderCreationRollsBackWhenCounterCannotBeWritten() throws {
+        let root = try temporary()
+        let counter = root.appendingPathComponent(".ccs-counter.json")
+        try FileManager.default.createDirectory(at: counter, withIntermediateDirectories: false)
+        let file = counter.appendingPathComponent("keep")
+        try Data("keep".utf8).write(to: file)
+        let manager = NewSessions(service: SessionService())
+        XCTAssertThrowsError(try manager.create(root: root, day: "2026-11-07"))
+        XCTAssertEqual(try Data(contentsOf: file), Data("keep".utf8))
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        XCTAssertFalse(names.contains { $0.hasPrefix("2026-11-07-") })
+    }
+
     func testFolderNumbersSurviveCleanupAndConcurrentCreation() throws {
         let root = try temporary()
         let manager = NewSessions(service: SessionService())

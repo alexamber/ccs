@@ -6,7 +6,33 @@ private final class ReportWindow: NSWindow {
     var shortcut: ((NSEvent) -> Bool)?
     var onScroll: ((NSPoint, NSEvent) -> Bool)?
     var onPointerMove: ((NSPoint) -> Void)?
+    // Both the terminal and the native session list need prompt presentation
+    // on adaptive displays. Ask for the faster cadence only during interaction.
+    private var interactionLink: CADisplayLink?
+    private var activeUntil: CFTimeInterval = 0
+
+    func configureRefresh(fullScreen: Bool) {
+        interactionLink?.invalidate()
+        interactionLink = nil
+        guard fullScreen, let screen, screen.maximumFramesPerSecond > 60,
+              screen.minimumRefreshInterval < screen.maximumRefreshInterval else { return }
+        let rate = Float(min(120, screen.maximumFramesPerSecond))
+        let link = displayLink(target: self, selector: #selector(refreshTick(_:)))
+        link.isPaused = true
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: rate, preferred: rate)
+        link.add(to: .main, forMode: .common)
+        interactionLink = link
+    }
+
+    @objc private func refreshTick(_ link: CADisplayLink) {
+        if CACurrentMediaTime() >= activeUntil { link.isPaused = true }
+    }
+
     override func sendEvent(_ event: NSEvent) {
+        if let link = interactionLink, event.type == .keyDown || event.type == .scrollWheel || event.type == .leftMouseDragged {
+            activeUntil = CACurrentMediaTime() + 0.25
+            if link.isPaused { link.isPaused = false }
+        }
         if isKeyWindow, event.type == .mouseMoved || event.type == .leftMouseDown {
             onPointerMove?(event.locationInWindow)
         } else if event.type == .scrollWheel, event.scrollingDeltaY != 0 {
@@ -43,6 +69,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private let divider = ReportDivider(), sidebar = NSView()
     private let picker = ReportSessionPicker()
     private let footer = SessionFooter()
+    private var fullScreen = false
     private var topicPopover: NSPopover?
     private var filing = false
     var onTopicChange: ((Session, TopicCatalog) -> Void)?
@@ -50,7 +77,9 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     var newProvider: Provider { picker.filters.settings.newProvider }
     func applySettings(_ value: Settings) {
         let changedRoot = picker.filters.settings.topicsDirectory != value.topicsDirectory
+        let changedProvider = newProvider != value.newProvider
         picker.apply(value)
+        if changedProvider && isOpen { updateNewSessionLabel(topic: workspaceTopic) }
         if changedRoot {
             catalog = nil
             topicPopover?.close()
@@ -218,13 +247,12 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         create.imagePosition = .imageOnly
         create.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New session")
-        create.toolTip = "New session in this workspace (⌘T or ⌘N)"
         create.action = #selector(newSessionHere)
         rail.onToggle = { [weak self] section in self?.toggleBrowser(section) }
         browser.onRefreshTopics = { [weak self] in self?.reloadTopics() }
         browser.onTopicAction = { [weak self] action, anchor in
-            guard let self, !self.filing, let catalog = self.catalog,
-                  let record = self.displayedSession?.target.session else { return }
+            guard let self, let catalog = self.catalog, let record = self.displayedSession?.target.session,
+                  self.topicUnavailable(for: record, issue: catalog.discoveryIssue) == nil else { return }
             let session = catalog.applying(to: record)
             switch action {
             case .manage:
@@ -349,12 +377,20 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             if event.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift],
                event.charactersIgnoringModifiers?.lowercased() == "w" { self.window.performClose(nil); return true }
             if event.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift],
-               event.charactersIgnoringModifiers?.lowercased() == "e" { self.toggleBrowser(.files); return true }
+               event.charactersIgnoringModifiers?.lowercased() == "e" { self.toggleFiles(); return true }
             if event.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift],
                event.charactersIgnoringModifiers?.lowercased() == "m", self.artifactVisible,
                self.documentPreview.reader?.beginComment() == true { return true }
             if self.handleZoom(event) { return true }
             let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "l", self.displayedSession != nil {
+                if !event.isARepeat { self.toggleTimeline() }
+                return true
+            }
+            if flags == [.command, .option], event.keyCode == 17, self.displayedSession != nil {
+                if !event.isARepeat { self.manageCurrentTopic() }
+                return true
+            }
             if event.charactersIgnoringModifiers?.lowercased() == "t" {
                 if flags == .command { if !event.isARepeat { self.newSessionHere() }; return true }
                 if flags == [.command, .shift] { if !event.isARepeat { self.reopenLastSession() }; return true }
@@ -377,7 +413,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             if key == "0" { self.toggleArtifact(); return true }
             if key == "k" { self.toggleChooser(); return true }
             if key == "n" {
-                self.newSessionHere(); return true
+                if !event.isARepeat { self.newSessionHere() }
+                return true
             }
             if let number = Int(key), (1...9).contains(number), self.artifactURLs.indices.contains(number - 1) {
                 self.showDocument(self.artifactURLs[number - 1])
@@ -407,12 +444,26 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     @objc func newSessionHere() {
         // A fast launch can finish between the two clicks of a double-click.
         if let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount > 1 { return }
-        guard isOpen, !selecting else { return }
-        if workspaceTopic == nil && document == nil {
-            launch(.new(.dated(newProvider)))
-        } else {
-            choose("new")
-        }
+        choose("new")
+    }
+
+    // Both New buttons and their shortcuts use the workspace context. Only
+    // Shift-Return explicitly reuses a selected session's working directory.
+    private func newSessionStart(topic: SessionTopic?) -> WorkspaceStart {
+        if let topic { return .topic(topic, newProvider) }
+        if !scratch, document != nil, let folder { return .folder(folder.path, newProvider) }
+        return .dated(newProvider)
+    }
+
+    private func updateNewSessionLabel(topic: SessionTopic?) {
+        let start = newSessionStart(topic: topic)
+        let destination = start.directory.map { shortPath($0.path) } ?? "a new dated folder"
+        let label = "New " + start.provider.title + " session in " + destination
+        let help = label + " (⌘T or ⌘N)"
+        guard create.toolTip != help else { return }
+        create.setAccessibilityLabel(label)
+        create.toolTip = help
+        picker.setNewSessionLabel(label, help: help)
     }
 
     @objc func reopenLastSession() {
@@ -599,31 +650,35 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private func populateTopics(issue: String? = nil) {
         let current = workspaceTopic
         topics.title = current?.name ?? "No topic"
-        let destination = current?.name ?? (document == nil ? "a new dated folder" : "this workspace")
-        create.toolTip = "New session in " + destination + " (⌘T or ⌘N)"
-        topics.toolTip = [current?.folder, "Toggle Topics"].compactMap { $0 }.joined(separator: "\n")
+        updateNewSessionLabel(topic: current)
         let record = displayedSession?.target.session.map { catalog?.applying(to: $0) ?? $0 }
         if let record {
             browser.setFileRoot(URL(fileURLWithPath: record.cwd, isDirectory: true))
         }
         let assigned = record?.topic
         let problem = issue ?? catalog?.discoveryIssue
-        let editable = !filing && !selecting && problem == nil && catalog != nil &&
-            record.map { !$0.key.hasPrefix("codex:local-") } == true
-        let canAttach = editable && assigned == nil
+        let mode: WorkspaceBrowser.TopicMode
+        if let reason = topicUnavailable(for: record, issue: problem) {
+            mode = .unavailable(reason)
+        } else if let record, let undo = catalog?.undoTitle(for: record) {
+            mode = .manage(undo)
+        } else {
+            mode = .attach
+        }
+        topics.toolTip = [current?.folder, "Toggle Topics", mode.help].compactMap { $0 }.joined(separator: "\n")
         var entries = [WorkspaceBrowser.Entry(title: "No topic", url: nil, symbol: "folder", detail: problem)]
         for topic in catalog?.topics ?? [] {
             let url = URL(fileURLWithPath: topic.folder, isDirectory: true)
             var entry = WorkspaceBrowser.Entry(title: topic.name, url: url, symbol: "tag")
-            if canAttach { entry.topicAction = .attach(url) }
+            if case .attach = mode { entry.topicAction = .attach(url) }
             if assigned == topic, let record {
-                if editable { entry.topicAction = .manage }
+                if case .manage = mode { entry.topicAction = .manage }
                 entry.detail = catalog?.filingStatus(record.key)
             }
             entries.append(entry)
         }
         browser.updateTopics(entries, selected: current.map { URL(fileURLWithPath: $0.folder, isDirectory: true) },
-                             root: catalog?.rootPath, issue: problem, canAttach: canAttach)
+                             root: catalog?.rootPath, issue: problem, mode: mode)
         refreshLinkedFiles()
     }
 
@@ -669,7 +724,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         else { browseArtifact() }
     }
 
-    @objc private func browseArtifact() {
+    @objc func browseArtifact() {
         let panel = NSOpenPanel()
         panel.directoryURL = folder
         panel.allowedContentTypes = ArtifactDocumentPreview.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
@@ -764,11 +819,39 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
     }
 
+    private func topicUnavailable(for session: Session?, issue: String?) -> String? {
+        if let issue { return issue }
+        if filing { return "Updating topic…" }
+        if selecting { return "Opening session…" }
+        guard let session else { return "Select a session in the list and press ⌥⌘T to assign a topic." }
+        if session.key.hasPrefix("codex:local-") {
+            return "No Codex session ID yet. Assign the saved session from ⌘K."
+        }
+        return catalog == nil ? "Loading topics…" : nil
+    }
+
     private func manageTopic(_ session: Session, anchor: NSView) {
-        guard !filing, let catalog else { return }
+        if let reason = topicUnavailable(for: session, issue: catalog?.discoveryIssue) {
+            if showingPicker { picker.showFilingResult(reason) }
+            else if browser.isHidden || browser.section != .topics { presentBrowser(.topics) }
+            return
+        }
+        guard let catalog else { return }
         topicPopover?.close()
         let current = catalog.applying(to: session)
         let controller = TopicChooser(session: current, catalog: catalog, showCurrent: true)
+        // The shortcut can open this chooser without the Topics pane, so the
+        // folder policy must remain visible here while the user searches.
+        if current.topic == nil {
+            let hint = NSTextField(labelWithString: WorkspaceBrowser.TopicMode.moveHint)
+            hint.font = .systemFont(ofSize: 11)
+            hint.textColor = .secondaryLabelColor
+            controller.list.addArrangedSubview(hint)
+            let extraHeight = hint.fittingSize.height + controller.list.spacing
+            controller.onResize = { [weak controller] size in
+                controller?.preferredContentSize = NSSize(width: size.width, height: size.height + extraHeight)
+            }
+        }
         let popover = NSPopover()
         popover.behavior = .transient; popover.animates = false
         popover.contentViewController = controller
@@ -866,6 +949,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     private func populateFiles() {
+        updateNewSessionLabel(topic: workspaceTopic)
         files.title = document?.lastPathComponent ?? "No artifact"
         files.image = NSImage(systemSymbolName: document.map(WorkspaceControls.fileSymbol) ?? "doc", accessibilityDescription: nil)
         files.toolTip = [document?.path, "Toggle Artifacts"].compactMap { $0 }.joined(separator: "\n")
@@ -976,6 +1060,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     private func install(_ content: NSView) {
         if let terminal = content as? ReportEmbeddedTerminal {
+            terminal.fullScreen = fullScreen
             footer.isHidden = terminal.terminal == nil
         }
         defer { documentPreview.reader?.updateCommentButton(); refreshMarkers() }
@@ -1008,7 +1093,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if focus { picker.focus() }
     }
 
-    @objc private func toggleChooser() {
+    @objc func toggleChooser() {
         guard !selecting else { return }
         if showingPicker, let active { display(active) }
         else {
@@ -1092,11 +1177,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             display(item)
             return
         }
-        if key == "new", let folder {
-            let provider = newProvider
-            if let topic = workspaceTopic { launch(.new(.topic(topic, provider))) }
-            else if scratch { launch(.new(.dated(provider))) }
-            else { launch(.new(.folder(folder.path, provider))) }
+        if key == "new" {
+            launch(.new(newSessionStart(topic: workspaceTopic)))
         } else if let session = history?.sessions.first(where: { $0.key == key }) {
             // Foreground Claude clients cannot be attached. Ask the same
             // verified focus path as Option-Space before offering a /bg handoff.
@@ -1172,8 +1254,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                 if launch.key != key, !sessions.reserve(launch.key) {
                     throw CCSError.message("This conversation is already open in CCS.")
                 }
-                let item = ReportRunningSession(key: launch.key, title: launch.title, folder: launch.folder,
-                                                provider: launch.provider, report: document, terminal: terminal)
+                let item = ReportRunningSession(launch: launch, report: document, terminal: terminal)
                 item.metadata = action.session
                 if terminal.superview == nil {
                     terminal.frame = self.sidebar.bounds.divided(atDistance: SessionFooter.height, from: .minYEdge).remainder
@@ -1330,6 +1411,29 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if artifactVisible { web?.refreshIfChanged() }
     }
 
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        fullScreen = true
+        displayedSession?.terminal.fullScreen = true
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        if !fullScreen { windowWillEnterFullScreen(notification) }
+        window.configureRefresh(fullScreen: true)
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) { restoreWindowedMode() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { restoreWindowedMode() }
+
+    private func restoreWindowedMode() {
+        fullScreen = false
+        window.configureRefresh(fullScreen: false)
+        displayedSession?.terminal.fullScreen = false
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        window.configureRefresh(fullScreen: fullScreen)
+    }
+
     func windowDidResignKey(_ notification: Notification) {
         displayedSession?.terminal.timeline.hide()
     }
@@ -1346,6 +1450,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        window.configureRefresh(fullScreen: false)
+        fullScreen = false
         dismissBrowser()
         guard isOpen else { return }
         generation += 1
@@ -1362,5 +1468,33 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     func prepareForTermination(_ completion: @escaping () -> Void) -> Bool {
         if isOpen { window.close() }
         return sessions.stopAll(completion: completion)
+    }
+}
+
+extension ReportDesk: NSMenuItemValidation {
+    @objc func toggleTimeline() { displayedSession?.terminal.timeline.toggleLog() }
+    @objc func toggleFiles() { toggleBrowser(.files) }
+    @objc func manageCurrentTopic() {
+        guard let session = displayedSession?.target.session else { return }
+        manageTopic(session, anchor: topics)
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggleTimeline):
+            item.title = displayedSession?.terminal.timeline.logVisible == true ? "Hide Timeline" : "Show Timeline"
+            return displayedSession != nil
+        case #selector(manageCurrentTopic):
+            return displayedSession != nil && !filing
+        case #selector(toggleChooser):
+            item.title = showingPicker && active != nil ? "Return to Session" : "Switch Session"
+            return !selecting && (!showingPicker || active != nil)
+        case #selector(toggleArtifact):
+            item.title = artifactVisible ? "Hide Artifact" : "Show Artifact"
+        case #selector(toggleFiles):
+            item.title = !browser.isHidden && browser.section == .files ? "Hide Files" : "Show Files"
+        default: break
+        }
+        return isOpen
     }
 }

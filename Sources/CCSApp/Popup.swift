@@ -36,7 +36,9 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private var previousQuery = ""
     private var previousSelection: String?
     var onTopicChange: ((Session, TopicCatalog) -> Void)?
-    private var topicScope: SessionTopic?
+    private var topicScope: SessionTopic? {
+        didSet { if topicScope != oldValue { updateNewSessionHelp() } }
+    }
     private var topicCatalog: TopicCatalog?
     private var fileScope: NSButton { artifactBrowser.scopeButton }
     private var explicitFolder = false
@@ -144,7 +146,6 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         bar.addArrangedSubview(toolbarSpace)
         newButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
         newButton.imagePosition = .imageLeading; newButton.bezelStyle = .rounded
-        newButton.toolTip = "Start a new session (⌘N)"
         newButton.target = self; newButton.action = #selector(newInScope)
         bar.addArrangedSubview(newButton)
         stack.addArrangedSubview(bar)
@@ -278,11 +279,17 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         newProvider.removeAllItems(); newProvider.addItems(withTitles: settings.enabledProviders.map(\.title))
         newProvider.selectItem(at: settings.enabledProviders.firstIndex(of: settings.newProvider) ?? 0)
         newProvider.isHidden = settings.enabledProviders.count < 2
+        updateNewSessionHelp()
+    }
+    private func updateNewSessionHelp() {
+        let label = "New " + settings.newProvider.title + " session in " + (topicScope?.name ?? "a new dated folder")
+        newButton.setAccessibilityLabel(label)
+        newButton.toolTip = label + " (⌘N or " + settings.hotkeyLabel + ")"
     }
     func show(repeatedHotkey: Bool = false) {
         guard !launching else { return }
         if panel.isVisible {
-            if repeatedHotkey { newSession() } else { panel.makeKeyAndOrderFront(nil) }
+            if repeatedHotkey { newInScope() } else { panel.makeKeyAndOrderFront(nil) }
             return
         }
         // Keep the last snapshot searchable while fresh metadata is collected.
@@ -501,6 +508,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let inSearch = responder === search || (responder != nil && responder === search.currentEditor())
         let navigatingSessions = responder === table || inSearch
         let plainArrow = event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+        var paneArrow: Bool { plainArrow && (responder === table || (inSearch && search.stringValue.isEmpty)) }
         if let preview {
             if let reader = preview.textReader {
                 if command, event.keyCode == 3 { reader.findOnPage(); return true }
@@ -534,14 +542,14 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
                 move(step)
                 panel.makeFirstResponder(table)
             } else if step > 0 && artifactBrowser.isGlobalSearch { return artifactBrowser.focusFiles() }
-        case 123 where plainArrow && (responder === table || (inSearch && search.stringValue.isEmpty)):
+        case 123 where paneArrow:
             if topics.isHidden { return panel.makeFirstResponder(compactTopics) }
             guard topics.focus() else { return false }
             followHighlightedTopic()
             return true
         case 124 where plainArrow && (topics.isListFocused || responder === compactTopics):
             return panel.makeFirstResponder(table)
-        case 124 where !command && !control && !event.modifierFlags.contains(.option) && navigatingSessions:
+        case 124 where paneArrow:
             return artifactBrowser.focusFiles()
         case 121: move(10)
         case 116: move(-10)
@@ -613,20 +621,20 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         if shortcutsPopover?.isShown == true { shortcutsPopover?.close(); return }
         guard panel.isVisible else { return }
         var reference: [(String, String)] = [
-            (settings.hotkeyLabel, "Open picker; press again for a new dated session"),
+            (settings.hotkeyLabel, "Open picker, then press again for a new session"),
             ("⌥⇥ / ⌥⇧⇥", "Cycle active Terminal sessions; release Option to switch"),
             ("⌘F", "Return to search"),
             ("↑ / ↓", "Select session; Down enters files when only files match"),
             ("Page Up / Down", "Move ten sessions"),
             ("Home / End", "First / last session"),
             ("↵", "Open selected session"),
-            ("← / →", "Move between topics, sessions and files"),
+            ("← / →", "Move between lists or edit the search text"),
             ("Space", "Preview the selected file"),
-            ("⇧↵", "Start clean in the selected folder"),
+            ("⇧↵", topicScope == nil ? "Start clean in the selected folder" : "Start in this topic"),
             ("⌃⇥", "Switch Recent / Folders"),
             ("⇥ / ⇧⇥", "Move keyboard focus"),
             ("⌘← / ⌘→", "Change date range"),
-            ("⌘N", "New dated session · " + settings.newProvider.title)
+            ("⌘N", (topicScope == nil ? "New dated session · " : "New session in this topic · ") + settings.newProvider.title)
         ]
         if settings.enabledProviders.count > 1 {
             reference += [("⌘1 / ⌘2 / ⌘3", "All / Claude / Codex filter"), ("⌘⇧N", "Choose provider for new sessions")]
@@ -708,6 +716,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         }) { if case .failure(let error) = $0 { showError(error) } }
     }
     @objc private func newInScope() {
+        guard !asking, !launching else { return }
         if topicScope != nil { startTopic() } else { newSession() }
     }
     func newSession() {
@@ -913,7 +922,9 @@ extension Popup {
         else if topicScope == nil, let exact = topicCatalog?.named(search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)),
                 panel.firstResponder === search.currentEditor() { hint = "↵  Browse " + exact.name }
         else if selectedTopic != nil { hint = "↵  Browse topic" }
-        else if selected != nil { hint = "↵  Resume session    ⌘T  File in topic" }
+        else if let selected {
+            hint = "Double-click or ↵ to open    ⌘T  " + (selected.topic == nil ? "Assign topic" : "Manage topic")
+        }
         else if artifactBrowser.isGlobalSearch && !artifactBrowser.files.isEmpty { hint = "↓  Select file    ↵  Open file" }
         else { hint = "" }
         let notices = [refreshError, status, filingBusy ? "Filing…" : nil, feedback.isEmpty ? nil : feedback, warnings.first]

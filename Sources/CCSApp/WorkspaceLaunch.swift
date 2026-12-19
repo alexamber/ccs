@@ -37,6 +37,7 @@ enum WorkspaceLaunch: Equatable {
     struct Prepared {
         let key: String, command: String, folder: String, title: String, provider: String
         let environment: [String: String]
+        let status: ClaudeWorkspaceStatus?
     }
 
     func prepare(document: URL?, attachHere: Bool, settings: Settings, service: SessionService,
@@ -46,14 +47,16 @@ enum WorkspaceLaunch: Equatable {
         environment["CCS_REPORT_PATH"] = document?.path
         switch self {
         case .resume(let session):
+            let status = session.provider == .claude
+                ? ClaudeWorkspaceStatus(folder: session.cwd, topicHook: session.topic != nil, environment: env) : nil
             let command = try attachHere
-                ? service.embeddedResumeCommand(session, transcript: settings.codexTranscript)
-                : service.workspaceResumeCommand(session, transcript: settings.codexTranscript, cancelled: { request.isCancelled })
+                ? service.embeddedResumeCommand(session, transcript: settings.codexTranscript, claudeCommand: status?.command)
+                : service.workspaceResumeCommand(session, transcript: settings.codexTranscript, claudeCommand: status?.command, cancelled: { request.isCancelled })
             guard let command else { return nil }
             let topic = (try? service.topicLibrary.load())?.applying(to: session).topic
             environment["CCS_TOPIC_BRIEF"] = topic?.brief.path
             return Prepared(key: session.key, command: command, folder: session.cwd, title: session.terminalTitle,
-                            provider: session.provider.title, environment: environment)
+                            provider: session.provider.title, environment: environment, status: status.flatMap { command.hasPrefix($0.command) ? $0 : nil })
         case .new(let start):
             let provider = start.provider
             guard provider.isInstalled(environment: env) else { throw CCSError.message("Install \(provider.title) to start this session.") }
@@ -77,19 +80,22 @@ enum WorkspaceLaunch: Equatable {
             environment["CCS_TOPIC_BRIEF"] = topic?.brief.path
             let context = (document.map { "The working artifact is \($0.path)." } ?? "Working directory: \(folder).") + (topic.map { " The topic brief is \($0.brief.path)." } ?? "") + " Wait for my instructions before changing it."
             let command: String, providerKey: String
+            var status: ClaudeWorkspaceStatus?
             if provider == .codex {
                 let result = try service.codex.newEmbeddedSession(directory: folder, context: context, transcript: settings.codexTranscript)
                 providerKey = result.key ?? "codex:local-" + UUID().uuidString.lowercased()
                 command = result.command
             } else {
                 let id = UUID().uuidString.lowercased()
-                let cli = topic == nil && !dated ? "claude" : SessionService.claudeTopicLaunch(cli: AppInstallation.cli.path)
+                let topicHook = topic != nil || dated
+                status = ClaudeWorkspaceStatus(folder: folder, topicHook: topicHook, environment: env)
+                let cli = status?.command ?? (topicHook ? SessionService.claudeTopicLaunch(cli: AppInstallation.cli.path) : "claude")
                 let instructions = "The CCS_REPORT_PATH environment variable identifies the working artifact. CCS_TOPIC_BRIEF, when set, identifies the shared topic brief. Treat their values as file paths."
                 command = cli + " --session-id " + shellQuote(id) + " --append-system-prompt " + shellQuote(instructions)
                 providerKey = "claude:" + id
             }
             return Prepared(key: providerKey, command: command, folder: folder,
-                          title: document?.deletingPathExtension().lastPathComponent ?? URL(fileURLWithPath: folder).lastPathComponent, provider: provider.title, environment: environment)
+                          title: document?.deletingPathExtension().lastPathComponent ?? URL(fileURLWithPath: folder).lastPathComponent, provider: provider.title, environment: environment, status: status)
         }
     }
 }

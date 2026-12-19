@@ -84,11 +84,43 @@ final class Engine {
         }
     }
 
-    func loadTerminalActivity(enabledProviders: [Provider], completion: @escaping (Result<TerminalActivitySnapshot, Error>) -> Void) {
-        let known = historySessions + activitySessions.filter { session in !historySessions.contains { $0.key == session.key } }
+    /// With the floating UI off, only check clients owned by this app. No
+    /// terminal automation, history, topic scans, or Codex metadata subprocess.
+    func loadEmbeddedActivity(enabledProviders: [Provider], completion: @escaping (Result<TerminalActivitySnapshot, Error>) -> Void) {
         let embedded = embeddedTargets()
         perform(on: activity, { service, _ in
-            try service.terminalActivity(known: known, enabledProviders: enabledProviders, embedded: embedded)
+            let checkClaude = enabledProviders.contains(.claude) && embedded.contains { $0.session?.provider == .claude }
+            let claude = checkClaude ? service.liveSessions() : nil
+            var unavailable: [Provider] = checkClaude && claude == nil ? [.claude] : []
+            let targets = embedded.map { target -> TerminalSwitchTarget in
+                guard var session = target.session else { return target }
+                session.status = "unknown"
+                session.activityTurn = nil
+                if session.provider == .claude {
+                    if let live = claude?[session.id] { session.status = live.status ?? "unknown" }
+                } else if enabledProviders.contains(.codex), !unavailable.contains(.codex) {
+                    do {
+                        let current = try service.codex.current(session.id, allowMetadata: false)
+                        if current.isLive { session.status = current.status }
+                    } catch { unavailable.append(.codex) }
+                }
+                return TerminalSwitchTarget(session: session, tab: target.tab, processID: target.processID)
+            }
+            return TerminalActivitySnapshot(context: TerminalSwitchContext(targets: targets, currentKey: nil, isComplete: false),
+                                            unavailableProviders: unavailable)
+        }, completion: completion)
+    }
+
+    func loadTerminalActivity(enabledProviders: [Provider], completion: @escaping (Result<TerminalActivitySnapshot, Error>) -> Void) {
+        let history = historySessions, recent = activitySessions
+        let embedded = embeddedTargets()
+        perform(on: activity, { service, _ in
+            var known = history
+            if !recent.isEmpty {
+                let keys = Set(history.map(\.key))
+                known.append(contentsOf: recent.filter { !keys.contains($0.key) })
+            }
+            return try service.terminalActivity(known: known, enabledProviders: enabledProviders, embedded: embedded)
         }) { result in
             guard case .success(let snapshot) = result else { completion(result); return }
             let previous = Dictionary(self.activitySessions.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })

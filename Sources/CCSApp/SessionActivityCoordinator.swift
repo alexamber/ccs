@@ -6,6 +6,8 @@ import CCSCore
 final class SessionActivityCoordinator {
     typealias Load = ([Provider], @escaping (SessionUpdateMonitor.ResultType) -> Void) -> Void
     private let load: Load
+    private let loadEmbedded: Load?
+    private var embeddedKeys = Set<String>()
     private let remember: (Session) -> Void
     private let now: () -> Date
     private var settings = Settings()
@@ -18,9 +20,18 @@ final class SessionActivityCoordinator {
     private lazy var monitor = SessionUpdateMonitor(load: { [weak self] done in
         guard let self else { return }
         self.load(self.settings.enabledProviders, done)
-    }, receive: { [weak self] in self?.receive($0) }, now: now)
+    }, receive: { [weak self] in self?.receive($0) },
+       failed: { [weak self] in self?.onEmbeddedSnapshot?(nil) }, now: now)
+    // Keep silent workspace polling separate from the global switcher. An
+    // explicit switcher open still requests the full, verified inventory.
+    private lazy var embeddedMonitor = SessionUpdateMonitor(load: { [weak self] done in
+        guard let self else { return }
+        self.loadEmbedded?(self.settings.enabledProviders, done)
+    }, receive: { [weak self] in self?.onEmbeddedSnapshot?($0) },
+       failed: { [weak self] in self?.onEmbeddedSnapshot?(nil) }, now: now)
 
     var onSnapshot: ((TerminalActivitySnapshot, Set<String>) -> Void)?
+    var onEmbeddedSnapshot: ((TerminalActivitySnapshot?) -> Void)?
     var onShow: ((SessionUpdate) -> Void)?, onHide: (() -> Void)?
     var onUnreadChange: ((Int) -> Void)?
     var canPresent: () -> Bool = { true }
@@ -29,8 +40,9 @@ final class SessionActivityCoordinator {
     var targets: [TerminalSwitchTarget] { monitor.cached?.snapshot.context.targets ?? [] }
     var finished: Set<String> { tracker.finished }
 
-    init(load: @escaping Load, remember: @escaping (Session) -> Void = { _ in }, now: @escaping () -> Date = Date.init) {
-        self.load = load; self.remember = remember; self.now = now
+    init(load: @escaping Load, loadEmbedded: Load? = nil,
+         remember: @escaping (Session) -> Void = { _ in }, now: @escaping () -> Date = Date.init) {
+        self.load = load; self.loadEmbedded = loadEmbedded; self.remember = remember; self.now = now
         notices = SessionNotificationQueue(now: now)
         notices.hasUnattendedCompletion = { [weak self] in self?.tracker.finished.contains($0) == true }
         notices.canPresent = { [weak self] in self?.canPresent() == true }
@@ -51,14 +63,17 @@ final class SessionActivityCoordinator {
         if reset {
             tracker = SessionUpdateTracker(); notices.reset()
             lastTerminalNotice.removeAll(); lastProviderNotice.removeAll()
+            onEmbeddedSnapshot?(nil)
         }
         monitor.configure(enabled: value.terminalPopups, reset: reset)
+        configureEmbedded(reset: reset)
         if let snapshot = monitor.cached?.snapshot {
             notices.reconcile(snapshot, attention: value.notifyAttention, completion: value.notifyCompletion)
         }
         updatePresentation()
     }
     func stop() {
+        embeddedKeys.removeAll()
         var disabled = settings; disabled.terminalPopups = false
         configure(disabled)
     }
@@ -78,7 +93,20 @@ final class SessionActivityCoordinator {
         notices.enqueue([SessionUpdate(target: target, kind: .terminal(message))])
     }
 
-    func syncEmbedded(_ keys: Set<String>) { monitor.syncEmbedded(keys) }
+    func syncEmbedded(_ keys: Set<String>) {
+        monitor.syncEmbedded(keys)
+        guard keys != embeddedKeys else { return }
+        embeddedKeys = keys
+        configureEmbedded(reset: true)
+    }
+
+    private func configureEmbedded(reset: Bool) {
+        guard loadEmbedded != nil else { return }
+        let enabled = !settings.terminalPopups && settings.enabledProviders.contains { provider in
+            embeddedKeys.contains { $0.hasPrefix(provider.rawValue + ":") }
+        }
+        embeddedMonitor.configure(enabled: enabled, reset: reset)
+    }
     func observe(_ key: String?) { notices.observe(key) }
     func refresh(force: Bool = false, completion: @escaping (SessionUpdateMonitor.ResultType) -> Void) {
         monitor.refresh(force: force, completion: completion)

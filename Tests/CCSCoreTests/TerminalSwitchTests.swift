@@ -3,6 +3,49 @@ import XCTest
 @testable import CCSCore
 
 final class TerminalSwitchTests: XCTestCase {
+    func testInventoryInspectsEachVisibleProcessOnceAndRechecksOnFocus() throws {
+        let listing = """
+        10 1 ttys001 zsh
+        11 10 ?? claude daemon
+        12 1 ttys002 claude attach My topic
+        13 1 ttys003 codex
+        14 1 ttys003 claude attach unrelated
+        15 1 ttys004 codex
+        """
+        let inventory = terminalInventory([("/dev/ttys001", ""), ("/dev/ttys002", ""), ("/dev/ttys003", "")],
+                                          selected: "/dev/ttys002")
+        var psCalls = 0, reads = [Int32: Int]()
+        let service = SessionService(runner: { path, _, script, _ in
+            if path == "/bin/ps" { psCalls += 1; return CommandResult(out: listing) }
+            XCTAssertEqual(script, SessionService.switchTabsScript)
+            return CommandResult(out: inventory)
+        }, arguments: { pid in
+            reads[pid, default: 0] += 1
+            switch pid {
+            case 10: return ["zsh"]
+            case 12: return ["claude", "attach", "My topic"]
+            case 13: return psCalls == 1 ? ["codex"] : ["zsh"]
+            default: return nil
+            }
+        })
+        let sessions = (0..<25).map { number -> Session in
+            var session = Session(id: "s\(number)", cwd: "/tmp")
+            session.live = LiveSession(sessionId: session.id, name: number == 0 ? "My topic" : nil,
+                                       pid: number == 0 ? 11 : 100 + number)
+            return session
+        }
+        let context = try service.terminalSwitchContext(sessions: sessions)
+        XCTAssertEqual(psCalls, 1)
+        XCTAssertEqual(reads, [10: 1, 12: 1, 13: 1, 14: 1], "Share successful and unavailable argv reads across providers")
+        XCTAssertEqual(context.targets.count, 2)
+        XCTAssertEqual(context.keysByTTY["/dev/ttys001"], sessions[0].key, "Keep ancestry through a process without a TTY")
+        XCTAssertEqual(context.currentKey, sessions[0].key)
+        let client = try XCTUnwrap(context.targets.first { $0.processID == 13 })
+        XCTAssertThrowsError(try service.focusTerminalTarget(client, sessions: sessions))
+        XCTAssertEqual(psCalls, 2)
+        XCTAssertEqual(reads, [10: 1, 12: 1, 13: 2, 14: 2], "Fresh verification is scoped to the requested TTY")
+    }
+
     func testNormalActivationFocusesBareCodexInsteadOfLaunchingDuplicate() throws {
         let records: [[String: Any]] = ["abc", "other"].map { id in
             ["id": id, "cwd": "/tmp/work", "updatedAt": 1, "name": id == "abc" ? "Topic" : "Other topic", "preview": "", "status": ["type": "idle"]]

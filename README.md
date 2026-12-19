@@ -5,7 +5,7 @@ Press **Return** to resume work. CCS finds an open session first. By default,
 new and resumed sessions open in a CCS workspace where you can browse files,
 review code and send selected passages with your next prompt.
 
-This reissue is **CCS 2.0.0, build 27**. If you have an earlier build, including 2.0.1 or 2.1.0, use **Check for Updates** in CCS.
+This reissue is **CCS 2.0.0, build 28**. If you have an earlier build, including 2.0.1 or 2.1.0, use **Check for Updates** in CCS.
 
 See [what’s new in CCS 2.0.0](docs/release-notes-2.0.0.md) before upgrading.
 
@@ -15,7 +15,7 @@ See [what’s new in CCS 2.0.0](docs/release-notes-2.0.0.md) before upgrading.
 - **Switch between running sessions.** Hold **Option**, tap **Tab** to cycle through active sessions, then release **Option** to jump to the selected one.
 - **Answer a waiting session.** Enable **Settings → Floating unicorn → Show unicorn**. The firefly marks unread updates. Click the unicorn to see **Needs attention** at the top, then select the session.
 - **Find a report when you forget which chat it came from.** Type part of its filename in the picker. The file results show matching documents and their project folders. Select a file and press **Return** to open it.
-- **Start fresh.** In the picker, press **Shift-Return** to start a new conversation in the selected session’s folder, or **⌘N** to start in a new dated folder.
+- **Start fresh.** In the picker, press **Shift-Return** to start a new conversation in the selected session’s folder, or **⌘N** to start in the open topic. From All sessions, **⌘N** creates a dated folder.
 
 Requires macOS 14 or later, Terminal.app, and at least one installed command,
 `claude` or `codex`. The native app and the `ccs` terminal picker share the same session history.
@@ -67,7 +67,7 @@ use Terminal.app instead. Running sessions keep their original terminal.
 | Shortcut | Action |
 | --- | --- |
 | Option-Tab / Option-Shift-Tab | Cycle active Terminal sessions; release Option to focus |
-| Option-Space while open, or Cmd-N | New dated session using the remembered provider |
+| Option-Space while open, or Cmd-N | New session in the open topic or a dated folder, using the remembered provider |
 | Cmd-Shift-N | Choose the provider for new sessions |
 | Cmd-1 / Cmd-2 / Cmd-3 | All / Claude / Codex filter |
 | Shift-Enter | Start clean using the selected row’s provider and folder |
@@ -223,7 +223,7 @@ text. Type **draft** in the Active sessions filter to find marked rows.
 
 ## Nearby reports and documents
 
-The picker opens on **All sessions**, with topics on the left, conversations in the center and files on the right. One search field searches all three. Select a topic to browse its sessions across dates and its shared files. Press Return on an exact topic name to open it. Leaving the topic restores the prior search. The **New session** button and ⌘N start a conversation in the current scope. Pressing the picker hotkey twice still starts a quick dated session.
+The picker opens on **All sessions**, with topics on the left, conversations in the center and files on the right. One search field searches all three. Select a topic to browse its sessions across dates and its shared files. Press Return on an exact topic name to open it. Leaving the topic restores the prior search. The **New session** button, ⌘N and a second press of the picker hotkey start a conversation in the open topic. From **All sessions**, each starts in a new dated folder.
 
 Click a file to select it. Press Space or click its eye for Quick Look. Left and Right inside the preview step through the displayed results. Escape returns to the last inspected file. Double-click or press Return in the list to open the file. Supported files open in the CCS workspace. HTML reports are interactive. Text, Markdown, and CSV open in a selectable read-only viewer. Markdown opens rendered, with a Source switch. Large text files scroll continuously. ⌘F searches the document, and ⌘G or ⇧⌘G moves between matches. PDFs use PDFKit and office documents use Quick Look. The folder icon opens Finder, and the scope switch beside the file heading changes between a session’s own files and topic or search results.
 
@@ -233,7 +233,9 @@ Click the topic or filename in the header to open **Topics** or **Artifacts**. H
 
 In **Topics**, click a row to browse. To attach the open conversation, click the link beside a topic or select it and press **⌘Return**. To create a topic, type a name and choose **Create & attach**. CCS returns focus to the same terminal. Use **…** on the assigned topic to remove it or undo filing. The folder above the list opens in Finder. Click the refresh arrow to discover newly added folders.
 
-**No topic** opens an unfiled workspace. **No artifact** gives the terminal the full window. Click **+** or press **⌘T** or **⌘N** to start a conversation in the selected topic. Without a topic, CCS uses the workspace folder when a document is open and a new dated folder otherwise. The previous terminal keeps running in the background.
+The **Workspace** menu lists session switching, timeline, topic and file shortcuts. Use **⌥⌘T** in the terminal to file the current conversation, or click the topic name and choose a topic in the sidebar. To change an assignment, undo or remove the current one first. The chooser explains when a dedicated workspace folder may move.
+
+**No topic** opens an unfiled workspace. **No artifact** gives the terminal the full window. Click **+** or press **⌘T** or **⌘N** to start a conversation in the selected topic. Without a topic, CCS uses the workspace folder when a document is open and a new dated folder otherwise. Hover over **+** to check the destination and provider. The previous terminal keeps running in the background.
 
 **Artifacts** includes documents in the topic folder and the working folders of linked sessions. Linking a session can leave its files in their original location. CCS skips the home directory and protected folders during discovery.
 
@@ -241,7 +243,7 @@ In **Topics**, click a row to browse. To attach the open conversation, click the
 
 Hover along the right edge of the terminal to reveal a slim strip. Blue marks show your prompts and purple marks show replies. Hover over a mark to preview a message. Click or drag to jump to that turn. CCS scrolls the terminal when the message is still available there. For older turns it opens the saved conversation at that message in the same pane. Click the green dot or **Back to live** to return to the prompt.
 
-Only the list button at the top opens **Timeline** beside the terminal or below it in narrow workspaces. The list and strip share the same turns. Both include older Codex and Claude messages when a local transcript is available. CCS groups consecutive assistant updates under the latest reply. The chevron opens the read-only conversation even for a recent message.
+Use the list button at the top or **⇧⌘L** to open **Timeline** beside the terminal or below it in narrow workspaces. The keyboard shortcut focuses the list so you can move through messages with the arrow keys. Press it again to return to the prompt. The list and strip share the same turns. Both include older Codex and Claude messages when a local transcript is available. CCS groups consecutive assistant updates under the latest reply. The chevron opens the read-only conversation even for a recent message.
 
 In **Settings → Sessions → Codex transcript**, choose how new and reopened CCS terminals display commands. The choice leaves Apple Terminal and your Codex configuration unchanged.
 
@@ -267,7 +269,7 @@ CCS recognizes the standard **›** and **❯** prompts with bracketed paste ena
 
 ### Workspace sessions
 
-CCS automatically reopens saved Codex and Claude conversations that were still open when you quit. Your last focused session appears first. The others start in the background and are available through Uni and the picker. At login, CCS restores sessions in the background without opening a window. Close a terminal with ⌘W to leave it out of the next restart. Closing only its window keeps it on the list. In a workspace, press ⇧⌘T to reopen the most recently closed conversation. Repeat to go back through the last 20 closed conversations. CCS keeps this list separate across restarts.
+CCS automatically reopens saved Codex and Claude conversations that were still open when you quit. Your last focused session appears first. The others start in the background and are available through Uni and the picker. At login, CCS restores sessions in the background without opening a window. Close a terminal with ⌘W to leave it out of the next restart. Closing only its window keeps it on the list. In a workspace, press ⇧⌘T to reopen the most recently closed conversation. Repeat to go back through the last 20 closed conversations. CCS skips unavailable conversations and keeps them in the list for later. CCS keeps this list separate across restarts.
 
 CCS remembers provider and conversation IDs locally. It cannot restore unsent input, queued comments, terminal scrollback or running shell processes. A session needs a stable provider ID and an available provider to resume.
 
@@ -278,6 +280,10 @@ The session chooser uses the picker’s date, provider and folder filters. In a 
 Click a pane and press ⌘+ or ⌘− to zoom it. CCS remembers terminal and preview zoom separately. Drag the divider to adjust pane widths or double-click it to split the space evenly. ⌘0 hides or restores the artifact, ⌘O opens a file, ⌘K chooses a conversation, and ⌘1 through ⌘9 switch nearby artifacts. In the terminal, ⌘W or the × below the input closes that terminal and returns to the session chooser. CCS asks first if the session is busy, needs attention or has unknown status. Saved history remains available. In the chooser, ⌘W closes the workspace. ⇧⌘W and the red window button always close the window and keep its remaining terminals available through Uni and the picker. Quitting CCS asks for confirmation if embedded terminals are running.
 
 The terminal footer shows the last reported context usage and unexpired account limits when available. Hover over it for the measurement time and token count. A context percentage measures the most recent request against the model window. It does not include lifetime token totals. Claude sessions can show tokens and prompt counts without a known context capacity.
+
+For Claude sessions started or resumed in CCS, the footer also shows remaining five-hour, weekly and spending allowances when Claude supplies them. Hover for reset times. These readings come from [Claude Code’s status line](https://code.claude.com/docs/en/statusline#rate-limit-usage). They can be absent until the first response or unavailable for your account. CCS never estimates allowances from tokens.
+
+CCS passes a status command to that launch only. An existing user status command still receives the original input. Only quota numbers and reset times pass to CCS over local notifications. CCS leaves the settings file untouched and skips integration for project-specific status lines, disabled hooks, unsupported settings and already-running external clients.
 
 Choose **Settings → Sessions → Internal terminal background** to set a color for all CCS terminals. Changes save automatically and apply to open sessions. Click **Done** to close Colors. **Reset** restores charcoal (`#232323`).
 

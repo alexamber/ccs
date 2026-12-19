@@ -9,6 +9,10 @@ public enum Product {
     public static var version: String {
         AppInstallation.embeddedBundle?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development"
     }
+    package static var displayVersion: String {
+        guard let build = AppInstallation.embeddedBundle?.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return version }
+        return version + " (" + build + ")"
+    }
     // Set only to a real, owner-supplied public tip URL.
     public static var donationURL: URL? {
         guard let value = AppInstallation.embeddedBundle?.object(forInfoDictionaryKey: "CCSDonationURL") as? String,

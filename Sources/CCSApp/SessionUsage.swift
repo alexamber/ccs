@@ -8,6 +8,16 @@ struct SessionUsage: Equatable {
     var capacity: Int?
     var limits: [String] = []
     var measured: Date?
+    var resets: [Date] = []
+
+    func withClaudeLimits(_ report: ClaudeLimits?, now: Date = Date()) -> Self {
+        guard let report else { return self }
+        var result = self
+        let windows = report.remaining(at: now)
+        result.limits = windows.map { "\($0.period) \($0.percentage)% left" }
+        result.resets = windows.map(\.reset)
+        return result
+    }
 
     var context: String? {
         guard let tokens else { return nil }
@@ -116,25 +126,29 @@ final class SessionFooter: NSView {
             key = item.key; nextRead = .distantPast; measurement = SessionUsage()
         }
         let turns = record?.turns
-        if renderedUsage != measurement || renderedTurns != turns {
-            renderedUsage = measurement
+        let usage = measurement.withClaudeLimits(item.claudeStatus?.limits)
+        if renderedUsage != usage || renderedTurns != turns {
+            renderedUsage = usage
             renderedTurns = turns
-            render(turns: turns)
+            render(usage, turns: turns)
         }
         readUsage(item, record: record)
     }
     private var renderedUsage: SessionUsage?
     private var renderedTurns: Int?
-    private func render(turns: Int?) {
+    private func render(_ measurement: SessionUsage, turns: Int?) {
         var parts = [measurement.context].compactMap { $0 } + measurement.limits
-        if let count = turns, count > 0 { parts.append("\(count) prompts") }
+        if let count = turns, count > 0 { parts.append(count == 1 ? "1 prompt" : "\(count) prompts") }
         if parts.isEmpty { parts.append("Usage unavailable") }
         label.stringValue = parts.joined(separator: "   ·   ")
         var detail = [label.stringValue]
         if let tokens = measurement.tokens, let capacity = measurement.capacity {
             detail.append("\(tokens.formatted()) of \(capacity.formatted()) context tokens")
         }
-        if let measured = measurement.measured { detail.append("Last reported " + measured.formatted()) }
+        for (limit, reset) in zip(measurement.limits, measurement.resets) {
+            detail.append(limit + " · resets " + reset.formatted(date: .abbreviated, time: .shortened))
+        }
+        if let measured = measurement.measured { detail.append("Tokens reported " + measured.formatted()) }
         label.toolTip = detail.joined(separator: "\n")
     }
 

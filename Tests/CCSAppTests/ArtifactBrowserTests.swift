@@ -18,8 +18,8 @@ final class ArtifactBrowserTests: XCTestCase {
     private func file(_ folder: String) -> SessionArtifact {
         SessionArtifact(url: URL(fileURLWithPath: folder + "/report.html"), relativePath: "report.html", modifiedAt: Date())
     }
-    private func key(_ code: UInt16, window: NSWindow) -> NSEvent {
-        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+    private func key(_ code: UInt16, window: NSWindow, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
                         windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
     }
 
@@ -102,6 +102,9 @@ final class ArtifactBrowserTests: XCTestCase {
         }
         func fields(_ view: NSView) -> [NSSearchField] { (view as? NSSearchField).map { [$0] } ?? view.subviews.flatMap(fields) }
         let search = try XCTUnwrap(fields(popup.panel.contentView!).first)
+        XCTAssertTrue(popup.handle(key(124, window: popup.panel)), "Right from an empty search moves to files")
+        XCTAssertTrue(browser.filesFocused)
+        XCTAssertTrue(popup.panel.makeFirstResponder(search))
         search.stringValue = "project"
         popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
         try waitFor { browser.isGlobalSearch }
@@ -112,7 +115,11 @@ final class ArtifactBrowserTests: XCTestCase {
         XCTAssertFalse(browser.isGlobalSearch)
         XCTAssertEqual(browser.files.first?.url.lastPathComponent, "report.html")
         let previous = popup.selected?.id
-        popup.move(1)
+        XCTAssertFalse(popup.handle(key(124, window: popup.panel)), "Right edits a nonempty search field")
+        XCTAssertFalse(popup.handle(key(124, window: popup.panel, modifiers: .shift)), "Shift-Right selects search text")
+        XCTAssertTrue(popup.panel.firstResponder === search.currentEditor())
+        XCTAssertTrue(popup.handle(key(125, window: popup.panel)))
+        XCTAssertTrue(popup.panel.firstResponder is NSTableView)
         try waitFor { browser.files.first?.url.deletingLastPathComponent().path == popup.selected?.cwd }
         XCTAssertEqual(search.stringValue, "project")
         XCTAssertFalse(browser.isGlobalSearch)
@@ -121,6 +128,7 @@ final class ArtifactBrowserTests: XCTestCase {
         XCTAssertFalse(browser.isGlobalSearch)
         XCTAssertNotEqual(popup.selected?.id, previous)
         XCTAssertEqual(browser.files.first?.url.deletingLastPathComponent().path, popup.selected?.cwd)
+        XCTAssertFalse(popup.handle(key(124, window: popup.panel, modifiers: .shift)))
         XCTAssertTrue(popup.handle(key(124, window: popup.panel)))
         let fileTable = popup.panel.firstResponder
         XCTAssertTrue(fileTable is NSTableView)

@@ -126,8 +126,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         create.bezelStyle = .rounded
         create.keyEquivalent = "n"
         create.keyEquivalentModifierMask = .command
-        create.toolTip = "New session in this workspace (⌘T or ⌘N)"
-        create.setAccessibilityLabel("New session in this workspace")
+        if create.toolTip == nil { setNewSessionLabel("New session", help: "New session (⌘T or ⌘N)") }
         create.setContentCompressionResistancePriority(.required, for: .horizontal)
         create.target = self
         create.action = #selector(newSession)
@@ -239,10 +238,14 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
 
     override func viewWillLayout() {
         super.viewWillLayout()
-        filters.narrow = view.bounds.width < 630
-        filters.newProvider.isHidden = filters.settings.enabledProviders.count < 2 || view.bounds.width < 305
-        let title = view.bounds.width < 305 ? "" : "New"
+        filters.layout(for: view.bounds.width)
+        let title = filters.compactNew ? "" : "New"
         if create.title != title { create.title = title }
+    }
+
+    func setNewSessionLabel(_ label: String, help: String) {
+        create.setAccessibilityLabel(label)
+        create.toolTip = help
     }
 
     func apply(_ settings: Settings) {
@@ -475,7 +478,9 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         switch (flags, event.keyCode) {
         case (.command, 3): focus(); filter.selectText(nil)
         case (.command, 15): onRefresh?()
-        case ([.command, .option], 17): if let selected { manage(selected, row: row) }
+        case ([.command, .option], 17):
+            if let selected { manage(selected, row: row) }
+            else { showFilingResult("Select a session to assign a topic.") }
         case (.shift, 36), (.shift, 76): if let selected { onNewInFolder?(selected) }
         case ([], 121): moveSelection(10)
         case ([], 116): moveSelection(-10)
@@ -525,16 +530,17 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if let heading = visible[row].heading {
-            let label = NSTextField(labelWithString: heading)
+            let label = tableView.makeView(withIdentifier: Cell.headingID, owner: self) as? NSTextField
+                ?? NSTextField(labelWithString: "")
+            label.identifier = Cell.headingID
+            label.stringValue = heading
             label.lineBreakMode = .byTruncatingMiddle
             label.toolTip = heading
             return label
         }
         let cell = tableView.makeView(withIdentifier: Cell.id, owner: self) as? Cell ?? Cell()
         let item = visible[row]
-        cell.title.stringValue = item.title
-        cell.detail.stringValue = [item.reference, item.detail].compactMap { $0 }.joined(separator: " · ")
-        cell.age.stringValue = item.touched > 0 ? ageString(item.touched) : ""
+        cell.setText(item)
         let tagImage = item.record?.topic == nil ? Cell.tag : Cell.filedTag
         if cell.tagButton.image !== tagImage { cell.tagButton.image = tagImage }
         cell.tagButton.restingTint = item.record?.topic == nil ? .secondaryLabelColor : .controlAccentColor
@@ -547,7 +553,6 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             self.manage(record, row: self.table.row(for: cell))
         }
         cell.files = { [weak self] in if let session = item.record { self?.onFiles?(session) } }
-        if cell.state.stringValue != item.state { cell.state.stringValue = item.state }
         let symbol = item.indicator.group == .saved ? Cell.saved : Cell.live
         if cell.symbol.image !== symbol { cell.symbol.image = symbol }
         if cell.symbol.contentTintColor != item.indicator.color { cell.symbol.contentTintColor = item.indicator.color }
@@ -557,7 +562,6 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             if live.kind == "background" { help.append("Attach this background session in CCS.") }
         }
         cell.toolTip = help.joined(separator: "\n")
-        cell.setAccessibilityLabel(item.searchText)
         cell.press = { [weak self, weak cell] in
             guard let self, let cell else { return }
             self.choose(self.table.row(for: cell))
@@ -589,13 +593,13 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
 
     private final class Cell: NSTableCellView {
         static let id = NSUserInterfaceItemIdentifier("ReportSession")
+        static let headingID = NSUserInterfaceItemIdentifier("ReportSessionHeading")
         static let tag = NSImage(systemSymbolName: "tag", accessibilityDescription: nil)
         static let filedTag = NSImage(systemSymbolName: "tag.fill", accessibilityDescription: nil)
         static let saved = NSImage(systemSymbolName: "circle", accessibilityDescription: nil)
         static let live = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
-        let title = NSTextField(labelWithString: ""), detail = NSTextField(labelWithString: "")
-        let state = NSTextField(labelWithString: ""), symbol = NSImageView()
-        let age = NSTextField(labelWithString: "")
+        private var title = "", detail = "", state = "", age = ""
+        let symbol = NSImageView()
         let tagButton = PlainButton(), filesButton = PlainButton()
         var press: (() -> Void)?, manage: (() -> Void)?, files: (() -> Void)?
         @objc private func fileTopic() { manage?() }
@@ -604,19 +608,8 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         init() {
             super.init(frame: .zero)
             identifier = Self.id
-            title.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
-            detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            state.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-            detail.textColor = .secondaryLabelColor
-            state.textColor = .secondaryLabelColor
             symbol.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8, weight: .regular)
             symbol.contentTintColor = .secondaryLabelColor
-            state.alignment = .right
-            title.lineBreakMode = .byTruncatingTail
-            detail.lineBreakMode = .byTruncatingMiddle
-            age.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-            age.textColor = .secondaryLabelColor
-            age.alignment = .right
             for (button, icon, action, label) in [(tagButton, "tag", #selector(fileTopic), "Manage session topic (⌥⌘T)"),
                                                    (filesButton, "folder", #selector(showFiles), "Browse session files")] {
                 button.imagePosition = .imageOnly
@@ -624,13 +617,48 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
                 button.target = self; button.action = action
                 button.setAccessibilityLabel(label); button.toolTip = label
             }
-            // Keep the native labels and controls for accessibility and hover,
-            // but composite the fixed-height row as one layer while scrolling.
+            // Paint the four labels directly. Keep the native buttons for
+            // hover, keyboard control and accessibility.
             canDrawSubviewsIntoLayer = true
-            for view in [symbol, title, detail, state, age, tagButton, filesButton] { addSubview(view) }
+            for view in [symbol, tagButton, filesButton] { addSubview(view) }
+        }
+
+        func setText(_ item: Item) {
+            title = item.title
+            detail = item.reference.map { $0 + " · " + item.detail } ?? item.detail
+            state = item.state
+            age = item.touched > 0 ? ageString(item.touched) : ""
+            setAccessibilityLabel(item.searchText)
+            setAccessibilityValue([item.reference, age].compactMap { $0 }.joined(separator: " "))
+            needsDisplay = true
         }
 
         override var isFlipped: Bool { true }
+
+        override var backgroundStyle: NSView.BackgroundStyle {
+            didSet { if backgroundStyle != oldValue { needsDisplay = true } }
+        }
+
+        private struct Styles {
+            let title, detail, state, age: [NSAttributedString.Key: Any]
+
+            init(emphasized: Bool) {
+                func style(_ font: NSFont, _ color: NSColor, right: Bool = false,
+                           truncation: NSLineBreakMode = .byTruncatingTail) -> [NSAttributedString.Key: Any] {
+                    let paragraph = NSMutableParagraphStyle()
+                    paragraph.lineBreakMode = truncation
+                    if right { paragraph.alignment = .right }
+                    return [.font: font, .paragraphStyle: paragraph,
+                            .foregroundColor: emphasized ? NSColor.alternateSelectedControlTextColor : color]
+                }
+                title = style(.systemFont(ofSize: NSFont.systemFontSize, weight: .medium), .labelColor)
+                detail = style(.systemFont(ofSize: NSFont.smallSystemFontSize), .secondaryLabelColor, truncation: .byTruncatingMiddle)
+                state = style(.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium), .secondaryLabelColor, right: true)
+                age = style(.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .secondaryLabelColor, right: true)
+            }
+        }
+        private static let normal = Styles(emphasized: false)
+        private static let selected = Styles(emphasized: true)
 
         override func layout() {
             super.layout()
@@ -641,12 +669,19 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             tagButton.frame = NSRect(x: right - 25, y: middle - 15, width: 25, height: 30)
             filesButton.frame = NSRect(x: right - 50, y: middle - 15, width: 25, height: 30)
             symbol.frame = NSRect(x: 6, y: middle - 9, width: 17, height: 18)
-            let end = right - 55
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let style = backgroundStyle == .emphasized ? Self.selected : Self.normal
+            let middle = floor(bounds.midY)
+            let end = bounds.maxX - 57
             let x = max(31, end - 65)
-            state.frame = NSRect(x: x, y: middle - 15, width: max(0, end - x), height: 15)
-            age.frame = NSRect(x: x, y: middle + 2, width: state.frame.width, height: 15)
-            title.frame = NSRect(x: 31, y: middle - 17, width: max(0, x - 39), height: 17)
-            detail.frame = NSRect(x: 31, y: middle + 2, width: title.frame.width, height: 15)
+            let leading = max(0, x - 39)
+            let trailing = max(0, end - x)
+            (title as NSString).draw(in: NSRect(x: 31, y: middle - 17, width: leading, height: 17), withAttributes: style.title)
+            (detail as NSString).draw(in: NSRect(x: 31, y: middle + 2, width: leading, height: 15), withAttributes: style.detail)
+            (state as NSString).draw(in: NSRect(x: x, y: middle - 15, width: trailing, height: 15), withAttributes: style.state)
+            (age as NSString).draw(in: NSRect(x: x, y: middle + 2, width: trailing, height: 15), withAttributes: style.age)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

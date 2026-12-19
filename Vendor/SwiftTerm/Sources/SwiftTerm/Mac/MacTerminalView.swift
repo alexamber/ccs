@@ -665,9 +665,6 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         }
     }
 
-    /// Called on main after the render thread has finished a drawable request.
-    open func metalDrawableAcquired(after wait: TimeInterval) {}
-
     func updateMetalRenderer(enabled: Bool) throws {
         if enabled {
             if metalView != nil {
@@ -1823,11 +1820,13 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
 
     /// Applies a scroller refresh. Main thread only.
     func applyScrollerState (_ state: ScrollerState) {
-        scroller.isEnabled = state.isEnabled
-        scroller.doubleValue = state.doubleValue
-        scroller.knobProportion = state.knobProportion
-        overlayScrollerIndicator.needsDisplay = true
-        if !state.isEnabled, scrollerStyle == .overlay {
+        if scroller.isEnabled != state.isEnabled { scroller.isEnabled = state.isEnabled }
+        if scroller.doubleValue != state.doubleValue { scroller.doubleValue = state.doubleValue }
+        if scroller.knobProportion != state.knobProportion { scroller.knobProportion = state.knobProportion }
+        guard scrollerStyle == .overlay, !overlayScrollerIndicator.isHidden else { return }
+        if state.isEnabled {
+            overlayScrollerIndicator.needsDisplay = true
+        } else {
             hideOverlayScroller(animated: false)
         }
     }
@@ -1835,18 +1834,29 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
     /// Shows the overlay scroller and restarts its fade delay.
     func showOverlayScroller() {
         guard scrollerStyle == .overlay, scroller.isEnabled else { return }
-        overlayScrollerHideTimer?.invalidate()
+        let fadeDelay: TimeInterval = 1.5
+        // The frame callback supplies the new knob position. During a gesture
+        // just defer the fade instead of synchronously painting the old position.
+        if let timer = overlayScrollerHideTimer {
+            if overlayScrollerIsTracking {
+                timer.invalidate()
+                overlayScrollerHideTimer = nil
+            } else {
+                timer.fireDate = Date(timeIntervalSinceNow: fadeDelay)
+            }
+            return
+        }
         overlayScrollerFadeGeneration += 1
-        scroller.isHidden = false
-        scroller.alphaValue = 0
-        scroller.needsDisplay = true
-        overlayScrollerIndicator.isHidden = false
+        if scroller.isHidden {
+            scroller.isHidden = false
+            scroller.alphaValue = 0
+            overlayScrollerIndicator.isHidden = false
+            window?.invalidateCursorRects(for: self)
+        }
         overlayScrollerIndicator.alphaValue = 1
         overlayScrollerIndicator.needsDisplay = true
-        overlayScrollerIndicator.displayIfNeeded()
-        window?.invalidateCursorRects(for: self)
         guard !overlayScrollerIsTracking else { return }
-        overlayScrollerHideTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) {
+        overlayScrollerHideTimer = Timer.scheduledTimer(withTimeInterval: fadeDelay, repeats: false) {
             [weak self] _ in
             MainActor.assumeIsolated {
                 self?.hideOverlayScroller(animated: true)
@@ -4690,7 +4700,6 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
             } else {
                 scrollDown(lines: magnitude)
             }
-            showOverlayScroller()
         }
     }
 

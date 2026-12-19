@@ -16,7 +16,8 @@ final class WorkspaceSessionFilters: NSObject {
     private(set) var settings = Settings()
     private(set) var recent = true, days = 0
     private var configured = false
-    var narrow = false { didSet { if narrow != oldValue { update() } } }
+    private var narrow = false
+    private(set) var compactNew = false
     var topicScope = false { didSet { if topicScope != oldValue { update() } } }
     var enabled = true { didSet { if enabled != oldValue { update() } } }
 
@@ -39,7 +40,7 @@ final class WorkspaceSessionFilters: NSObject {
         ranges.toolTip = "Change date range (⌘← / ⌘→)"
         newProvider.setAccessibilityLabel("Provider for new sessions")
         newProvider.toolTip = "Provider for the next new session (⇧⌘N)"
-        newProvider.action = #selector(changeNewProvider)
+        newProvider.action = #selector(changeNewProvider(_:))
         compact.setAccessibilityLabel("Session filters")
         update()
     }
@@ -52,6 +53,25 @@ final class WorkspaceSessionFilters: NSObject {
         update()
     }
 
+    func layout(for width: CGFloat) {
+        let narrow = width < 630, compactNew = width < 305
+        guard self.narrow != narrow || self.compactNew != compactNew else { return }
+        self.narrow = narrow
+        self.compactNew = compactNew
+        update()
+    }
+
+    private func providerMenu() -> NSMenu {
+        let menu = NSMenu(title: "Provider for new sessions")
+        for (index, provider) in settings.enabledProviders.enumerated() {
+            let item = menu.addItem(withTitle: provider.title, action: #selector(changeNewProvider(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.state = provider == settings.newProvider ? .on : .off
+        }
+        return menu
+    }
+
     private func update() {
         let several = settings.enabledProviders.count > 1
         grouping.selectedSegment = recent ? 0 : 1
@@ -60,7 +80,7 @@ final class WorkspaceSessionFilters: NSObject {
         newProvider.removeAllItems()
         newProvider.addItems(withTitles: settings.enabledProviders.map(\.title))
         newProvider.selectItem(at: settings.enabledProviders.firstIndex(of: settings.newProvider) ?? 0)
-        newProvider.isHidden = !several
+        newProvider.isHidden = !several || compactNew
         providers.isHidden = narrow || !several
         grouping.isHidden = narrow
         ranges.isHidden = narrow
@@ -71,6 +91,11 @@ final class WorkspaceSessionFilters: NSObject {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(withTitle: "Filters", action: nil, keyEquivalent: "").image = NSImage(systemSymbolName: "line.3.horizontal.decrease.circle", accessibilityDescription: nil)
+        if compactNew && several {
+            let item = menu.addItem(withTitle: "New sessions · " + settings.newProvider.title, action: nil, keyEquivalent: "")
+            item.submenu = providerMenu()
+            item.toolTip = newProvider.toolTip
+        }
         func add(_ labels: [String], selected: Int, action: Selector, enabled: Bool = true) {
             if menu.items.count > 1 { menu.addItem(.separator()) }
             for (i, label) in labels.enumerated() {
@@ -83,7 +108,9 @@ final class WorkspaceSessionFilters: NSObject {
         if several { add(ProviderFilter.allCases.map(\.title), selected: providers.selectedSegment, action: #selector(changeProvider)) }
         add(ranges.itemTitles, selected: ranges.indexOfSelectedItem, action: #selector(changeRange), enabled: !topicScope)
         compact.menu = menu
-        compact.toolTip = [recent ? "Recent" : "Folders", settings.providerFilter.title, ranges.titleOfSelectedItem ?? ""].joined(separator: " · ")
+        var help = [recent ? "Recent" : "Folders", settings.providerFilter.title, ranges.titleOfSelectedItem ?? ""]
+        if compactNew && several { help.append("New sessions use " + settings.newProvider.title + " (⇧⌘N)") }
+        compact.toolTip = help.joined(separator: " · ")
     }
 
     private func changed() { update(); onChange?() }
@@ -106,8 +133,12 @@ final class WorkspaceSessionFilters: NSObject {
         guard provider == .all || settings.enabledProviders.contains(where: provider.includes) else { return }
         var value = settings; value.providerFilter = provider; save(value)
     }
-    @objc private func changeNewProvider() {
-        var value = settings; value.newProvider = settings.enabledProviders[newProvider.indexOfSelectedItem]; save(value)
+    @objc private func changeNewProvider(_ sender: Any) {
+        let index = (sender as? NSMenuItem)?.tag ?? newProvider.indexOfSelectedItem
+        guard settings.enabledProviders.indices.contains(index) else { return }
+        var value = settings
+        value.newProvider = settings.enabledProviders[index]
+        save(value)
     }
     func handle(_ event: NSEvent) -> Bool {
         guard enabled else { return false }
@@ -119,7 +150,13 @@ final class WorkspaceSessionFilters: NSObject {
         case (.command, 18): selectProvider(.all)
         case (.command, 19): selectProvider(.claude)
         case (.command, 20): selectProvider(.codex)
-        case ([.command, .shift], 45): if !newProvider.isHidden { newProvider.performClick(nil) }
+        case ([.command, .shift], 45):
+            guard settings.enabledProviders.count > 1 else { return false }
+            if compactNew {
+                providerMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: compact.bounds.maxY), in: compact)
+            } else {
+                newProvider.performClick(nil)
+            }
         default: return false
         }
         return true

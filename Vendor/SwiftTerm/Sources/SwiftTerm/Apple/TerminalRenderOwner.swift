@@ -534,10 +534,10 @@ final class TerminalRenderOwner: Sendable {
     /// effects value leaves the render owner.
     func renderPublishedFrame () -> MainFrameEffects? {
         guard let request = mailbox.takeRequest() else { return nil }
-        guard var prepared = prepareFrame(request) else { return nil }
+        guard let prepared = prepareFrame(request) else { return nil }
 #if canImport(MetalKit)
         if prepared.needsMetalDisplay && metalNeedsExternalDraw {
-            prepared.mainEffects.drawableWait = renderMetal()
+            renderMetal()
         }
 #endif
         return prepared.mainEffects
@@ -1027,12 +1027,11 @@ final class TerminalRenderOwner: Sendable {
             context: context)
     }
 
-    @discardableResult
     func renderMetal (frame: MetalDrawableFrame? = nil,
-                      acquire: (any MetalRenderSurface) -> MetalDrawableFrame? = { $0.acquireDrawableFrame() }) -> TimeInterval? {
+                      acquire: (any MetalRenderSurface) -> MetalDrawableFrame? = { $0.acquireDrawableFrame() }) {
         if let frame {
             withRenderState { $0.renderer?.render(frame: frame) }
-            return nil
+            return
         }
         // Only a thread-safe surface escapes the render domain. A full-screen
         // layer can wait many refreshes for a drawable. Keep both the terminal
@@ -1041,11 +1040,9 @@ final class TerminalRenderOwner: Sendable {
             guard let renderer = state.renderer, let surface = renderer.pendingSurface() else { return nil }
             return (surface, ObjectIdentifier(renderer), renderer.snapshotGeneration)
         }
-        guard let (surface, identity, generation) = pending else { return nil }
+        guard let (surface, identity, generation) = pending else { return }
         let interval = Profiling.begin(.metalDrawable)
-        let start = DispatchTime.now()
         let drawable = acquire(surface)
-        let wait = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
         interval.end()
         withRenderState { state in
             guard let renderer = state.renderer, ObjectIdentifier(renderer) == identity,
@@ -1057,7 +1054,6 @@ final class TerminalRenderOwner: Sendable {
             }
             renderer.render(frame: drawable)
         }
-        return wait
     }
 
     func discardPreparedMetalSnapshot () {

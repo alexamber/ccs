@@ -4,6 +4,31 @@ import SwiftTerm
 @testable import CCSApp
 
 final class TerminalTranscriptStyleTests: XCTestCase {
+    func testUniFillsTheLineEvenWithOnlyOneColumn() throws {
+        _ = NSApplication.shared
+        for width in [8, 17] {
+            let marker = TerminalPromptMarker(frame: NSRect(x: 0, y: 0, width: width, height: 17))
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width * 2,
+                pixelsHigh: 34, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let previous = NSGraphicsContext.current
+            defer { NSGraphicsContext.current = previous }
+            let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+            NSGraphicsContext.current = context
+            context.cgContext.scaleBy(x: 2, y: 2)
+            context.cgContext.clear(marker.bounds)
+            marker.draw(marker.bounds)
+            var ink = NSRect.null
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.4 {
+                    ink = ink.union(NSRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+            XCTAssertGreaterThan(ink.height, CGFloat(bitmap.pixelsHigh) * 0.85)
+            XCTAssertGreaterThan(ink.width, CGFloat(bitmap.pixelsWide) * 0.82)
+        }
+    }
+
     func testRolesAndOrdinaryOutput() {
         for (text, role) in [(" › review this report", TerminalTranscriptRole.prompt),
                              ("• I’ll check it.", .assistant), ("▸ Read notes.md", .tool),
@@ -88,5 +113,13 @@ final class TerminalTranscriptStyleTests: XCTestCase {
         }
         pane.focus()
         XCTAssertTrue(window.firstResponder === view)
+        let column = marker.frame.width / 2
+        for (text, cells) in [("❯\u{1b}[44m \u{1b}[0m", 2), ("❯", 1), ("❯x", 1), (" ❯x", 2)] {
+            view.feed(text: "\u{1b}[H\u{1b}[2K" + text)
+            overlay.refresh()
+            XCTAssertFalse(marker.isHidden)
+            XCTAssertEqual(marker.frame.minX, 0)
+            XCTAssertEqual(marker.frame.maxX, CGFloat(cells) * column, accuracy: 0.1)
+        }
     }
 }

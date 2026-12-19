@@ -82,6 +82,43 @@ final class PickerLaunchTests: XCTestCase {
         XCTAssertNil(scoped.environment["CCS_REPORT_PATH"])
     }
 
+    func testTopicLaunchMatchesNewButtonCommandNAndRepeatedHotkey() throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let library = TopicLibrary(environment: ["HOME": home.path])
+        let topic = try library.create("Atlas")
+        let catalog = try library.load()
+        var settings = Settings()
+        settings.newProvider = .codex
+        let row = catalog.applying(to: Session(id: "picked", cwd: topic.folder, mtime: Date().timeIntervalSince1970))
+        let history = HistorySnapshot(sessions: [row], issues: [:], installedProviders: [.claude, .codex], topicCatalog: catalog)
+        let popup = Popup(engine: Engine(environment: { [:] }), settings: settings, loadHistory: { $0(.success(history)) })
+        defer { popup.hide(restoreFocus: false) }
+        var requests = [WorkspaceLaunch]()
+        popup.onOpenWorkspace = { action, _ in requests.append(action) }
+        popup.show()
+        popup.openTopic(topic)
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let content = views(try XCTUnwrap(popup.panel.contentView))
+        let status = try XCTUnwrap(content.compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "Session status" })
+        XCTAssertTrue(status.stringValue.contains("Double-click or ↵ to open"))
+        let new = try XCTUnwrap(content.compactMap { $0 as? NSButton }.first { $0.title == "New session" })
+        XCTAssertTrue(new.toolTip?.contains("Codex session in Atlas") == true)
+        new.performClick(nil)
+        popup.show()
+        popup.openTopic(topic)
+        let commandN = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: popup.panel.windowNumber, context: nil, characters: "n",
+            charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45))
+        XCTAssertTrue(popup.handle(commandN))
+        popup.show()
+        popup.openTopic(topic)
+        popup.show(repeatedHotkey: true)
+        XCTAssertFalse(popup.panel.isVisible)
+        XCTAssertEqual(requests, Array(repeating: .new(.topic(topic, .codex)), count: 3))
+    }
+
     func testFirstPressPicksSecondStartsDatedAndLiveOwnersWin() throws {
         _ = NSApplication.shared
         var settings = Settings()

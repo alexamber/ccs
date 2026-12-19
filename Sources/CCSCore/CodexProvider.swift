@@ -105,9 +105,10 @@ public final class CodexProvider {
             return paths
         } catch { invalidate(); throw error }
     }
-    package func current(_ id: String) throws -> Session {
+    package func current(_ id: String, allowMetadata: Bool = true) throws -> Session {
         do {
-            let client = try client()
+            let client = try client(allowMetadata: allowMetadata)
+            guard allowMetadata || client.isShared else { throw CCSError.message("Codex live status unavailable.") }
             let result = try client.request("thread/read", ["threadId": id, "includeTurns": false])
             guard let thread = result["thread"] as? [String: Any] else { throw CCSError.message("Codex returned an invalid conversation.") }
             let session = try Self.session(thread, authoritative: client.isShared)
@@ -326,43 +327,40 @@ public final class CodexProvider {
         }
     }
 
-    /// Identify one interactive client on this tty. Launch IDs are corroborating
-    /// evidence only: the client can change conversations without changing argv.
     static func terminalProcess(tty: String, processList: String,
-                                arguments: (Int32) -> [String]? = ProcessArguments.read) -> TerminalProcess? {
+                                arguments: @escaping (Int32) -> [String]? = ProcessArguments.read) -> TerminalProcess? {
+        TerminalProcesses(processList, devices: [tty], arguments: arguments).codexProcess(on: tty)
+    }
+
+    /// Launch IDs are corroborating evidence only. A client can change
+    /// conversations without changing its arguments.
+    static func terminalProcess(pid: Int32, words: [String]) -> TerminalProcess? {
+        guard let first = words.first, URL(fileURLWithPath: first).lastPathComponent == "codex" else { return nil }
         let valued = Set(["-C", "--cd", "-c", "--config", "--remote", "--remote-auth-token-env", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "--add-dir"])
         let flags = Set(["--no-alt-screen", "--full-auto", "--search", "--dangerously-bypass-approvals-and-sandbox"])
-        var found = [TerminalProcess]()
-        for line in processList.split(separator: "\n") {
-            let columns = line.split(maxSplits: 3, whereSeparator: \.isWhitespace)
-            guard columns.count == 4, columns[2] == tty, columns[2] != "??", let pid = Int32(columns[0]),
-                  let words = arguments(pid), let first = words.first,
-                  URL(fileURLWithPath: first).lastPathComponent == "codex" else { continue }
-            var index = 1, valid = true, resume = false, remote: String?, directory: String?, launchID: String?
-            while index < words.count {
-                let word = words[index], parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-                if flags.contains(word) { index += 1; continue }
-                if word == "resume", !resume { resume = true; index += 1; continue }
-                if !word.hasPrefix("-"), resume, launchID == nil {
-                    launchID = word; index += 1; continue
-                }
-                if resume, ["--last", "--all"].contains(word) { index += 1; continue }
-                guard let option = parts.first, valued.contains(option) else { valid = false; break }
-                let value: String
-                if parts.count == 2 { value = parts[1] }
-                else {
-                    index += 1
-                    guard index < words.count else { valid = false; break }
-                    value = words[index]
-                }
-                guard !value.isEmpty else { valid = false; break }
-                if option == "--remote" { remote = value }
-                if option == "--cd" || option == "-C" { directory = value }
-                index += 1
+        var index = 1, resume = false, remote: String?, directory: String?, launchID: String?
+        while index < words.count {
+            let word = words[index], parts = word.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            if flags.contains(word) { index += 1; continue }
+            if word == "resume", !resume { resume = true; index += 1; continue }
+            if !word.hasPrefix("-"), resume, launchID == nil {
+                launchID = word; index += 1; continue
             }
-            if valid { found.append(TerminalProcess(pid: pid, directory: directory, launchSessionID: launchID, remote: remote)) }
+            if resume, ["--last", "--all"].contains(word) { index += 1; continue }
+            guard let option = parts.first, valued.contains(option) else { return nil }
+            let value: String
+            if parts.count == 2 { value = parts[1] }
+            else {
+                index += 1
+                guard index < words.count else { return nil }
+                value = words[index]
+            }
+            guard !value.isEmpty else { return nil }
+            if option == "--remote" { remote = value }
+            if option == "--cd" || option == "-C" { directory = value }
+            index += 1
         }
-        return found.count == 1 ? found[0] : nil
+        return TerminalProcess(pid: pid, directory: directory, launchSessionID: launchID, remote: remote)
     }
 
     static func normalizedTerminalTitle(_ nativeTitle: String) -> String {
