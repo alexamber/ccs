@@ -124,17 +124,29 @@ final class WorkspacePerformanceTests: XCTestCase {
         let prior = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)
         defer { NSApp.setActivationPolicy(prior) }
-        let picker = ReportSessionPicker()
-        let window = NSWindow(contentViewController: picker)
-        window.styleMask = [.titled, .closable, .resizable]
-        window.collectionBehavior = [.fullScreenPrimary]
-        window.isReleasedWhenClosed = false
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let env = ["HOME": folder.path, "PATH": folder.path]
+        let engine = Engine(environment: { env }, makeService: { e in
+            SessionService(index: SessionIndex(projects: folder.appendingPathComponent("projects"), cache: folder.appendingPathComponent("index")),
+                           runner: { _, _, _, _ in CommandResult(code: 1) }, codex: CodexProvider(environment: e), environment: e)
+        })
+        let desk = ReportDesk(engine: engine)
+        let popup = TerminalSessionPopup()
+        let screen = try XCTUnwrap(NSScreen.main)
+        desk.openTerminal(folder: folder, screen: screen, scratch: true)
+        let window = try XCTUnwrap(desk.header.window)
         window.setContentSize(NSSize(width: 940, height: 660))
         window.center()
         window.orderFrontRegardless()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        defer { window.close() }
+        popup.configureFloating(enabled: true, allSpaces: true)
+        defer {
+            popup.configureFloating(enabled: false, allSpaces: true)
+            _ = desk.prepareForTermination {}
+        }
         func pump(_ duration: Double) {
             let end = Date().addingTimeInterval(duration)
             while Date() < end {
@@ -148,21 +160,27 @@ final class WorkspacePerformanceTests: XCTestCase {
                 NSApp.updateWindows()
             }
         }
-        let scroll = try XCTUnwrap(picker.view.subviews.compactMap { $0 as? NSScrollView }.first)
-        let table = try XCTUnwrap(scroll.documentView as? NSTableView)
-        picker.useAllSessionsScope()
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let table = try XCTUnwrap(descendants(try XCTUnwrap(window.contentView))
+            .compactMap { $0 as? NSTableView }.first { $0.delegate is ReportSessionPicker })
+        let picker = try XCTUnwrap(table.delegate as? ReportSessionPicker)
+        var loaded = false
+        engine.loadReportHistory { _ in loaded = true }
+        let timeout = Date().addingTimeInterval(4)
+        while !loaded && Date() < timeout { pump(0.01) }
+        XCTAssertTrue(loaded)
         let now = Date().timeIntervalSince1970
         let rows = (0..<5000).map { index in
-            (Session(id: "saved-\(index)", cwd: "/tmp/project-\(index % 80)", mtime: now - Double(index),
-                     title: "Review the implementation of feature \(index) and update the tests", provider: .claude), "")
+            Session(id: "saved-\(index)", cwd: "/tmp/project-\(index % 80)", mtime: now - Double(index),
+                    title: "Review the implementation of feature \(index) and update the tests", provider: .claude)
         }
         var active = Session(id: "waiting", cwd: "/tmp/project", mtime: now, title: "Live session")
+        active.live = try JSONDecoder().decode(LiveSession.self, from: Data(#"{"sessionId":"waiting","kind":"interactive"}"#.utf8))
         func update() {
             active.status = active.status == "idle" ? "busy" : "idle"
-            picker.update(open: [(active, "")], saved: rows, active: nil, remembered: nil, searching: false, selecting: false)
+            desk.applyHistory(HistorySnapshot(sessions: [active] + rows, issues: [:], installedProviders: [.claude]))
         }
         update()
-        XCTAssertEqual(table.numberOfRows, rows.count + 1)
         for full in [false, true] {
             if full { window.toggleFullScreen(nil) }
             // A preceding Spaces test may still be leaving full screen.
@@ -172,30 +190,59 @@ final class WorkspacePerformanceTests: XCTestCase {
                                         !window.isOnActiveSpace || !window.occlusionState.contains(.visible)) {
                 pump(0.03)
             }
-            pump(full ? 0.8 : 0.25)
+            pump(full ? 1.4 : 0.25)
             XCTAssertEqual(window.styleMask.contains(.fullScreen), full)
             guard window.isOnActiveSpace && window.occlusionState.contains(.visible) else {
                 return XCTFail("Session picker benchmark window unavailable, full screen = \(full)")
             }
-            var steps = [Double](), updates = [Double]()
-            for index in 0..<90 {
-                let start = CACurrentMediaTime()
-                table.scrollRowToVisible(150 + index * 3)
-                if index % 10 == 5 {
-                    let before = CACurrentMediaTime()
-                    update()
-                    updates.append((CACurrentMediaTime() - before) * 1000)
-                }
-                window.contentView?.layoutSubtreeIfNeeded()
-                window.displayIfNeeded()
-                steps.append((CACurrentMediaTime() - start) * 1000)
-                pump(0.003)
+            XCTAssertEqual(popup.panel.isVisible, !full)
+            picker.reset()
+            pump(0.1)
+            XCTAssertEqual(table.numberOfRows, rows.count + 1)
+            if full, let path = ProcessInfo.processInfo.environment["CCS_TEST_PICKER_CAPTURE"] {
+                captureWindow(window, to: path)
             }
+            let point = table.convert(NSPoint(x: table.visibleRect.midX, y: table.visibleRect.midY), to: nil)
+            let location = window.convertPoint(toScreen: point)
+            let y = try XCTUnwrap(NSScreen.screens.first).frame.maxY - location.y
+            let startY = table.visibleRect.minY
+            let startCPU = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+            var steps = [Double](), deltas = [Double]()
+            var last = CACurrentMediaTime()
+            var bottom = startY
+            for index in 0..<180 {
+                let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                                  wheel1: index < 120 ? -132 : 132, wheel2: 0, wheel3: 0))
+                wheel.location = CGPoint(x: location.x, y: y)
+                let event = try XCTUnwrap(NSEvent(cgEvent: wheel))
+                let start = CACurrentMediaTime()
+                window.sendEvent(event)
+                if index % 20 == 5 { update() }
+                window.displayIfNeeded()
+                CATransaction.flush()
+                steps.append((CACurrentMediaTime() - start) * 1000)
+                pump(max(0.0001, 1.0 / 120 - (CACurrentMediaTime() - start)))
+                let now = CACurrentMediaTime()
+                bottom = max(bottom, table.visibleRect.minY)
+                deltas.append((now - last) * 1000)
+                last = now
+            }
+            let cpu = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - startCPU) / 1e9
+            // The final wheel event has no gesture phase. A background refresh
+            // must wait for scrolling to settle, then run even without an end event.
+            var refreshed = false
+            picker.refreshWhenIdle { refreshed = true; update() }
+            XCTAssertFalse(refreshed)
+            pump(0.35)
+            XCTAssertTrue(refreshed)
             XCTAssertTrue(picker.query.isEmpty)
             XCTAssertEqual(table.numberOfRows, rows.count + 1)
-            XCTAssertTrue(table.rows(in: table.visibleRect).contains(417))
+            XCTAssertGreaterThan(table.visibleRect.minY, startY + 1000)
+            XCTAssertGreaterThan(bottom, table.visibleRect.minY + 1000)
             XCTAssertEqual(table.selectedRow, 0)
-            print("Claude list fullscreen", full, "step ms p50/p95/max", steps.sorted()[45], steps.sorted()[85], steps.max()!, "update ms median", updates.sorted()[4])
+            print("Claude list fullscreen", full, "points", table.visibleRect.size, "moved", table.visibleRect.minY - startY,
+                  "step ms p50/p95/max", steps.sorted()[90], steps.sorted()[171], steps.max()!,
+                  "interval p95", deltas.sorted()[171], "over 16.7ms", deltas.filter { $0 > 16.7 }.count, "cpu", cpu)
         }
         window.toggleFullScreen(nil)
         pump(1)

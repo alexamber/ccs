@@ -102,6 +102,8 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
     private var liveItems = [Item](), visible = [Item]()
     private var scrolling = false
     private var deferredRefresh: (() -> Void)?
+    private var wheelDeadline: TimeInterval = 0
+    private var idleTimer: Timer?
     private var searching = true, selecting = false
     private var failure: String?, warning: String?
     private var filingMessage: String?
@@ -137,7 +139,9 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("session")))
         table.headerView = nil
         table.style = .inset
-        table.backgroundColor = .clear
+        // The workspace behind the list is a solid window background. Give
+        // AppKit an opaque scrolling surface even in a full-screen Space.
+        table.backgroundColor = .windowBackgroundColor
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.rowHeight = 44
         table.dataSource = self
@@ -150,7 +154,8 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
+        scroll.backgroundColor = table.backgroundColor
+        scroll.drawsBackground = true
         NotificationCenter.default.addObserver(self, selector: #selector(startScrolling(_:)), name: NSScrollView.willStartLiveScrollNotification, object: scroll)
         NotificationCenter.default.addObserver(self, selector: #selector(endScrolling(_:)), name: NSScrollView.didEndLiveScrollNotification, object: scroll)
 
@@ -190,6 +195,8 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         ])
     }
 
+    // Observe the scroll view instead of overriding the document view's
+    // scrollWheel(with:). AppKit can then use responsive scrolling.
     @objc private func startScrolling(_ notification: Notification) {
         hasInteracted = true
         scrolling = true
@@ -197,16 +204,37 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
 
     @objc private func endScrolling(_ notification: Notification) {
         scrolling = false
-        let update = deferredRefresh
+        flushRefresh()
+    }
+
+    // Discrete wheels need not send live-scroll notifications. Momentum can
+    // also continue past a gesture boundary. Keep the event path timer-free.
+    func noteWheel(at point: NSPoint) {
+        guard let scroll = table.enclosingScrollView,
+              scroll.bounds.contains(scroll.convert(point, from: nil)) else { return }
+        hasInteracted = true
+        wheelDeadline = CACurrentMediaTime() + 0.12
+    }
+
+    private func flushRefresh() {
+        guard !scrolling, let update = deferredRefresh, idleTimer == nil else { return }
+        let remaining = wheelDeadline - CACurrentMediaTime()
+        if remaining > 0 {
+            idleTimer = Timer.scheduledTimer(withTimeInterval: remaining, repeats: false) { [weak self] _ in
+                self?.idleTimer = nil
+                self?.flushRefresh()
+            }
+            return
+        }
         deferredRefresh = nil
-        update?()
+        update()
     }
 
     // Only coalesce background notifications. Filtering and explicit choices
     // must still take effect immediately, even during trackpad momentum.
     func refreshWhenIdle(_ update: @escaping () -> Void) {
-        if scrolling { deferredRefresh = update }
-        else { update() }
+        deferredRefresh = update
+        flushRefresh()
     }
 
     override func viewWillLayout() {
@@ -237,6 +265,9 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
 
     func reset() {
         scrolling = false
+        wheelDeadline = 0
+        idleTimer?.invalidate()
+        idleTimer = nil
         deferredRefresh = nil
         filingMessage = nil
         hasInteracted = false
@@ -504,7 +535,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         cell.title.stringValue = item.title
         cell.detail.stringValue = [item.reference, item.detail].compactMap { $0 }.joined(separator: " · ")
         cell.age.stringValue = item.touched > 0 ? ageString(item.touched) : ""
-        cell.tagButton.image = NSImage(systemSymbolName: item.record?.topic == nil ? "tag" : "tag.fill", accessibilityDescription: nil)
+        cell.tagButton.image = item.record?.topic == nil ? Cell.tag : Cell.filedTag
         cell.tagButton.restingTint = item.record?.topic == nil ? .secondaryLabelColor : .controlAccentColor
         cell.tagButton.toolTip = item.record?.topic.map { "Manage topic · " + $0.name + " (⌥⌘T)" } ?? "Assign topic (⌥⌘T)"
         cell.tagButton.isEnabled = !selecting
@@ -515,7 +546,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         }
         cell.files = { [weak self] in if let session = item.record { self?.onFiles?(session) } }
         cell.state.stringValue = item.state
-        cell.symbol.image = NSImage(systemSymbolName: item.indicator.group == .saved ? "circle" : "circle.fill", accessibilityDescription: nil)
+        cell.symbol.image = item.indicator.group == .saved ? Cell.saved : Cell.live
         cell.symbol.contentTintColor = item.indicator.color
         var help = [item.title, item.detail, item.state, item.indicator.title]
         if item.record?.provider == .claude, let live = item.record?.live {
@@ -542,10 +573,6 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             defer { pressedKey = nil }
             super.mouseDown(with: event)
         }
-        override func scrollWheel(with event: NSEvent) {
-            picker?.hasInteracted = true
-            super.scrollWheel(with: event)
-        }
         override func keyDown(with event: NSEvent) {
             picker?.hasInteracted = true
             switch event.keyCode {
@@ -559,6 +586,10 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
 
     private final class Cell: NSTableCellView {
         static let id = NSUserInterfaceItemIdentifier("ReportSession")
+        static let tag = NSImage(systemSymbolName: "tag", accessibilityDescription: nil)
+        static let filedTag = NSImage(systemSymbolName: "tag.fill", accessibilityDescription: nil)
+        static let saved = NSImage(systemSymbolName: "circle", accessibilityDescription: nil)
+        static let live = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
         let title = NSTextField(labelWithString: ""), detail = NSTextField(labelWithString: "")
         let state = NSTextField(labelWithString: ""), symbol = NSImageView()
         let age = NSTextField(labelWithString: "")
@@ -577,11 +608,9 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             state.textColor = .secondaryLabelColor
             symbol.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8, weight: .regular)
             symbol.contentTintColor = .secondaryLabelColor
-            state.setContentCompressionResistancePriority(.required, for: .horizontal)
-            state.setContentHuggingPriority(.required, for: .horizontal)
+            state.alignment = .right
             title.lineBreakMode = .byTruncatingTail
             detail.lineBreakMode = .byTruncatingMiddle
-            for label in [title, detail] { label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
             age.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             age.textColor = .secondaryLabelColor
             age.alignment = .right
@@ -591,32 +620,30 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
                 button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
                 button.target = self; button.action = action
                 button.setAccessibilityLabel(label); button.toolTip = label
-                button.widthAnchor.constraint(equalToConstant: 25).isActive = true
-                button.heightAnchor.constraint(equalToConstant: 30).isActive = true
             }
-            for view in [symbol, title, detail, state, age, tagButton, filesButton] {
-                view.translatesAutoresizingMaskIntoConstraints = false
-                addSubview(view)
-            }
-            NSLayoutConstraint.activate([
-                symbol.widthAnchor.constraint(equalToConstant: 17),
-                symbol.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-                symbol.centerYAnchor.constraint(equalTo: centerYAnchor),
-                title.leadingAnchor.constraint(equalTo: symbol.trailingAnchor, constant: 8),
-                title.trailingAnchor.constraint(equalTo: state.leadingAnchor, constant: -8),
-                title.bottomAnchor.constraint(equalTo: centerYAnchor),
-                state.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
-                state.trailingAnchor.constraint(equalTo: filesButton.leadingAnchor, constant: -5),
-                age.trailingAnchor.constraint(equalTo: state.trailingAnchor),
-                age.firstBaselineAnchor.constraint(equalTo: detail.firstBaselineAnchor),
-                filesButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-                filesButton.trailingAnchor.constraint(equalTo: tagButton.leadingAnchor),
-                tagButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-                tagButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-                detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-                detail.trailingAnchor.constraint(equalTo: age.leadingAnchor, constant: -6),
-                detail.topAnchor.constraint(equalTo: centerYAnchor, constant: 2)
-            ])
+            // Keep the native labels and controls for accessibility and hover,
+            // but composite the fixed-height row as one layer while scrolling.
+            canDrawSubviewsIntoLayer = true
+            for view in [symbol, title, detail, state, age, tagButton, filesButton] { addSubview(view) }
+        }
+
+        override var isFlipped: Bool { true }
+
+        override func layout() {
+            super.layout()
+            // The two lines and action columns have fixed metrics. Avoid
+            // rebuilding a constraint graph as each row enters the viewport.
+            let middle = floor(bounds.midY)
+            let right = bounds.maxX - 2
+            tagButton.frame = NSRect(x: right - 25, y: middle - 15, width: 25, height: 30)
+            filesButton.frame = NSRect(x: right - 50, y: middle - 15, width: 25, height: 30)
+            symbol.frame = NSRect(x: 6, y: middle - 9, width: 17, height: 18)
+            let end = right - 55
+            let x = max(31, end - 65)
+            state.frame = NSRect(x: x, y: middle - 15, width: max(0, end - x), height: 15)
+            age.frame = NSRect(x: x, y: middle + 2, width: state.frame.width, height: 15)
+            title.frame = NSRect(x: 31, y: middle - 17, width: max(0, x - 39), height: 17)
+            detail.frame = NSRect(x: 31, y: middle + 2, width: title.frame.width, height: 15)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }

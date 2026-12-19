@@ -52,14 +52,18 @@ Run the following on an unlocked desktop. The test opens a temporary window and 
 CCS_TEST_REPORT_SPACES=1 swift test -c release --filter WorkspacePerformanceTests.testLargeClaudeListDuringActivityChanges
 ```
 
-The test scrolls over 5,000 synthetic saved Claude sessions and changes one live status every tenth step. It measures the time to scroll, update rows, lay out the list and request display. It excludes provider calls, input hardware and display scanout. The test also checks that the original selection and the scrolled viewport survive the updates.
+The fixture opens a real workspace with its launcher, 5,000 synthetic saved Claude sessions and one interactive session. It sends 180 pixel wheel events through the window, first down and then up, in each window mode. A history snapshot changes the live status every 20 events. The test checks that the viewport moves both ways, selection survives, and a pending refresh runs after the final wheel event even when there is no gesture-end event.
 
-| Window | Original 95th percentile per step | After reusing saved rows and updating changed cells |
-| --- | ---: | ---: |
-| Windowed | 98.6 ms | 9.8 ms |
-| Full screen | 110.1 ms | 9.4 ms |
+The 2.1 test called `scrollRowToVisible` on a standalone table. Its 9.4 ms full-screen result covered row jumps and synchronous display requests. It missed the wheel event path, Space transitions in the workspace, and work between requests. The current test reports synchronous event time, intervals including the event loop, and process CPU time. These measurements exclude provider calls, physical trackpad input and display scanout. They cannot establish the frame rate on another Mac.
 
-These measurements come from one Apple Silicon Mac. Programmatic scrolling exercises the refresh path even when a status arrives mid-scroll. During an actual trackpad gesture, the workspace also combines background history, search and status notifications into one refresh after scrolling ends.
+CCS leaves wheel handling to AppKit. The session table uses native responsive scrolling and fixed-height rows with a single drawing layer for their labels and controls. A wheel event over the session list delays pending history and activity refreshes until 120 ms after the last event. Live gestures also wait for AppKit's end notification. Filtering and explicit selections remain available during that interval.
+
+One optimized 2.0.1 run on Apple Silicon produced the following results. Each mode received 180 events with a target interval of 8.33 ms.
+
+| Window | Event handling p95 | Interval p95 | Intervals over 16.7 ms | Process CPU time |
+| --- | ---: | ---: | ---: | ---: |
+| Windowed | 3.96 ms | 10.65 ms | 0 | 0.75 s |
+| Full screen | 4.40 ms | 10.37 ms | 0 | 0.82 s |
 
 ## Typing latency
 

@@ -175,8 +175,10 @@ final class ReportSessionPickerTests: XCTestCase {
     func testScrollCoalescesBackgroundChangesAndKeepsUnchangedCells() throws {
         let panel = try Panel()
         let scroll = try XCTUnwrap(panel.table.enclosingScrollView)
+        XCTAssertTrue(type(of: panel.table).isCompatibleWithResponsiveScrolling)
         var calls = [Int]()
         NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        XCTAssertTrue(panel.picker.hasInteracted)
         for index in 1...4 {
             panel.picker.refreshWhenIdle { calls.append(index) }
         }

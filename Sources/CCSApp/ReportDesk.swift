@@ -300,7 +300,12 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             NotificationCenter.default.addObserver(self, selector: #selector(sessionsChanged), name: name, object: nil)
         }
         window.onScroll = { [weak self] point, event in
-            guard let self, let pane = self.displayedSession?.terminal,
+            guard let self else { return false }
+            if self.showingPicker {
+                self.picker.noteWheel(at: point)
+                return false
+            }
+            guard let pane = self.displayedSession?.terminal,
                   pane.terminalArea.contains(pane.convert(point, from: nil)), self.window.attachedSheet == nil,
                   self.reviewPopover?.isShown != true, self.topicPopover?.isShown != true,
                   (self.window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
@@ -949,14 +954,18 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             guard let self, self.generation == revision else { return }
             switch result {
             case .success(let snapshot):
-                self.history = snapshot
-                self.refreshLinkedFiles()
-                self.searchHistory()
-                self.refreshActivity()
+                self.applyHistory(snapshot)
             case .failure(let error):
                 self.picker.showError(error.localizedDescription)
             }
         }
+    }
+
+    func applyHistory(_ snapshot: HistorySnapshot) {
+        history = snapshot
+        refreshLinkedFiles()
+        searchHistory()
+        refreshActivity()
     }
 
     private func searchHistory() {
