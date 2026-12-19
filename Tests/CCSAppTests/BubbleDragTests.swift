@@ -54,6 +54,9 @@ final class BubbleDragTests: XCTestCase {
         popup.configureFloating(enabled: true, allSpaces: true)
         let tab = TerminalTabSnapshot(output: "/dev/ttys001\n0\n0\n900\n600")!
         popup.show(Session(id: "a", cwd: "/tmp", title: "Topic"), tab: tab)
+        let compactWidth = popup.panel.frame.width
+        popup.setHovering(true)
+        XCTAssertTrue(waitForUI { popup.phase == .title && popup.panel.frame.width > compactWidth })
         let frame = popup.panel.frame
         let point = NSPoint(x: frame.maxX - 28, y: frame.maxY - 28)
         popup.beginPointerInteraction(at: point)
@@ -110,9 +113,9 @@ final class BubbleDragTests: XCTestCase {
         popup.configureFloating(enabled: true, allSpaces: true)
         let tab = TerminalTabSnapshot(output: "/dev/ttys001\n0\n0\n900\n600")!
         popup.show(Session(id: "a", cwd: "/tmp", title: "Topic"), tab: tab)
-        let settled = expectation(description: "name expanded")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { settled.fulfill() }
-        wait(for: [settled], timeout: 1)
+        let compact = popup.panel.frame.size
+        popup.setHovering(true)
+        XCTAssertTrue(waitForUI { popup.sessionTitleIsVisible && popup.panel.frame.width > compact.width })
         let start = NSPoint(x: popup.panel.frame.minX + 30, y: popup.panel.frame.midY)
         let end = NSPoint(x: start.x - 30, y: start.y - 40)
         popup.beginPointerInteraction(at: start)
@@ -131,15 +134,15 @@ final class BubbleDragTests: XCTestCase {
         let surface = try XCTUnwrap(popup.panel.contentView)
         for edge in [screen.minX + 76, screen.maxX - 9] {
             popup.moveAnchor(to: NSPoint(x: edge, y: screen.midY))
+            let compact = popup.panel.frame.size
             let point = NSPoint(x: surface.bounds.midX, y: surface.bounds.midY)
             let icon = try XCTUnwrap(surface.hitTest(point) as? NSButton)
             let before = popup.panel.convertToScreen(icon.convert(icon.bounds, to: nil))
             popup.setHovering(true)
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.45))
-            XCTAssertEqual(popup.phase, .title)
+            XCTAssertTrue(waitForUI { popup.sessionTitleIsVisible })
             XCTAssertEqual(popup.panel.convertToScreen(icon.convert(icon.bounds, to: nil)), before)
             popup.setHovering(false)
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.25))
+            XCTAssertTrue(waitForUI { popup.phase == .collapsed && popup.panel.frame.size == compact })
         }
     }
 }

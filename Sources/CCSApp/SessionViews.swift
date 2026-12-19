@@ -128,6 +128,7 @@ final class SessionCell: NSTableCellView {
         let stats = NSTextField(labelWithString: s.turns > 0 || (s.cost ?? 0) > 0 ? s.statistics : "")
         stats.font = .monospacedDigitSystemFont(ofSize: 11, weight: s.isLarge ? .semibold : .regular); stats.textColor = s.isLarge ? .systemPurple : .secondaryLabelColor
         let age = NSTextField(labelWithString: ageString(s.mtime)); age.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); age.textColor = .secondaryLabelColor; age.alignment = .right
+        age.setContentCompressionResistancePriority(.required, for: .horizontal)
         let action = PlainButton(image: NSImage(systemSymbolName: s.topic == nil ? "tag" : "tag.fill", accessibilityDescription: nil)!, target: self, action: #selector(manageTopic(_:)))
         action.restingTint = s.topic == nil ? .secondaryLabelColor : .controlAccentColor
         action.toolTip = s.topic.map { "Manage topic · " + $0.name } ?? "File in topic (⌘T)"
@@ -149,7 +150,7 @@ final class SessionCell: NSTableCellView {
             text.trailingAnchor.constraint(lessThanOrEqualTo: stats.leadingAnchor, constant: -12),
             action.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5), action.centerYAnchor.constraint(equalTo: centerYAnchor),
             action.widthAnchor.constraint(equalToConstant: topicActions ? 24 : 0), action.heightAnchor.constraint(equalToConstant: 24),
-            age.trailingAnchor.constraint(equalTo: action.leadingAnchor, constant: -3), age.centerYAnchor.constraint(equalTo: centerYAnchor), age.widthAnchor.constraint(equalToConstant: 36),
+            age.trailingAnchor.constraint(equalTo: action.leadingAnchor, constant: -3), age.centerYAnchor.constraint(equalTo: centerYAnchor), age.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
             stats.trailingAnchor.constraint(equalTo: detailEdge, constant: -10), stats.centerYAnchor.constraint(equalTo: centerYAnchor)])
         stats.setContentCompressionResistancePriority(.required, for: .horizontal)
         setAccessibilityLabel((possibleDraft ? "Draft, likely unsent input, " : "") + (references.isEmpty ? "" : sub.stringValue + ", ") + "\(s.displayTitle), \(s.provider.title), \(status), \(shortPath(s.cwd))\(s.provider == .claude ? ", \(s.turns) prompts" : "")")

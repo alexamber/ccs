@@ -264,27 +264,4 @@ final class SessionUpdatesTests: XCTestCase {
         popup.notify(SessionUpdate(target: target("three", "idle"), kind: .finished), bubble: false, wiggle: false, sound: true)
         XCTAssertEqual(played, 2)
     }
-    func testOverviewAndSettingsRender() throws {
-        _ = NSApplication.shared
-        let popup = TerminalSessionPopup()
-        popup.configureFloating(enabled: true, allSpaces: true)
-        let overview = SessionOverview()
-        defer { overview.close(); popup.hide() }
-        let generation = overview.show(anchor: popup.panel.contentView!)
-        overview.supply(snapshot([target("Approval needed", "waiting", time: 10), target("Writing report", "active", time: 20), target("Interview preparation", "idle", time: 30)]), finished: ["codex:Interview preparation"], generation: generation)
-        let settings = Preferences(settings: Settings(), engine: Engine(environment: { [:] }))
-        if let directory = ProcessInfo.processInfo.environment["CCS_UI_ARTIFACT_DIR"] {
-            try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-            for (name, view) in [("session-overview", overview.popover.contentViewController!.view), ("unicorn-settings", settings.window.contentView!)] {
-                view.appearance = NSAppearance(named: .darkAqua); view.layoutSubtreeIfNeeded(); view.displayIfNeeded()
-                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-                view.cacheDisplay(in: view.bounds, to: bitmap)
-                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
-            }
-        }
-        let previous = overview.generation
-        overview.close()
-        overview.supply(snapshot([]), finished: [], generation: previous)
-        XCTAssertFalse(overview.isShown)
-    }
 }

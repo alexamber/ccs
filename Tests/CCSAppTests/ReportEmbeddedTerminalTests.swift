@@ -98,17 +98,22 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
             settings?.apply(value)
         }
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
-        let scroll = try XCTUnwrap(settings.window.contentView as? NSScrollView)
-        settings.window.setContentSize(NSSize(width: 480, height: 500))
-        scroll.layoutSubtreeIfNeeded()
+        settings.select(.sessions)
+        let content = try XCTUnwrap(settings.window.contentView)
+        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        let normalSize = content.frame.size
+        settings.window.setContentSize(NSSize(width: 480, height: 240))
+        content.layoutSubtreeIfNeeded()
         let document = try XCTUnwrap(scroll.documentView)
         XCTAssertGreaterThan(document.frame.height, scroll.contentSize.height)
         let controls = views(document)
-        let help = try XCTUnwrap(controls.compactMap { $0 as? NSButton }.first { $0.title == "Help" })
-        help.scrollToVisible(help.bounds)
+        let transcript = try XCTUnwrap(controls.compactMap { $0 as? NSSegmentedControl }.first { $0.label(forSegment: 0) == "Fold commands" })
+        transcript.scrollToVisible(transcript.bounds)
+        XCTAssertTrue(transcript.visibleRect.intersects(transcript.bounds))
+        let help = try XCTUnwrap(views(content).compactMap { $0 as? NSButton }.first { $0.title == "Help" })
         XCTAssertTrue(help.visibleRect.intersects(help.bounds))
-        settings.window.setContentSize(NSSize(width: 480, height: 772))
-        scroll.layoutSubtreeIfNeeded()
+        settings.window.setContentSize(normalSize)
+        content.layoutSubtreeIfNeeded()
         let well = try XCTUnwrap(controls.compactMap { $0 as? NSColorWell }.first)
         let reset = try XCTUnwrap(controls.compactMap { $0 as? NSButton }.first { $0.title == "Reset" })
         let item = ReportRunningSession(key: "codex:colors", title: "Colors", folder: "/tmp", provider: "codex", report: nil)
@@ -126,12 +131,20 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
         let pid = view.process.shellPid
         XCTAssertEqual(view.nativeBackgroundColor.terminalHex, "#232323")
         let styles = try XCTUnwrap(controls.compactMap { $0 as? NSSegmentedControl }.first { $0.accessibilityLabel() == "Internal terminal prompt" })
+        let preview = try XCTUnwrap(controls.compactMap { $0 as? TerminalPromptMarker }.first)
+        let marker = try XCTUnwrap(item.terminal.subviews.compactMap { $0 as? TerminalPromptMarker }.first)
+        XCTAssertTrue(eventually { view.visibleRowsText(0..<5).joined().contains("Dim tool result") })
+        view.feed(text: "\u{1b}[?2004h\u{1b}[6;1H\u{1b}[48;5;235m› first line\u{1b}[7;1H  second line\u{1b}[0m")
         XCTAssertEqual(Settings().terminalPrompt, .uni)
         for style in [TerminalPromptStyle.plain, .colors, .uni] {
             styles.selectedSegment = try XCTUnwrap(TerminalPromptStyle.allCases.firstIndex(of: style))
             XCTAssertTrue(styles.sendAction(styles.action!, to: styles.target))
             XCTAssertEqual(item.terminal.promptStyle, style)
             XCTAssertEqual(Settings.load(from: file).terminalPrompt, style)
+            XCTAssertEqual(preview.style, style)
+            XCTAssertEqual(preview.isHidden, style == .plain)
+            XCTAssertEqual(marker.style, style)
+            XCTAssertEqual(marker.isHidden, style == .plain)
         }
         settings.window.orderFrontRegardless()
         defer { settings.window.close() }
@@ -187,11 +200,13 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
             XCTAssertTrue(eventually {
                 !marker.isHidden && abs(view.frame.maxY - 3 * marker.frame.height) < 1
             }, "grid \(view.frame), prompt \(marker.frame)")
-            XCTAssertEqual(view.frame.size, pane.bounds.size)
+            XCTAssertEqual(view.frame.size, pane.terminalArea.size)
+            XCTAssertEqual(view.frame.height, pane.bounds.height)
+            XCTAssertEqual(view.frame.maxX, pane.bounds.maxX)
             XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("Shortcut hint"))
         }
         view.feed(text: "\u{1b}[?2004l\r\nNormal output")
-        XCTAssertTrue(eventually { view.frame == pane.bounds })
+        XCTAssertTrue(eventually { view.frame == pane.terminalArea })
     }
 
     func testShrinkingComposerRevealsHistoryAndPreservesManualScroll() throws {

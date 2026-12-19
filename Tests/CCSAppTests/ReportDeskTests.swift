@@ -43,7 +43,6 @@ final class ReportDeskTests: XCTestCase {
         let win = try XCTUnwrap(NSApp.windows.first { $0.title == "Report.html" && $0.isVisible })
         defer { if win.isVisible { win.close() } }
         let root = try XCTUnwrap(win.contentView)
-        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         XCTAssertTrue(win.childWindows?.isEmpty ?? true)
         XCTAssertTrue(win.styleMask.contains(.resizable))
         let divider = try XCTUnwrap(views(root).compactMap { $0 as? NSSplitView }.first)
@@ -55,14 +54,15 @@ final class ReportDeskTests: XCTestCase {
         let ttyFile = folder.appendingPathComponent("test-tty")
         XCTAssertTrue(waitUntil { fm.fileExists(atPath: pidFile.path) && !registry.sessions.running.isEmpty })
         let pid = try XCTUnwrap(Int32(try String(contentsOf: pidFile).trimmingCharacters(in: .whitespacesAndNewlines)))
-        XCTAssertTrue(try String(contentsOf: ttyFile).hasPrefix("/dev/tty"))
-        let term = try XCTUnwrap(registry.sessions.running.first?.terminal)
-        XCTAssertTrue(term.window === win)
+        let tty = try String(contentsOf: ttyFile).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(tty.hasPrefix("/dev/tty"))
         let running = try XCTUnwrap(registry.sessions.running.first)
+        let term = running.terminal
+        XCTAssertTrue(term.window === win)
         let panelSwitch = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.action == NSSelectorFromString("toggleArtifact") })
         let local = running.target
         XCTAssertEqual(local.key, running.key)
-        XCTAssertEqual(local.tab.tty, try String(contentsOf: ttyFile).trimmingCharacters(in: .whitespacesAndNewlines))
+        XCTAssertEqual(local.tab.tty, tty)
         let duplicate = TerminalSwitchTarget(session: local.session, tab: TerminalTabSnapshot(terminalID: "com.apple.Terminal", paneID: "native", tty: "/dev/ttys888", bounds: .zero, title: local.title))
         var fresh = try XCTUnwrap(local.session)
         fresh.status = "active"
@@ -94,13 +94,13 @@ final class ReportDeskTests: XCTestCase {
         try zoom("+", shifted: true)
         XCTAssertEqual(web.pageZoom, 1.1, accuracy: 0.001)
         XCTAssertEqual(term.terminal?.font.pointSize ?? 0, 14, accuracy: 0.001)
-        panelSwitch.performClick(nil)
+        // Keep both panes visible while routing the same shortcut back to the terminal.
+        XCTAssertTrue(registry.focusEmbedded(sessionKey: running.key))
         try zoom("=")
         XCTAssertEqual(term.terminal?.font.pointSize ?? 0, 15.4, accuracy: 0.01)
         XCTAssertEqual(web.pageZoom, 1.1, accuracy: 0.001)
         try zoom("-")
         XCTAssertEqual(term.terminal?.font.pointSize ?? 0, 14, accuracy: 0.01)
-        panelSwitch.performClick(nil)
         let original = win.frame
         let left = try XCTUnwrap(divider.subviews.first)
         let before = left.frame.width
@@ -167,7 +167,6 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertFalse(views(browser).contains { $0 is NSSegmentedControl })
         XCTAssertFalse(views(browser).contains { $0.accessibilityLabel() == "Keep sidebar open" })
         select("Report.html", in: browser, filter: filter)
-        XCTAssertFalse(browser.isHidden)
         XCTAssertEqual(divider.frame.minX, browser.frame.maxX, accuracy: 1)
         artifactButton.performClick(nil)
         XCTAssertNil(rail.selected)
@@ -290,6 +289,8 @@ final class ReportDeskTests: XCTestCase {
         let deadline = Date().addingTimeInterval(3)
         while !window.isKeyWindow && Date() < deadline {
             if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.03), inMode: .default, dequeue: true) {
+                // Keep physical input out of the byte-for-byte PTY fixture during activation.
+                if event.window === window && [.keyDown, .leftMouseDown, .scrollWheel].contains(event.type) { continue }
                 NSApp.sendEvent(event)
             }
         }
@@ -336,7 +337,9 @@ final class ReportDeskTests: XCTestCase {
                 timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "x", charactersIgnoringModifiers: "x",
                 isARepeat: false, keyCode: 7)))
             XCTAssertEqual(view.scrollPosition, 1)
-            XCTAssertTrue(waitUntil { (try? String(contentsOf: home.appendingPathComponent("captured"), encoding: .utf8)) == expected })
+            let captured = home.appendingPathComponent("captured")
+            XCTAssertTrue(waitUntil { (try? String(contentsOf: captured, encoding: .utf8)) == expected },
+                          "Expected \(expected.utf8.count) bytes, captured \((try? Data(contentsOf: captured).count) ?? -1). Terminal focused: \(window.firstResponder === view)")
         }
         try typeAndCheck("x")
         window.sendEvent(wheel)
@@ -366,11 +369,10 @@ final class ReportDeskTests: XCTestCase {
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_TIMELINE_CAPTURE"] { captureWindow(window, to: path) }
         let expand = try XCTUnwrap(timeline.subviews.compactMap { $0 as? NSButton }.first)
         XCTAssertFalse(expand.isHidden)
-        XCTAssertEqual(view.frame, item.terminal.bounds)
+        XCTAssertEqual(view.frame, item.terminal.terminalArea)
         expand.performClick(nil)
         let log = try XCTUnwrap(timeline.subviews.compactMap { $0 as? TerminalLog }.first)
         XCTAssertFalse(timeline.frame.intersects(view.frame))
-        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         let table = try XCTUnwrap(views(log).compactMap { $0 as? NSTableView }.first)
         XCTAssertTrue(waitUntil { table.numberOfRows == 20 })
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_TIMELINE_CAPTURE"] { captureWindow(window, to: path + ".log.png") }
@@ -381,7 +383,7 @@ final class ReportDeskTests: XCTestCase {
         let close = try XCTUnwrap(views(log).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Close timeline" })
         close.performClick(nil)
         root.layoutSubtreeIfNeeded()
-        XCTAssertEqual(view.frame, item.terminal.bounds)
+        XCTAssertEqual(view.frame, item.terminal.terminalArea)
         NSApp.sendEvent(try mouse(.mouseMoved, 0, inset: 160))
         XCTAssertTrue(timeline.stops.isEmpty)
         try typeAndCheck("xx")
@@ -513,7 +515,6 @@ final class ReportDeskTests: XCTestCase {
         })
         let desk = ReportDesk(engine: engine)
         defer { _ = desk.prepareForTermination {} }
-        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         for name in ["An existing project", "Existing", "Created here"] {
             let id = UUID().uuidString.lowercased()
             let line = try JSONSerialization.data(withJSONObject: ["type": "user", "cwd": folder.path,
@@ -559,6 +560,17 @@ final class ReportDeskTests: XCTestCase {
             XCTAssertTrue(FileManager.default.fileExists(atPath: home.appendingPathComponent("ccs-topics/" + name + "/BRIEF.md").path))
             XCTAssertTrue(button.toolTip?.contains("Remove from topic") == true)
             if name == "Created here" {
+                let newTopic = try XCTUnwrap(views(browser).compactMap { $0 as? NSButton }.first { $0.title == "New topic" })
+                XCTAssertFalse(newTopic.isHidden)
+                newTopic.performClick(nil)
+                let form = try XCTUnwrap(views(browser).compactMap { $0 as? TopicCreationForm }.first)
+                XCTAssertEqual(form.confirm.title, "Create")
+                form.nameField.stringValue = "Standalone"
+                form.submit()
+                XCTAssertTrue(waitUntil { table.numberOfRows == 5 && table.selectedRow == 4 })
+                XCTAssertNotNil(try library.load().named("Standalone"))
+                XCTAssertEqual(button.title, name)
+                XCTAssertEqual(item.terminal.terminal?.process.shellPid, pid)
                 let manage = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.option, .command],
                     timestamp: 0, windowNumber: win.windowNumber, context: nil, characters: "†",
                     charactersIgnoringModifiers: "t", isARepeat: false, keyCode: 17))
@@ -622,7 +634,6 @@ final class ReportDeskTests: XCTestCase {
         }
         _ = try start(shared)
         desk.openTerminal(folder: shared, screen: try XCTUnwrap(NSScreen.main), destination: .running(first))
-        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         let root = try XCTUnwrap(desk.header.window?.contentView)
         let label = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Workspace topic" })
         for item in [first, second] {
@@ -669,7 +680,6 @@ final class ReportDeskTests: XCTestCase {
         registry.openFromPicker(.new(.dated(.claude)), screen: try XCTUnwrap(NSScreen.main))
         let window = try XCTUnwrap(desk.header.window)
         let root = try XCTUnwrap(window.contentView)
-        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         func pendingPane() throws -> ReportEmbeddedTerminal {
             XCTAssertFalse(views(root).contains { $0.identifier?.rawValue == "new" })
             let pane = try XCTUnwrap(views(root).compactMap { $0 as? ReportEmbeddedTerminal }.first)
@@ -741,10 +751,9 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertTrue(desk.open(brief, nearby: []))
         defer { _ = desk.prepareForTermination {} }
         let win = try XCTUnwrap(NSApp.windows.first { $0.title == "BRIEF.md" })
-        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         let root = try XCTUnwrap(win.contentView)
         let controls = views(root).compactMap { $0 as? NSButton }
-        let topicButton = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Topics" })
+        let topicButton = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Topics" })
         let topics = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Workspace topic" })
         let files = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Artifact" })
         let browser = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceBrowser }.first)
@@ -801,6 +810,8 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertEqual(kill(pid, 0), 0)
     }
 
+    private func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+
     private func select(_ text: String, in browser: WorkspaceBrowser, filter: NSSearchField) {
         XCTAssertFalse(browser.isHidden)
         filter.stringValue = text
@@ -810,8 +821,6 @@ final class ReportDeskTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(6)
-        while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
-        return condition()
+        waitForUI(timeout: 6, condition)
     }
 }

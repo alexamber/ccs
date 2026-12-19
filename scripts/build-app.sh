@@ -125,7 +125,7 @@ ln -s /Applications "$stage/Applications"
 cat > "$stage/Read Me.txt" <<'TEXT'
 Drag CCS.app into Applications, then open it.
 CCS lives in the menu bar. Option-Space opens the session picker.
-Press Option-Space again to start a new session in a dated folder.
+Press Option-Space again to start a session in the open topic or a new dated folder.
 To install the terminal picker, choose Install Command-Line Tool from CCS's menu.
 Install Claude Code or Codex before starting a session.
 New sessions open inside CCS. Choose Apple Terminal in Settings > Picker to switch.

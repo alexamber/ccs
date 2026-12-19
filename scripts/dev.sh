@@ -17,7 +17,7 @@ case "${1:-timeline}" in
         exec swift test --filter "$filter"
         ;;
     workspace)
-        exec swift test --filter 'ReportDesk|ReportEmbeddedTerminal|ReportSessionPicker|Workspace|TimelineHistory|TerminalTranscriptStyle|ReportCodexIntegration'
+        exec swift test --filter 'ReportDesk|ReportEmbeddedTerminal|ReportSessionPicker|Workspace|TopicCreationTests|TimelineHistory|TerminalTranscriptStyle|ReportCodexIntegration|SessionEmptyState|SessionFilters|TextArtifactPreview|PreferencesTests'
         ;;
     test) shift; exec swift test "$@" ;;
     app)

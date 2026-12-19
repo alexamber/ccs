@@ -5,6 +5,47 @@ import CCSCore
 @testable import CCSApp
 
 final class TextArtifactPreviewTests: XCTestCase {
+    func testCommentContextMenuAndMarkerPreferIncludedSelectionOnSameLine() throws {
+        _ = NSApplication.shared
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".py")
+        let source = "answer = 42\n"
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let preview = TextArtifactPreview()
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 530, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = preview
+        window.orderBack(nil)
+        defer { window.close() }
+        var selection: ReviewSelection?
+        preview.onComment = { value, _ in selection = value }
+        preview.show(url)
+        let text = try XCTUnwrap(preview.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first)
+        let gutter = try XCTUnwrap(preview.subviews.compactMap { $0 as? SourceLineGutter }.first)
+        let deadline = Date().addingTimeInterval(4)
+        while text.string.isEmpty && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        func commentMenu() -> NSMenu? { preview.textView(text, menu: NSMenu(), for: event, at: 9) }
+        XCTAssertNil(commentMenu()?.item(withTitle: "Add Comment"))
+        window.makeFirstResponder(text)
+        text.setSelectedRange((source as NSString).range(of: "42"))
+        preview.updateCommentButton()
+        let item = try XCTUnwrap(commentMenu()?.item(withTitle: "Add Comment"))
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.shift, .command])
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        let note = try XCTUnwrap(selection)
+        XCTAssertEqual(note.excerpt, "42")
+        preview.setComments([note, note], excluded: [0])
+        XCTAssertEqual(gutter.markers, [0: 1])
+        preview.setComments([note, note], excluded: [0, 1])
+        XCTAssertEqual(gutter.markers, [0: 0])
+        preview.canComment = { false }
+        XCTAssertNil(commentMenu()?.item(withTitle: "Add Comment"))
+        XCTAssertFalse(text.isEditable)
+        XCTAssertEqual(try String(contentsOf: url), source)
+    }
+
     func testBoundariesAndReplacement() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
         defer { try? FileManager.default.removeItem(at: path) }

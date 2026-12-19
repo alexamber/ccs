@@ -65,15 +65,18 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private let files = PlainButton()
     private let create = PlainButton()
     private let sessionButton = PlainButton()
+    private let closePicker = PlainButton()
     let header = NSStackView()
-    private let divider = ReportDivider(), sidebar = NSView()
+    private let divider = ReportDivider(), sidebar = WorkspaceSessionPane()
     private let picker = ReportSessionPicker()
-    private let footer = SessionFooter()
-    private var fullScreen = false
+    private var footer: SessionFooter { sidebar.footer }
     private var topicPopover: NSPopover?
     private var filing = false
     var onTopicChange: ((Session, TopicCatalog) -> Void)?
     var onSaveSettings: ((Settings) throws -> Void)?
+    var onProviderSetup: (() -> Void)? {
+        didSet { picker.onProviderSetup = onProviderSetup }
+    }
     var newProvider: Provider { picker.filters.settings.newProvider }
     func applySettings(_ value: Settings) {
         let changedRoot = picker.filters.settings.topicsDirectory != value.topicsDirectory
@@ -106,7 +109,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         var known = Set(candidates.map(\.path))
         return candidates + linkedFiles.filter { known.insert($0.path).inserted }
     }
-    private var history: HistorySnapshot?
+    private var history: WorkspaceSessionCatalog?
     private var timer: Timer?
     private var generation = 0
     private var lastHistoryRead = Date.distantPast
@@ -155,7 +158,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     var onClose: (() -> Void)?
     private(set) var lastFocused = ContinuousClock.now
     var isOpen: Bool { folder != nil }
-    var displayedSession: ReportRunningSession? { showingPicker ? nil : active }
+    var displayedSession: ReportRunningSession? { active?.terminal.isHidden == true ? nil : active }
     var focusedSession: ReportRunningSession? {
         NSApp.isActive && window.isMainWindow && window.isOnActiveSpace && !window.isMiniaturized ? displayedSession : nil
     }
@@ -178,6 +181,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         window.tabbingMode = .disallowed; window.collectionBehavior = [.fullScreenPrimary]
         window.contentMinSize = NSSize(width: 650, height: 320)
+        sidebar.onHideFocusedTerminal = { [weak self] in self?.picker.focus() }
         picker.onChangeScope = { [weak self] in
             guard let self else { return }
             if self.picker.allSessions {
@@ -207,7 +211,12 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             self.launch(.new(.fresh(session)))
         }
         picker.references = { [weak self] session, query in self?.search.matches(query, for: session) ?? [] }
-        picker.onQueryChange = { [weak self] in self?.searchHistory() }
+        picker.onQueryChange = { [weak self] in
+            // Reference discovery indexes file paths independently of the
+            // typed text. Only starting or clearing a query changes its scope.
+            guard let self, self.picker.query.isEmpty || !self.search.hasScope else { return }
+            self.searchHistory()
+        }
         picker.onChoose = { [weak self] key in self?.choose(key) }
         picker.onCancel = { [weak self] in
             guard let self, !self.selecting else { return }
@@ -223,7 +232,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             self.showDocument(selected)
             return true
         }
-        for button in [sessionButton, create, visibility, topics, files] {
+        for button in [sessionButton, create, closePicker, visibility, topics, files] {
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
             button.target = self
         }
@@ -231,6 +240,12 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         sessionButton.title = "Sessions"; sessionButton.imagePosition = .imageLeading
         sessionButton.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: "Switch session")
         sessionButton.toolTip = "Switch session (⌘K)"; sessionButton.action = #selector(toggleChooser)
+        closePicker.imagePosition = .imageOnly
+        closePicker.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+        closePicker.toolTip = "Close Sessions (⌘K)"
+        closePicker.setAccessibilityLabel("Close Sessions pane")
+        closePicker.action = #selector(toggleChooser)
+        closePicker.isHidden = true
         visibility.imagePosition = .imageOnly; visibility.title = ""
         visibility.action = #selector(toggleArtifact)
         topics.title = "No topic"
@@ -283,14 +298,14 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         separator.boxType = .separator
         separator.widthAnchor.constraint(equalToConstant: 1).isActive = true
         separator.heightAnchor.constraint(equalToConstant: 16).isActive = true
-        for control in [topics, separator, files, visibility, NSView(), sessionButton, create] {
+        for control in [topics, separator, files, visibility, NSView(), sessionButton, create, closePicker] {
             header.addArrangedSubview(control)
         }
         header.spacing = 4
         header.setCustomSpacing(10, after: topics)
         header.setCustomSpacing(10, after: separator)
         header.edgeInsets = NSEdgeInsets(top: 6, left: 14, bottom: 6, right: 8)
-        for button in [visibility, create] {
+        for button in [visibility, create, closePicker] {
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
             button.widthAnchor.constraint(equalToConstant: 30).isActive = true
         }
@@ -326,7 +341,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         window.onScroll = { [weak self] point, event in
             guard let self else { return false }
-            if self.showingPicker {
+            if self.showingPicker && self.picker.view.bounds.contains(self.picker.view.convert(point, from: nil)) {
                 self.picker.noteWheel(at: point)
                 return false
             }
@@ -361,9 +376,9 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             }
             let point = event.locationInWindow
             if self.artifactVisible && self.artifactPane.bounds.contains(self.artifactPane.convert(point, from: nil)) { self.lastPane = .artifact }
-            else if self.sidebar.bounds.contains(self.sidebar.convert(point, from: nil)) {
+            else if let terminal = self.displayedSession?.terminal, terminal.bounds.contains(terminal.convert(point, from: nil)) {
                 self.lastPane = .terminal
-                self.displayedSession?.terminal.focus()
+                terminal.focus()
             }
             return event
         }
@@ -378,11 +393,18 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                event.charactersIgnoringModifiers?.lowercased() == "w" { self.window.performClose(nil); return true }
             if event.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift],
                event.charactersIgnoringModifiers?.lowercased() == "e" { self.toggleFiles(); return true }
-            if event.modifierFlags.intersection([.command, .shift, .control, .option]) == [.command, .shift],
-               event.charactersIgnoringModifiers?.lowercased() == "m", self.artifactVisible,
-               self.documentPreview.reader?.beginComment() == true { return true }
             if self.handleZoom(event) { return true }
             let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if flags == [.command, .shift], let key = event.charactersIgnoringModifiers?.lowercased() {
+                if key == "m", self.canAddComment {
+                    if !event.isARepeat { self.addComment() }
+                    return true
+                }
+                if key == "j", self.canReviewComments {
+                    if !event.isARepeat { self.reviewComments() }
+                    return true
+                }
+            }
             if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "l", self.displayedSession != nil {
                 if !event.isARepeat { self.toggleTimeline() }
                 return true
@@ -429,7 +451,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         guard flags == .command || flags == [.command, .shift],
               let key = event.charactersIgnoringModifiers, ["+", "=", "-"].contains(key) else { return false }
         let preview = artifactVisible && (lastPane == .artifact || showingPicker || active == nil)
-        guard preview || (active != nil && !showingPicker) else { return false }
+        guard preview || displayedSession != nil else { return false }
         let keyName = preview ? "workspaceArtifactZoom" : "workspaceTerminalZoom"
         let current = zoomLevel(keyName)
         let next = min(3, max(0.6, ((current + (key == "-" ? -0.1 : 0.1)) * 10).rounded() / 10))
@@ -677,8 +699,12 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             }
             entries.append(entry)
         }
+        browser.onCreateStandaloneTopic = nil
+        if catalog != nil, problem == nil, !filing, !selecting {
+            browser.onCreateStandaloneTopic = { [weak self] name in self?.createStandaloneTopic(name) }
+        }
         browser.updateTopics(entries, selected: current.map { URL(fileURLWithPath: $0.folder, isDirectory: true) },
-                             root: catalog?.rootPath, issue: problem, mode: mode)
+                             root: catalog?.rootPath, issue: problem, mode: mode, sessionKey: record?.key)
         refreshLinkedFiles()
     }
 
@@ -706,13 +732,14 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     private func setArtifactVisible(_ visible: Bool) {
+        sidebar.hasArtifact = visible
         divider.setReportVisible(visible)
         active?.artifactVisible = visible
         window.title = visible ? (document?.lastPathComponent ?? "Workspace") : (active?.title ?? (scratch ? "Workspace" : folder?.lastPathComponent ?? "Workspace"))
         visibility.image = NSImage(systemSymbolName: visible ? "eye.slash" : "eye", accessibilityDescription: nil)
         let label = visible ? "Hide artifact" : "Show artifact"
         visibility.toolTip = label + " (⌘0)"; visibility.setAccessibilityLabel(label)
-        if !visible { lastPane = .terminal; active?.terminal.focus() }
+        if !visible { lastPane = .terminal; if !showingPicker { active?.terminal.focus() } }
         else { lastPane = .artifact; web?.refreshIfChanged() }
         visibility.isHidden = document == nil
     }
@@ -871,6 +898,27 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         else { controller.view.window?.makeFirstResponder(controller.field) }
     }
 
+    private func createStandaloneTopic(_ name: String) {
+        guard !filing, !selecting, let catalog, catalog.discoveryIssue == nil, catalog.named(name) == nil else { return }
+        let revision = generation
+        filing = true
+        populateTopics()
+        engine.perform({ service, _ in try service.topicLibrary.create(name) }) { [weak self] result in
+            guard let self else { return }
+            self.filing = false
+            self.populateTopics()
+            switch result {
+            case .success(let topic):
+                if self.generation == revision, !self.browser.isHidden {
+                    self.browser.clearTopicFilter(revealing: URL(fileURLWithPath: topic.folder, isDirectory: true))
+                }
+                self.reloadTopics()
+            case .failure(let error):
+                showError(error, window: self.window)
+            }
+        }
+    }
+
     private func file(_ choice: PickerTopics.Choice, session: Session) {
         guard !filing else { return }
         filing = true
@@ -899,10 +947,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     func reflectTopics(_ catalog: TopicCatalog, changed session: Session) {
         catalogRevision += 1
         self.catalog = catalog
-        if let index = history?.sessions.firstIndex(where: { $0.key == session.key }),
-           let previous = history?.sessions[index] {
-            history?.sessions[index] = catalog.applying(to: previous)
-        }
+        history?.apply(catalog, to: session.key)
         populateTopics()
         updateChoices()
         if showingPicker { loadHistory() }
@@ -1043,7 +1088,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     func applyHistory(_ snapshot: HistorySnapshot) {
-        history = snapshot
+        history = WorkspaceSessionCatalog(snapshot)
         refreshLinkedFiles()
         searchHistory()
         refreshActivity()
@@ -1058,39 +1103,42 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         search.search(prioritized + history.sessions.filter { $0.cwd != folder }, delay: 0)
     }
 
-    private func install(_ content: NSView) {
-        if let terminal = content as? ReportEmbeddedTerminal {
-            terminal.fullScreen = fullScreen
-            footer.isHidden = terminal.terminal == nil
-        }
-        defer { documentPreview.reader?.updateCommentButton(); refreshMarkers() }
-        guard content.superview !== sidebar else { return }
+    private func install(_ terminal: ReportEmbeddedTerminal) {
         reviewPopover?.close()
-        sidebar.subviews.forEach { $0.removeFromSuperview() }
-        // Only the terminal timeline needs continuous pointer positions. The
-        // chooser's buttons use enter/exit tracking even during live scrolling.
-        window.acceptsMouseMovedEvents = content is ReportEmbeddedTerminal
-        var area = sidebar.bounds
-        if content is ReportEmbeddedTerminal {
-            let slices = area.divided(atDistance: SessionFooter.height, from: .minYEdge)
-            footer.frame = slices.slice
-            footer.autoresizingMask = [.width, .maxYMargin]
-            sidebar.addSubview(footer)
-            area = slices.remainder
-        }
-        content.frame = area
-        content.autoresizingMask = [.width, .height]
-        sidebar.addSubview(content)
+        sidebar.show(terminal: terminal)
+        documentPreview.reader?.updateCommentButton()
+        refreshMarkers()
     }
 
     private func showChooser(focus: Bool = true) {
-        install(picker.view)
+        reviewPopover?.close()
+        active?.terminal.timeline.hide()
+        sidebar.show(terminal: active?.terminal, chooser: picker.view)
+        documentPreview.reader?.updateCommentButton()
+        refreshMarkers()
         populateTopics()
         picker.showError(nil)
-        picker.reset()
+        picker.reset(updatingRows: true)
         searchHistory()
         updateChoices()
         if focus { picker.focus() }
+    }
+
+    /// Only route the global picker shortcut into the workspace that owns
+    /// keyboard focus. Other apps and Spaces keep the standalone launcher.
+    func presentSessionPicker(repeatedHotkey: Bool) -> Bool {
+        guard active != nil, window.isKeyWindow, window.isVisible, !window.isMiniaturized,
+              window.isOnActiveSpace, window.attachedSheet == nil,
+              reviewPopover?.isShown != true, topicPopover?.isShown != true else { return false }
+        guard !selecting else { return true }
+        if showingPicker {
+            if repeatedHotkey && picker.hasFocus { newSessionHere() }
+            else { picker.focus() }
+        } else {
+            picker.useAllSessionsScope()
+            toggleChooser()
+        }
+        return true
     }
 
     @objc func toggleChooser() {
@@ -1114,60 +1162,51 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         guard let folder = folder?.path else { return }
         sessionButton.isEnabled = !selecting
         create.isHidden = showingPicker
+        closePicker.isHidden = !showingPicker || active == nil
+        closePicker.isEnabled = !selecting
         create.isEnabled = !selecting
         sessionButton.title = selecting && !showingPicker ? "Starting…" : (active?.title ?? "Sessions")
         sessionButton.cell?.lineBreakMode = .byTruncatingTail
-        sessionButton.setAccessibilityLabel("Switch session")
-        sessionButton.toolTip = "Switch session (⌘K)"
+        let action = showingPicker && active != nil ? "Close Sessions" : "Switch session"
+        sessionButton.setAccessibilityLabel(action)
+        sessionButton.toolTip = action + " (⌘K)"
+        sessionButton.setAccessibilityExpanded(showingPicker)
         if let active {
             let status = ReportSessionPicker.Status(status: active.metadata?.status ?? "unknown",
                                                     finished: sessions.finished.contains(active.key))
-            sessionButton.toolTip = [active.title, status.title, "Switch session (⌘K)"].joined(separator: "\n")
+            sessionButton.toolTip = [active.title, status.title, action + " (⌘K)"].joined(separator: "\n")
             sessionButton.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: status.title)?
                 .withSymbolConfiguration(.init(pointSize: 8, weight: .regular).applying(.init(paletteColors: [status.color])))
         } else {
             sessionButton.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: nil)
         }
-        guard showingPicker else { updateFooter(); return }
+        updateFooter()
+        guard showingPicker else { return }
         let topic = workspaceTopic
         picker.filters.topicScope = topic != nil && !picker.allSessions
         let remembered = document.flatMap { sessions.remembered(for: $0) ?? lastChoice[$0.path] }
         let originKey = document.flatMap { origins[$0] }
-        var openRows = [(Session, String)](), savedRows = [(Session, String)]()
-        var records = [String: Session]()
-        let embeddedKeys = Set(sessions.running.map(\.key))
-        var relatedKeys = Set([remembered, originKey, active?.key].compactMap { $0 })
-        for session in history?.sessions ?? [] {
-            let ref = document.flatMap { search.reference(for: session, path: $0.path, name: nil) }
-            let related = ref != nil || session.key == originKey || session.key == remembered ||
-                (topic == nil ? session.cwd == folder : session.topic == topic)
-            if related { relatedKeys.insert(session.key) }
-            if embeddedKeys.contains(session.key) { records[session.key] = session; continue }
-            guard picker.allSessions || related else { continue }
-            let reason = ref?.action.label ?? (session.key == originKey ? "Opened from this session" : session.cwd == folder ? "Same folder" : related ? "Related conversation" : "Active session")
-            // Claude reports interactive and background owners even when the
-            // Terminal inventory is incomplete. Neither is a saved conversation.
-            if sessions.externalKeys.contains(session.key) || (session.provider == .claude && session.live != nil) {
-                openRows.append((session, reason))
-            } else if session.isLive || session.isSaved { savedRows.append((session, reason)) }
-        }
-        if let index = openRows.firstIndex(where: { $0.0.key == originKey }) {
-            openRows.insert(openRows.remove(at: index), at: 0)
+        let path = document?.path
+        let choices = (history ?? .empty).choices(folder: folder, topic: topic, allSessions: picker.allSessions,
+            remembered: remembered, origin: originKey, active: active?.key,
+            embeddedKeys: Set(sessions.running.map(\.key)), externalKeys: sessions.externalKeys) { session in
+            path.flatMap { search.reference(for: session, path: $0, name: nil) }
         }
         let warning = history?.issues.isEmpty == false || search.failed > 0 ? "Some conversations couldn’t be searched." : nil
         picker.embeddedMetadata = Dictionary(uniqueKeysWithValues: sessions.running.compactMap { item in
-            (records[item.key] ?? item.metadata ?? item.target.session).map { record in
+            (choices.embedded[item.key] ?? item.metadata ?? item.target.session).map { record in
                 var resolved = catalog?.applying(to: record) ?? record
                 if let activity = item.metadata { resolved.status = activity.status; resolved.mtime = max(resolved.mtime, activity.mtime) }
                 return (item.key, resolved)
             }
         })
         let embedded = sessions.running.filter { item in
-            picker.allSessions || relatedKeys.contains(item.key) || item.report.map(candidates.contains) == true ||
+            picker.allSessions || choices.relatedKeys.contains(item.key) || item.report.map(candidates.contains) == true ||
                 (topic == nil ? item.folder == folder : picker.embeddedMetadata[item.key]?.topic == topic)
         }.map { ($0.key, $0.title, picker.embeddedMetadata[$0.key]?.cwd ?? $0.folder, $0.provider, $0.owner != nil && $0.owner !== self) }
         picker.finished = sessions.finished
-        picker.update(open: openRows, saved: savedRows, active: active?.key, remembered: remembered,
+        picker.installedProviders = history?.installedProviders
+        picker.update(open: choices.open, saved: choices.saved, active: active?.key, remembered: remembered,
                       searching: history == nil || search.searching, selecting: selecting, warning: warning, embedded: embedded)
     }
 
@@ -1179,7 +1218,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         if key == "new" {
             launch(.new(newSessionStart(topic: workspaceTopic)))
-        } else if let session = history?.sessions.first(where: { $0.key == key }) {
+        } else if let session = history?.session(for: key) {
             // Foreground Claude clients cannot be attached. Ask the same
             // verified focus path as Option-Space before offering a /bg handoff.
             let needsOwner = session.provider == .claude && session.live?.kind == "interactive"
@@ -1308,10 +1347,15 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         sessions.changed()
     }
 
-    @objc private func reviewComments() { showComments(nil, anchor: footer.comments) }
+    private var canAddComment: Bool { artifactVisible && documentPreview.reader?.canBeginComment == true }
+    private var canReviewComments: Bool { displayedSession?.notes.notes.isEmpty == false }
+
+    @objc func addComment() { if canAddComment { _ = documentPreview.reader?.beginComment() } }
+    @objc func reviewComments() { if canReviewComments { showComments(nil, anchor: footer.comments) } }
 
     private func refreshMarkers() {
-        documentPreview.reader?.setComments(displayedSession?.notes.notes.map(\.selection) ?? [])
+        let notes = displayedSession?.notes.notes ?? []
+        documentPreview.reader?.setComments(notes.map(\.selection), excluded: Set(notes.indices.filter { !notes[$0].included }))
     }
 
     private func showComments(_ selection: ReviewSelection?, anchor: NSView, index: Int? = nil) {
@@ -1350,13 +1394,18 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     private func updateFooter() {
         guard let item = displayedSession else { return }
-        let record = item.metadata?.transcriptURL != nil ? item.metadata : history?.sessions.first { $0.key == item.key }
+        let record = item.metadata?.transcriptURL != nil ? item.metadata : history?.session(for: item.key)
         // Activity updates may omit runtime-only transcript metadata.
         if record?.transcriptURL != nil { item.terminal.timeline.session = record }
         footer.display(item, record: record ?? item.metadata)
     }
 
     @objc func closeSessionOrWorkspace() {
+        if showingPicker, active != nil, picker.hasFocus {
+            if selecting { cancelLaunch() }
+            toggleChooser()
+            return
+        }
         if selecting && !showingPicker { cancelLaunch(returnToChooser: true); return }
         guard let item = displayedSession else { window.performClose(nil); return }
         if item.notes.notes.isEmpty, SessionActivity(status: item.metadata?.status ?? "unknown") == .ready {
@@ -1381,7 +1430,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         fileRequest = nil
         reviewPopover?.close(); reviewPopover = nil
         if let active {
-            active.terminal.removeFromSuperview()
+            sidebar.removeTerminal()
             active.owner = nil
             self.active = nil
         }
@@ -1405,33 +1454,16 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         updateFooter()
         if searchPaused && showingPicker { searchHistory(); updateChoices() }
         if let item = displayedSession, item.metadata?.transcriptURL == nil,
-           history?.sessions.first(where: { $0.key == item.key })?.transcriptURL == nil,
+           history?.session(for: item.key)?.transcriptURL == nil,
            Date().timeIntervalSince(lastHistoryRead) > 30 { loadHistory() }
         if showingPicker && picker.allSessions && !selecting && Date().timeIntervalSince(lastHistoryRead) > 15 { loadHistory() }
         if artifactVisible { web?.refreshIfChanged() }
     }
 
-    func windowWillEnterFullScreen(_ notification: Notification) {
-        fullScreen = true
-        displayedSession?.terminal.fullScreen = true
-    }
-
-    func windowDidEnterFullScreen(_ notification: Notification) {
-        if !fullScreen { windowWillEnterFullScreen(notification) }
-        window.configureRefresh(fullScreen: true)
-    }
-
-    func windowDidExitFullScreen(_ notification: Notification) { restoreWindowedMode() }
-    func windowDidFailToEnterFullScreen(_ window: NSWindow) { restoreWindowedMode() }
-
-    private func restoreWindowedMode() {
-        fullScreen = false
-        window.configureRefresh(fullScreen: false)
-        displayedSession?.terminal.fullScreen = false
-    }
-
+    func windowDidEnterFullScreen(_ notification: Notification) { window.configureRefresh(fullScreen: true) }
+    func windowDidExitFullScreen(_ notification: Notification) { window.configureRefresh(fullScreen: false) }
     func windowDidChangeScreen(_ notification: Notification) {
-        window.configureRefresh(fullScreen: fullScreen)
+        window.configureRefresh(fullScreen: window.styleMask.contains(.fullScreen))
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -1451,7 +1483,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         window.configureRefresh(fullScreen: false)
-        fullScreen = false
         dismissBrowser()
         guard isOpen else { return }
         generation += 1
@@ -1481,6 +1512,8 @@ extension ReportDesk: NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(addComment): return canAddComment
+        case #selector(reviewComments): return canReviewComments
         case #selector(toggleTimeline):
             item.title = displayedSession?.terminal.timeline.logVisible == true ? "Hide Timeline" : "Show Timeline"
             return displayedSession != nil

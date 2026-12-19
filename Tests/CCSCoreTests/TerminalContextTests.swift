@@ -36,6 +36,13 @@ final class TerminalContextTests: XCTestCase {
         let instrumented = SessionService.titleScript.replacingOccurrences(
             of: "then set custom title of targetTab to newTitle",
             with: "then\nset my writes to (my writes) + 1\nerror \"simulated naming failure\"\nend if")
+        let cases: [(old: String, new: String, writes: Int)] = [
+            ("Same 🐈", "Same 🐈", 0),
+            ("old", "Fix \"quotes\" — Łódź", 1),
+            ("title", "Title", 1),
+            ("cafe", "café", 1),
+            ("old", "", 0)
+        ]
         let script = """
         property writes : 0
         using terms from application "Terminal"
@@ -43,17 +50,22 @@ final class TerminalContextTests: XCTestCase {
             property custom title : ""
           end script
           on run argv
-            set custom title of fakeTab to item 1 of argv
-            my nameTab(fakeTab, item 2 of argv)
-            return "continued:" & (my writes as text)
+            set checkResults to ""
+            repeat with pairIndex from 1 to (count of argv) by 2
+              set my writes to 0
+              set custom title of fakeTab to item pairIndex of argv
+              my nameTab(fakeTab, item (pairIndex + 1) of argv)
+              set checkResults to checkResults & "continued:" & (my writes as text) & linefeed
+            end repeat
+            return checkResults
           end run
         end using terms from
         """ + "\n" + instrumented
-        for (old, new, count) in [("Same 🐈", "Same 🐈", 0), ("old", "Fix \"quotes\" — Łódź", 1), ("title", "Title", 1), ("cafe", "café", 1), ("old", "", 0)] {
-            let result = try ProcessRunner().run("/usr/bin/osascript", ["-", old, new], input: script)
-            XCTAssertEqual(result.code, 0, result.err)
-            XCTAssertEqual(result.out.trimmingCharacters(in: .whitespacesAndNewlines), "continued:\(count)")
-        }
+        let arguments = cases.flatMap { [$0.old, $0.new] }
+        let result = try ProcessRunner().run("/usr/bin/osascript", ["-"] + arguments, input: script)
+        XCTAssertEqual(result.code, 0, result.err)
+        XCTAssertEqual(result.out.trimmingCharacters(in: .whitespacesAndNewlines),
+                       cases.map { "continued:\($0.writes)" }.joined(separator: "\n"))
     }
 
     func testActualTitleHandlerSetsUnicodeOnLocalTabObject() throws {
@@ -75,14 +87,17 @@ final class TerminalContextTests: XCTestCase {
     }
 
     func testTerminalAutomationScriptsCompile() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        for script in [SessionService.launchScript, SessionService.focusScript, TerminalTabSnapshot.script] {
-            let source = directory.appendingPathComponent("source.applescript")
-            try script.write(to: source, atomically: true, encoding: .utf8)
-            let result = try ProcessRunner().run("/usr/bin/osacompile", ["-o", directory.appendingPathComponent("compiled.scpt").path, source.path])
-            XCTAssertEqual(result.code, 0, result.err)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".scpt")
+        defer { try? FileManager.default.removeItem(at: path) }
+        for (name, language, script) in [
+            ("launch", "AppleScript", SessionService.launchScript),
+            ("focus", "AppleScript", SessionService.focusScript),
+            ("front tab", "AppleScript", TerminalTabSnapshot.script),
+            ("selected TTY", "AppleScript", SessionService.selectedTTYScript),
+            ("switch tabs", "JavaScript", SessionService.switchTabsScript)
+        ] {
+            let result = try ProcessRunner().run("/usr/bin/osacompile", ["-l", language, "-o", path.path, "-"], input: script)
+            XCTAssertEqual(result.code, 0, "\(name) script: \(result.err)")
         }
     }
 

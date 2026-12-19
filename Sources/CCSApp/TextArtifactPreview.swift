@@ -399,6 +399,18 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         updateCommentButton()
     }
 
+    func textView(_ textView: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+        guard textView === text, !comment.isHidden, textView.selectedRange().length > 0,
+              onComment != nil, canComment?() != false else { return menu }
+        let item = NSMenuItem(title: "Add Comment", action: #selector(commentSelection), keyEquivalent: "m")
+        item.keyEquivalentModifierMask = [.command, .shift]
+        item.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
+        item.target = self
+        if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
+        menu.insertItem(item, at: 0)
+        return menu
+    }
+
     override func layout() {
         super.layout()
         gutter.needsDisplay = true
@@ -448,8 +460,10 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         text.setSelectedRange(NSRange(location: NSMaxRange(text.selectedRange()), length: 0))
     }
 
+    var canBeginComment: Bool { !comment.isHidden && window?.firstResponder === text && canComment?() != false }
+
     func beginComment() -> Bool {
-        guard !comment.isHidden, window?.firstResponder === text else { return false }
+        guard canBeginComment else { return false }
         commentSelection()
         return true
     }
@@ -457,7 +471,7 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
     @objc private func commentSelection() {
         let range = text.selectedRange()
         let content = text.string as NSString
-        guard let file, range.length > 0, NSMaxRange(range) <= content.length else { return }
+        guard let file, range.length > 0, NSMaxRange(range) <= content.length, canComment?() != false else { return }
         let excerpt = content.substring(with: range)
         let address: String
         let start = location(range.location)
@@ -473,8 +487,9 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         onComment?(ReviewSelection(url: file, location: address, excerpt: excerpt, anchor: anchor), comment)
     }
 
-    func setComments(_ selections: [ReviewSelection]) {
+    func setComments(_ selections: [ReviewSelection], excluded: Set<Int> = []) {
         queued = selections
+        gutter.excluded = excluded
         updateMarkers()
     }
 
@@ -489,8 +504,12 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
 
     private func updateMarkers() {
         var markers = [Int: Int]()
-        for (index, note) in queued.enumerated().reversed() {
-            if let range = selectionRange(note) { markers[gutter.lines.index(at: range.location)] = index }
+        for (index, note) in queued.enumerated() {
+            guard let range = selectionRange(note) else { continue }
+            // A line can have multiple comments. Prefer its first included one.
+            let line = gutter.lines.index(at: range.location)
+            if let existing = markers[line], !gutter.excluded.contains(existing) || gutter.excluded.contains(index) { continue }
+            markers[line] = index
         }
         gutter.markers = markers
     }

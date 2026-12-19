@@ -80,17 +80,21 @@ final class ReportCodexIntegrationTests: XCTestCase {
             web.promptStyle = style
             web.layoutSubtreeIfNeeded()
             XCTAssertTrue(waitUntil { marker.isHidden == (style == .plain) && screen().contains("Ask Codex") })
-            XCTAssertEqual(client.frame.size, web.bounds.size)
+            XCTAssertEqual(client.frame.size, web.terminalArea.size)
+            XCTAssertEqual(client.frame.maxX, web.bounds.maxX)
+            XCTAssertEqual(client.frame.height, web.bounds.height)
             XCTAssertEqual(client.getWindowSize().ws_col, columns)
             let snapshot = try XCTUnwrap(client.terminalContentSnapshot(region: .viewport))
             XCTAssertEqual(snapshot.cursorColumn, cursor)
             if style != .plain {
-                XCTAssertEqual(marker.frame.minX, 0)
+                XCTAssertEqual(marker.frame.minX, client.frame.minX)
                 XCTAssertGreaterThan(marker.frame.width, 0)
-                XCTAssertLessThanOrEqual(marker.frame.maxX, client.bounds.width * CGFloat(cursor) / CGFloat(columns))
+                XCTAssertLessThanOrEqual(marker.frame.maxX, client.frame.minX + client.bounds.width * CGFloat(cursor) / CGFloat(columns))
                 let row = try XCTUnwrap(snapshot.rows.firstIndex { $0.absoluteRow == snapshot.cursorRow })
                 XCTAssertEqual(snapshot.rows[row].cells.first?.text, "›")
-                XCTAssertEqual(marker.frame.maxY, client.frame.maxY - CGFloat(row) * marker.frame.height, accuracy: 0.5)
+                let size = client.getWindowSize()
+                let line = CGFloat(size.ws_ypixel) / CGFloat(size.ws_row) / window.backingScaleFactor
+                XCTAssertEqual(marker.frame.midY, client.frame.maxY - (CGFloat(row) + 0.5) * line, accuracy: 0.5)
             }
             if let base = ProcessInfo.processInfo.environment["CCS_TEST_PROMPT_CAPTURE"] {
                 // XCTest may run without a display-link tick, leaving the Metal surface stale.
@@ -160,6 +164,12 @@ final class ReportCodexIntegrationTests: XCTestCase {
             windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
         XCTAssertTrue(other.terminal.attachNotes(other.notes, for: enter))
         XCTAssertTrue(waitUntil { String(decoding: composer.getBufferAsData(), as: UTF8.self).contains("Explain this number") })
+        let restoredMarker = try XCTUnwrap(other.terminal.subviews.compactMap { $0 as? TerminalPromptMarker }.first)
+        for style in [TerminalPromptStyle.plain, .colors, .uni] {
+            store.promptStyle = style
+            XCTAssertTrue(waitUntil { restoredMarker.style == style && restoredMarker.isHidden == (style == .plain) },
+                          "Restored Codex composer, style \(style)")
+        }
 
         store.close(other)
         let remaining = try XCTUnwrap(store.running.first?.key)
@@ -373,11 +383,6 @@ final class ReportCodexIntegrationTests: XCTestCase {
     }
 
     private func waitUntil(_ predicate: () -> Bool) -> Bool {
-        let until = Date().addingTimeInterval(10)
-        while Date() < until {
-            if predicate() { return true }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-        }
-        return predicate()
+        waitForUI(timeout: 10, predicate)
     }
 }

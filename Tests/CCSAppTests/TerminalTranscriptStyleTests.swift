@@ -1,21 +1,77 @@
 import AppKit
+import CCSCore
 import XCTest
 import SwiftTerm
 @testable import CCSApp
 
 final class TerminalTranscriptStyleTests: XCTestCase {
-    func testUniFillsTheLineEvenWithOnlyOneColumn() throws {
+    func testPromptFollowsPositionedLinesAndOnlyYieldsToSelectionOverTheArrow() throws {
         _ = NSApplication.shared
-        for width in [8, 17] {
+        let pane = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 610, height: 245))
+        let window = NSWindow(contentRect: pane.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.makeKeyAndOrderFront(nil)
+        defer { pane.stop(); window.close() }
+        try pane.start(command: "exec /bin/cat", directory: "/tmp", environment: [:])
+        pane.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(pane.terminal)
+        let overlay = try XCTUnwrap(pane.subviews.compactMap { $0 as? TerminalTranscriptOverlay }.first)
+        let marker = overlay.prompt
+        view.feed(text: "\u{1b}[?1049h\u{1b}[?2004hOutput\u{1b}[4;1H────────────\u{1b}[5;1H❯ draft\u{1b}[6;1H  next\u{1b}[7;1H────────────\u{1b}[6;7H")
+        for style in [TerminalPromptStyle.colors, .uni] {
+            pane.promptStyle = style
+            XCTAssertFalse(marker.isHidden)
+            let position = marker.frame
+            view.setSelectionRange(start: Position(col: 0, row: 0), end: Position(col: 6, row: 0))
+            overlay.refresh()
+            XCTAssertEqual(view.getSelection(), "Output")
+            XCTAssertFalse(marker.isHidden)
+            XCTAssertEqual(marker.frame, position)
+            view.setSelectionRange(start: Position(col: 1, row: 4), end: Position(col: 3, row: 4))
+            overlay.refresh()
+            XCTAssertFalse(marker.isHidden)
+            XCTAssertLessThan(marker.frame.maxX, position.maxX)
+            view.setSelectionRange(start: Position(col: 0, row: 4), end: Position(col: 1, row: 4))
+            overlay.refresh()
+            XCTAssertTrue(marker.isHidden)
+            view.selectNone()
+            overlay.refresh()
+            XCTAssertFalse(marker.isHidden)
+        }
+        let header = marker.frame
+        view.feed(text: "\u{1b}[?2004l\u{1b}[6;3H› quoted text")
+        overlay.refresh()
+        XCTAssertFalse(marker.isHidden)
+        XCTAssertEqual(marker.frame, header)
+        pane.isHidden = true
+        pane.promptStyle = .plain
+        pane.promptStyle = .colors
+        pane.isHidden = false
+        let end = Date().addingTimeInterval(1)
+        while marker.isHidden && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertFalse(marker.isHidden)
+        view.feed(text: "\u{1b}[2J\u{1b}[H› Previous input\u{1b}[2;1H  ordinary output")
+        overlay.refresh()
+        XCTAssertTrue(marker.isHidden)
+        // A prompt preceded by whitespace does not belong to the blank row above.
+        view.feed(text: "\u{1b}[6;1H ❯ typing")
+        overlay.refresh()
+        XCTAssertFalse(marker.isHidden)
+    }
+
+    func testUniFillsTheLineWithoutStretchingAtDifferentBackingScales() throws {
+        _ = NSApplication.shared
+        for (width, scale) in [(16, 1), (16, 2), (17, 2), (20, 2)] {
             let marker = TerminalPromptMarker(frame: NSRect(x: 0, y: 0, width: width, height: 17))
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width * 2,
-                pixelsHigh: 34, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width * scale,
+                pixelsHigh: 17 * scale, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             let previous = NSGraphicsContext.current
             defer { NSGraphicsContext.current = previous }
             let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
             NSGraphicsContext.current = context
-            context.cgContext.scaleBy(x: 2, y: 2)
+            context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
             context.cgContext.clear(marker.bounds)
             marker.draw(marker.bounds)
             var ink = NSRect.null
@@ -25,7 +81,11 @@ final class TerminalTranscriptStyleTests: XCTestCase {
                 }
             }
             XCTAssertGreaterThan(ink.height, CGFloat(bitmap.pixelsHigh) * 0.85)
-            XCTAssertGreaterThan(ink.width, CGFloat(bitmap.pixelsWide) * 0.82)
+            // Check the drawn rectangle before antialiasing. On a 1× screen
+            // the 40% alpha threshold can round the two axes differently.
+            XCTAssertEqual(marker.iconBounds.width / marker.iconBounds.height, 0.701, accuracy: 0.001)
+            XCTAssertEqual(ink.width, marker.iconBounds.width * CGFloat(scale), accuracy: 1)
+            XCTAssertEqual(ink.midX, CGFloat(bitmap.pixelsWide) / 2, accuracy: 1)
         }
     }
 
@@ -85,8 +145,10 @@ final class TerminalTranscriptStyleTests: XCTestCase {
         }
         XCTAssertFalse(marker.isHidden)
         XCTAssertGreaterThan(marker.frame.height, 0)
-        XCTAssertEqual(view.frame, pane.bounds)
-        XCTAssertEqual(marker.frame.minX, 0)
+        XCTAssertEqual(view.frame, pane.terminalArea)
+        XCTAssertEqual(view.frame.maxX, pane.bounds.maxX)
+        XCTAssertEqual(view.frame.minX, 8)
+        XCTAssertEqual(marker.frame.minX, view.frame.minX)
         XCTAssertEqual(marker.paper.terminalHex, view.nativeBackgroundColor.terminalHex)
         XCTAssertEqual(marker.frame.width, 2 * CGFloat(view.getWindowSize().ws_xpixel) / CGFloat(view.getWindowSize().ws_col) / window.backingScaleFactor, accuracy: 0.1)
         XCTAssertEqual(marker.frame.maxY, overlay.frame.maxY - 8 * marker.frame.height, accuracy: 1)
@@ -114,12 +176,26 @@ final class TerminalTranscriptStyleTests: XCTestCase {
         pane.focus()
         XCTAssertTrue(window.firstResponder === view)
         let column = marker.frame.width / 2
+        let icon = marker.iconBounds.size
         for (text, cells) in [("❯\u{1b}[44m \u{1b}[0m", 2), ("❯", 1), ("❯x", 1), (" ❯x", 2)] {
             view.feed(text: "\u{1b}[H\u{1b}[2K" + text)
             overlay.refresh()
             XCTAssertFalse(marker.isHidden)
-            XCTAssertEqual(marker.frame.minX, 0)
-            XCTAssertEqual(marker.frame.maxX, CGFloat(cells) * column, accuracy: 0.1)
+            XCTAssertGreaterThanOrEqual(marker.frame.minX, 0)
+            XCTAssertEqual(marker.frame.maxX, view.frame.minX + CGFloat(cells) * column, accuracy: 0.1)
+            XCTAssertEqual(marker.iconBounds.size, icon)
+            XCTAssertEqual(marker.iconBounds.height, marker.frame.height)
+            XCTAssertLessThan(marker.iconBounds.maxX, marker.bounds.maxX - 1)
+        }
+        view.feed(text: "\u{1b}[2J\u{1b}[H──────────────\r\n❯yes, do it\r\n──────────────\u{1b}[2;12H")
+        overlay.refresh()
+        XCTAssertGreaterThan(marker.iconBounds.height, icon.height)
+        XCTAssertLessThan(marker.frame.minX + marker.iconBounds.maxX, view.frame.minX + column - 0.5)
+        XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("❯yes, do it"))
+        if let path = ProcessInfo.processInfo.environment["CCS_TEST_UNI_CAPTURE"] {
+            view.requestRedraw()
+            if view.isUsingMetalRenderer { view.drawMetalFrameNow() }
+            captureWindow(window, to: path)
         }
     }
 }

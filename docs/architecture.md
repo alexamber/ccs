@@ -29,6 +29,12 @@ closing the picker does not discard an in-flight result. Provider changes invali
 older requests. No periodic history refresh runs while hidden, and activation still checks
 current session state before opening it. The first load after launch may take longer.
 
+`SessionFilters` owns the provider, date, grouping and open-session controls
+for both pickers. Each picker has its own transient state. Provider selection
+goes through the shared settings store. `SessionEmptyState` derives a recovery
+action from the active restrictions and installed commands. The first launch
+can go directly to provider setup without an extra setup window.
+
 Session metadata comes from Claude's local transcripts. Live status is refreshed
 from `claude agents --json`, including immediately before activation. An unknown
 live state prevents Claude resume. Existing Terminal tabs are matched by process TTY;
@@ -43,8 +49,19 @@ detaches the view. Closing the terminal stops its client and records the session
 in recently closed history. `WorkspaceSessionHistory` stores identifiers and
 focus order across launches. Drafts and pending review comments stay in memory.
 
+`WorkspaceSessionCatalog` indexes each history snapshot by provider and
+session ID. It groups saved, external and embedded sessions using current
+ownership, topic and file references. `ReportSessionPicker` handles presentation
+and reuses saved rows across activity changes. The path index in `ReportSearch`
+is independent of the query string, so editing the query reuses prior work.
+
 `ReportEmbeddedTerminal` owns a SwiftTerm PTY. The first window attachment
-attempts Metal rendering and falls back to Core Graphics. The [local SwiftTerm package](../Vendor/SwiftTerm/README.md)
+attempts Metal rendering and falls back to Core Graphics. Full-screen changes
+preserve that choice. `WorkspaceSessionPane` keeps the terminal mounted while
+⌘K or the global picker shortcut opens Sessions. With at least 800 points
+and no visible document, the terminal and list share the available width.
+Otherwise the list temporarily covers the terminal. Switching to another session
+detaches the previous view. The [local SwiftTerm package](../Vendor/SwiftTerm/README.md)
 classifies changed rows and applies transcript colors when it batches glyphs for
 both renderers. The PTY keeps its original attributes. Only the prompt icon and
 grid alignment wait for scrolling to settle. At a live
@@ -62,6 +79,10 @@ turns in the alternate screen. Only expanding the list changes the
 terminal width. See [measurements](workspace-performance.md).
 
 `WorkspaceBrowser` switches between topics, artifacts and the directory tree.
+`WorkspaceFileSearch` searches visible names immediately, then builds a bounded,
+temporary index of names and relative paths on a serial queue. Changing the
+root, refreshing or closing the pane invalidates the index. Revealing a
+match expands its parent folders in the regular tree.
 The file viewer reads large text in pages. Each running session owns its review
 notes. Only checked notes enter the next eligible prompt, via bracketed paste.
 

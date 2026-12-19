@@ -6,13 +6,9 @@ import XCTest
 final class ArtifactBrowserTests: XCTestCase {
     private func waitFor(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) throws {
         struct Timeout: Error {}
-        let deadline = Date().addingTimeInterval(2)
-        while !condition() {
-            if Date() >= deadline {
-                XCTFail("Timed out waiting for browser results", file: file, line: line)
-                throw Timeout()
-            }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        guard waitForUI(timeout: 2, condition) else {
+            XCTFail("Timed out waiting for browser results", file: file, line: line)
+            throw Timeout()
         }
     }
     private func file(_ folder: String) -> SessionArtifact {

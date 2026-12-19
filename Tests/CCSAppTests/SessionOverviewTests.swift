@@ -56,6 +56,7 @@ final class SessionOverviewTests: XCTestCase {
         menu.openFirst()
         menu.close()
         menu.supply(snapshot([target("late")]), finished: [], generation: cancelled)
+        XCTAssertFalse(menu.isShown)
         XCTAssertEqual(opened, ["codex:active"])
     }
     func testRecentSnapshotIsImmediateAndQuickReopensDoNotRepeatTheRead() {

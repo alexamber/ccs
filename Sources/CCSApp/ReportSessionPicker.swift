@@ -3,8 +3,10 @@ import CCSCore
 
 /// The panel belongs to ReportDesk. This controller only chooses a session key.
 final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
-    let filters = WorkspaceSessionFilters()
+    let filters = SessionFilters()
     var onRefresh: (() -> Void)?
+    var onProviderSetup: (() -> Void)?
+    var installedProviders: [Provider]?
     var onQueryChange: (() -> Void)?
     var onNewInFolder: ((Session) -> Void)?
     var onManageTopic: ((Session, NSView) -> Void)?
@@ -82,23 +84,35 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         let home: String
 
         func sameSavedRows(as other: Rows) -> Bool {
-            home == other.home && active == other.active && remembered == other.remembered &&
-                saved.elementsEqual(other.saved, by: ==)
+            home == other.home && saved.elementsEqual(other.saved, by: ==)
         }
 
         func sameLiveRows(as other: Rows) -> Bool {
-            finished == other.finished && metadata == other.metadata &&
+            active == other.active && remembered == other.remembered &&
+                finished == other.finished && metadata == other.metadata &&
                 embedded.elementsEqual(other.embedded, by: ==) && open.elementsEqual(other.open, by: ==)
+        }
+
+        func changedLabels(from previous: Rows?) -> Set<String> {
+            guard let previous else { return [] }
+            var keys = Set<String>()
+            if active != previous.active { keys.formUnion([active, previous.active].compactMap { $0 }) }
+            if remembered != previous.remembered { keys.formUnion([remembered, previous.remembered].compactMap { $0 }) }
+            return keys
         }
     }
 
     private var savedItems = [Item]()
+    private var savedKeys = Set<String>()
+    private var needsInitialSelection = false
     private var liveKeys = Set<String>()
     private var lastRows: Rows?
     var finished = Set<String>()
     var embeddedMetadata = [String: Session]()
     private let filter = NSSearchField(), table = Table(), create = NSButton()
     private let status = NSTextField(wrappingLabelWithString: "")
+    private let empty = SessionEmptyState(hasStatus: true)
+    private var matchesProvider = false
     private var liveItems = [Item](), visible = [Item]()
     private var scrolling = false
     private var deferredRefresh: (() -> Void)?
@@ -112,28 +126,20 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
     override func loadView() {
         filters.onChange = { [weak self] in
             self?.hasInteracted = true
+            self?.onQueryChange?()
             self?.applyFilter(reorder: true)
             self?.focus()
         }
-        filter.placeholderString = "Search sessions, topics and files"
         filter.setAccessibilityLabel("Filter sessions by name, provider, folder, topic or status")
         filter.delegate = self
-        filter.sendsSearchStringImmediately = true
         create.identifier = NSUserInterfaceItemIdentifier("new")
         create.title = "New"
-        create.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-        create.imagePosition = .imageLeading
-        create.bezelStyle = .rounded
         create.keyEquivalent = "n"
         create.keyEquivalentModifierMask = .command
         if create.toolTip == nil { setNewSessionLabel("New session", help: "New session (⌘T or ⌘N)") }
-        create.setContentCompressionResistancePriority(.required, for: .horizontal)
         create.target = self
         create.action = #selector(newSession)
-        filter.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let toolbar = NSStackView(views: [filter, filters.newProvider, create])
-        toolbar.alignment = .centerY
-        toolbar.spacing = 8
+        let toolbar = filters.searchRow(filter, new: create)
 
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("session")))
         table.headerView = nil
@@ -165,7 +171,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         if scope.selectedSegment < 0 { useRelatedScope() }
         scope.controlSize = .small
-        let bar = NSStackView(views: [scope, filters.grouping, filters.providers, filters.ranges, filters.compact])
+        let bar = NSStackView(views: [scope] + filters.toolbarItems)
         bar.spacing = 7
         bar.alignment = .centerY
         scope.target = self
@@ -192,6 +198,8 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
+        empty.install(in: view, over: scroll)
+        empty.onAction = { [weak self] mode in self?.recoverSessions(mode) }
     }
 
     // Observe the scroll view instead of overriding the document view's
@@ -239,6 +247,8 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
     override func viewWillLayout() {
         super.viewWillLayout()
         filters.layout(for: view.bounds.width)
+        let hint = view.bounds.width < 465 ? "Search sessions" : "Search sessions, topics and files"
+        if filter.placeholderString != hint { filter.placeholderString = hint }
         let title = filters.compactNew ? "" : "New"
         if create.title != title { create.title = title }
     }
@@ -266,7 +276,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
 
     func focus() { view.window?.makeFirstResponder(filter) }
 
-    func reset() {
+    func reset(updatingRows: Bool = false) {
         scrolling = false
         wheelDeadline = 0
         idleTimer?.invalidate()
@@ -274,9 +284,13 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         deferredRefresh = nil
         filingMessage = nil
         hasInteracted = false
+        filters.resetOpenOnly()
         filter.stringValue = ""
         table.deselectAll(nil)
-        applyFilter(reorder: true)
+        // showChooser immediately supplies a fresh snapshot. Avoid rebuilding
+        // the previously visible 5,000 rows just to discard them again.
+        needsInitialSelection = true
+        if !updatingRows { applyFilter() }
     }
 
     func showError(_ message: String?) {
@@ -324,6 +338,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             applyFilter()
             return
         }
+        let changedLabels = rows.changedLabels(from: lastRows)
         lastRows = rows
         var seen = Set<String>()
         liveItems.removeAll(keepingCapacity: true)
@@ -352,13 +367,18 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             liveItems.append(makeItem(session, reason, kind: kind))
         }
         liveItems.sort(by: precedes)
-        // Status ticks change only open rows. Don't sanitize, format and sort
-        // thousands of saved titles again when a single terminal goes idle.
-        if !sameSaved || seen != liveKeys {
-            liveKeys = seen
+        // A switch between two running sessions does not change saved titles.
+        // Invalidate only if ownership or a label affects a saved row.
+        let changedKeys = liveKeys.symmetricDifference(seen).union(changedLabels)
+        liveKeys = seen
+        if !sameSaved || !savedKeys.isDisjoint(with: changedKeys) {
             savedItems.removeAll(keepingCapacity: true)
-            for (session, reason) in saved where seen.insert(session.key).inserted {
-                savedItems.append(makeItem(session, reason, kind: "Saved"))
+            savedKeys.removeAll(keepingCapacity: true)
+            for (session, reason) in saved {
+                let key = session.key
+                if savedKeys.insert(key).inserted, !liveKeys.contains(key) {
+                    savedItems.append(makeItem(session, reason, kind: "Saved"))
+                }
             }
             savedItems.sort(by: precedes)
         }
@@ -366,17 +386,20 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
     }
 
     private func applyFilter(reorder: Bool = false) {
+        let reorder = reorder || needsInitialSelection
+        needsInitialSelection = false
         let text = query
         let terms = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        let cutoff = filters.days == 0 || filters.topicScope ? 0 : Date().timeIntervalSince1970 - Double(filters.days) * 86400
+        let selection = filters.selection
+        matchesProvider = false
         var ordinary = [Item](), hits = [Item]()
-        ordinary.reserveCapacity(liveItems.count + savedItems.count)
-        let enabled = filters.settings.enabledProviders
-        let providerFilter = filters.settings.providerFilter
-        for var item in [liveItems, savedItems].joined() {
-            guard let record = item.record, providerFilter.includes(record.provider),
-                  enabled.contains(record.provider) else { continue }
-            let inRange = item.indicator.group != .saved || item.touched >= cutoff
+        let saved = selection.openOnly ? [] : savedItems
+        ordinary.reserveCapacity(liveItems.count + saved.count)
+        for var item in [liveItems, saved].joined() {
+            let open = item.indicator.group != .saved
+            guard let record = item.record, selection.includes(record, open: open) else { continue }
+            matchesProvider = true
+            let inRange = selection.inRange(item.touched, open: open)
             let reference = text.isEmpty ? nil : references?(record, text).first
             item.reference = reference.map { $0.action.label + " · " + URL(fileURLWithPath: $0.path).lastPathComponent }
             if inRange && (terms.isEmpty || record.matches(text) || terms.allSatisfy({ item.searchText.localizedStandardContains($0) })) {
@@ -430,6 +453,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         else if let filingMessage { message = filingMessage }
         else if searching { message = allSessions ? "Loading sessions…" : "Looking for related sessions…" }
         else if let warning { message = warning }
+        else if visible.isEmpty && filters.openOnly { message = "No open sessions here. Press Esc to show saved sessions." }
         else if visible.isEmpty { message = liveItems.isEmpty && savedItems.isEmpty ? (allSessions ? "No sessions yet." : "No related sessions yet.") : "No matching sessions." }
         else {
             let count = visible.lazy.filter(\.selectable).count
@@ -439,6 +463,30 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             status.stringValue = message
             status.toolTip = message
         }
+        guard visible.isEmpty, !selecting, !searching, failure == nil, filingMessage == nil else {
+            empty.show(nil)
+            return
+        }
+        empty.show(.resolve(filters: filters, installed: installedProviders, query: query,
+                            hasSessions: !liveItems.isEmpty || !savedItems.isEmpty, matchesProvider: matchesProvider,
+                            scoped: !allSessions))
+    }
+
+    private func recoverSessions(_ mode: SessionEmptyState.Mode) {
+        guard !selecting else { return }
+        hasInteracted = true
+        switch mode {
+        case .setup: onProviderSetup?(); return
+        case .first: newSession(); return
+        case .search, .searchingFiles: escape()
+        case .allSessions: useAllSessionsScope(); changeScope()
+        case .saved: filters.toggleOpenOnly()
+        case .providers: filters.selectProvider(.all)
+        case .dates: filters.showAllDates()
+        case .retry: onRefresh?()
+        case .loading: return
+        }
+        focus()
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -460,17 +508,19 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
 
     private func moveSelection(_ step: Int) {
         hasInteracted = true
-        let indexes = visible.indices.filter { visible[$0].selectable }
-        guard !indexes.isEmpty else { return }
-        let current = indexes.firstIndex(of: table.selectedRow) ?? -1
-        let row = indexes[min(max(current + step, 0), indexes.count - 1)]
+        guard let row = SessionNavigation.row(from: table.selectedRow, by: step, count: visible.count,
+                                             selectable: { visible[$0].selectable }) else { return }
         table.selectRowIndexes([row], byExtendingSelection: false)
         table.scrollRowToVisible(row)
     }
 
+    var hasFocus: Bool {
+        guard let responder = view.window?.firstResponder else { return false }
+        return responder === filter.currentEditor() || (responder as? NSView)?.isDescendant(of: view) == true
+    }
+
     func handle(_ event: NSEvent) -> Bool {
-        guard !selecting, let responder = view.window?.firstResponder,
-              responder === filter.currentEditor() || (responder as? NSView)?.isDescendant(of: view) == true else { return false }
+        guard !selecting, hasFocus else { return false }
         if filters.handle(event) { return true }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let row = table.selectedRow
@@ -486,7 +536,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         case ([], 116): moveSelection(-10)
         case ([], 115): moveSelection(-visible.count)
         case ([], 119): moveSelection(visible.count)
-        case ([], 124) where responder === table || query.isEmpty:
+        case ([], 124) where view.window?.firstResponder === table || query.isEmpty:
             if let selected { onFiles?(selected) }
         default: return false
         }
@@ -503,7 +553,9 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
     }
 
     private func escape() {
-        if filter.stringValue.isEmpty { onCancel?() }
+        if filter.stringValue.isEmpty {
+            if filters.openOnly { filters.toggleOpenOnly() } else { onCancel?() }
+        }
         else { filter.stringValue = ""; onQueryChange?(); applyFilter(reorder: true); focus() }
     }
 
@@ -557,6 +609,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         if cell.symbol.image !== symbol { cell.symbol.image = symbol }
         if cell.symbol.contentTintColor != item.indicator.color { cell.symbol.contentTintColor = item.indicator.color }
         var help = [item.title, item.detail, item.state, item.indicator.title]
+        if let provider = item.record?.provider { help.insert(provider.title, at: 1) }
         if item.record?.provider == .claude, let live = item.record?.live {
             if live.kind == "interactive" { help.append("Switch to its terminal. To continue here, run /bg there and select this session again.") }
             if live.kind == "background" { help.append("Attach this background session in CCS.") }
@@ -599,6 +652,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         static let saved = NSImage(systemSymbolName: "circle", accessibilityDescription: nil)
         static let live = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)
         private var title = "", detail = "", state = "", age = ""
+        private var provider: Provider?
         let symbol = NSImageView()
         let tagButton = PlainButton(), filesButton = PlainButton()
         var press: (() -> Void)?, manage: (() -> Void)?, files: (() -> Void)?
@@ -617,7 +671,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
                 button.target = self; button.action = action
                 button.setAccessibilityLabel(label); button.toolTip = label
             }
-            // Paint the four labels directly. Keep the native buttons for
+            // Paint the labels directly. Keep the native buttons for
             // hover, keyboard control and accessibility.
             canDrawSubviewsIntoLayer = true
             for view in [symbol, tagButton, filesButton] { addSubview(view) }
@@ -625,6 +679,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
 
         func setText(_ item: Item) {
             title = item.title
+            provider = item.record?.provider
             detail = item.reference.map { $0 + " · " + item.detail } ?? item.detail
             state = item.state
             age = item.touched > 0 ? ageString(item.touched) : ""
@@ -640,7 +695,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         }
 
         private struct Styles {
-            let title, detail, state, age: [NSAttributedString.Key: Any]
+            let title, detail, state, age, claude, codex: [NSAttributedString.Key: Any]
 
             init(emphasized: Bool) {
                 func style(_ font: NSFont, _ color: NSColor, right: Bool = false,
@@ -655,6 +710,9 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
                 detail = style(.systemFont(ofSize: NSFont.smallSystemFontSize), .secondaryLabelColor, truncation: .byTruncatingMiddle)
                 state = style(.systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium), .secondaryLabelColor, right: true)
                 age = style(.monospacedDigitSystemFont(ofSize: 11, weight: .regular), .secondaryLabelColor, right: true)
+                let badge = NSFont.systemFont(ofSize: 10, weight: .semibold)
+                claude = style(badge, .systemOrange)
+                codex = style(badge, .systemTeal)
             }
         }
         private static let normal = Styles(emphasized: false)
@@ -679,7 +737,15 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             let leading = max(0, x - 39)
             let trailing = max(0, end - x)
             (title as NSString).draw(in: NSRect(x: 31, y: middle - 17, width: leading, height: 17), withAttributes: style.title)
-            (detail as NSString).draw(in: NSRect(x: 31, y: middle + 2, width: leading, height: 15), withAttributes: style.detail)
+            var subtitle = NSRect(x: 31, y: middle + 2, width: leading, height: 15)
+            if let provider {
+                let width: CGFloat = provider == .codex ? 34 : 38
+                (provider.title as NSString).draw(in: NSRect(x: 31, y: middle + 3, width: min(width, leading), height: 14),
+                                                   withAttributes: provider == .codex ? style.codex : style.claude)
+                subtitle.origin.x += width + 4
+                subtitle.size.width = max(0, leading - width - 4)
+            }
+            (detail as NSString).draw(in: subtitle, withAttributes: style.detail)
             (state as NSString).draw(in: NSRect(x: x, y: middle - 15, width: trailing, height: 15), withAttributes: style.state)
             (age as NSString).draw(in: NSRect(x: x, y: middle + 2, width: trailing, height: 15), withAttributes: style.age)
         }

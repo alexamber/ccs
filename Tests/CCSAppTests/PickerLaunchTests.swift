@@ -25,6 +25,7 @@ final class PickerLaunchTests: XCTestCase {
         XCTAssertTrue(menu.sendAction(menu.action, to: menu.target))
         XCTAssertNil(Settings.load(from: url).defaultTerminalID)
         XCTAssertEqual(external.codexTranscript, .folded)
+        preferences.select(.sessions)
         let transcript = try XCTUnwrap(views(try XCTUnwrap(preferences.window.contentView)).compactMap { $0 as? NSSegmentedControl }
             .first { $0.label(forSegment: 0) == "Fold commands" })
         XCTAssertEqual(transcript.selectedSegment, 0)

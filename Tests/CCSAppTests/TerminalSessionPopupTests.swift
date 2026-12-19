@@ -3,6 +3,16 @@ import CCSCore
 import XCTest
 @testable import CCSApp
 
+extension TerminalSessionPopup {
+    // The title phase begins before the animation reveals the name.
+    var sessionTitleIsVisible: Bool {
+        guard phase == .title, let title = displayedSession?.terminalTitle else { return false }
+        return panel.contentView?.subviews.contains { view in
+            !view.isHidden && (view as? NSButton)?.title == title
+        } == true
+    }
+}
+
 final class TerminalSessionPopupTests: XCTestCase {
     func testMonitorRetriesUnmatchedTabAndRecognizesTopicChangeWithoutSpinnerRefreshes() {
         _ = NSApplication.shared
@@ -139,18 +149,18 @@ final class TerminalSessionPopupTests: XCTestCase {
         }))
         defer { popup.hide() }
         popup.show(Session(id: "a", cwd: "/tmp", title: "Topic"), tab: tab(1))
-        popup.collapse(restoreFocus: false); settle()
-        popup.setHovering(false)
-        popup.setHovering(true); popup.setHovering(false); settle()
+        let compact = popup.panel.frame.size
+        popup.setHovering(true); popup.setHovering(false)
+        waitPastHoverAndAnimation()
         XCTAssertEqual(popup.phase, .collapsed, "A passing pointer must not flash the name")
-        popup.setHovering(true); settle()
-        XCTAssertEqual(popup.phase, .title)
+        popup.setHovering(true)
+        XCTAssertTrue(waitForUI { popup.sessionTitleIsVisible })
         XCTAssertFalse(popup.panel.canBecomeKey)
         XCTAssertFalse(popup.panel.isKeyWindow)
         XCTAssertEqual(scans, 0, "Hover must not enumerate files")
         popup.setHovering(false)
         XCTAssertEqual(popup.phase, .collapsed, "Mouse exit starts collapse immediately")
-        settle()
+        XCTAssertTrue(waitForUI { popup.panel.frame.size == compact })
         popup.expand(); popup.setHovering(true); popup.setHovering(false)
         XCTAssertEqual(popup.phase, .expanded, "Click-opened files remain available after mouse exit")
         popup.contextEnded(.spaceChanged)
@@ -179,15 +189,13 @@ final class TerminalSessionPopupTests: XCTestCase {
         popup.show(session, tab: tab(1))
         defer { popup.hide() }
         let anchor = NSPoint(x: popup.panel.frame.maxX, y: popup.panel.frame.maxY)
-        popup.setHovering(true); settle()
+        popup.setHovering(true)
+        XCTAssertTrue(waitForUI { popup.sessionTitleIsVisible })
         try capture(popup, name: "title-bubble")
-        XCTAssertEqual(popup.phase, .title)
         XCTAssertTrue(browser.files.isEmpty, "The title bubble does not scan files")
         XCTAssertFalse(popup.panel.isKeyWindow)
         popup.collapse(restoreFocus: false)
-        settle()
-        XCTAssertEqual(popup.phase, .collapsed)
-        XCTAssertEqual(popup.panel.frame.width, 56)
+        XCTAssertTrue(waitForUI { popup.phase == .collapsed && popup.panel.frame.width == 56 })
         XCTAssertEqual(popup.panel.frame.maxX, anchor.x, accuracy: 1)
         XCTAssertEqual(popup.panel.frame.maxY, anchor.y, accuracy: 1)
         try capture(popup, name: "collapsed-bubble")
@@ -197,14 +205,12 @@ final class TerminalSessionPopupTests: XCTestCase {
         XCTAssertTrue(popup.filePopover.isShown)
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         popup.reflectTopic(session, catalog: try TopicLibrary(environment: ["HOME": home.path]).load())
-        let loaded = expectation(description: "file list loaded")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { loaded.fulfill() }
-        wait(for: [loaded], timeout: 2)
-        XCTAssertEqual(browser.files.count, 3)
+        XCTAssertTrue(waitForUI {
+            browser.files.count == 3 && abs(popup.panel.frame.width - popup.filePopover.contentSize.width) <= 1
+        })
         XCTAssertFalse(popup.panel.isMainWindow)
         XCTAssertTrue(popup.panel.isVisible)
         XCTAssertLessThan(popup.filePopover.contentSize.height, 400, "The panel should fit three files without a large blank area")
-        XCTAssertEqual(popup.panel.frame.width, popup.filePopover.contentSize.width, accuracy: 1)
         let filesFrame = browser.convert(browser.bounds, to: popup.panel.contentView)
         XCTAssertEqual(filesFrame.minX, popup.panel.frame.width - filesFrame.maxX, accuracy: 1)
         try capture(popup, name: "terminal-popup")
@@ -217,9 +223,8 @@ final class TerminalSessionPopupTests: XCTestCase {
         popup.show(session, tab: tab(1))
         popup.expand()
         popup.reflectTopic(session, catalog: try library.load())
-        settle()
+        XCTAssertTrue(waitForUI { browser.files.count == 3 && popup.filing.title == shortTopic.name })
         popup.panel.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertEqual(popup.filing.title, shortTopic.name)
         XCTAssertLessThan(popup.filing.bounds.width, 80)
         try capture(popup, name: "filed-topic")
         popup.contextEnded(.disabled)
@@ -233,12 +238,11 @@ final class TerminalSessionPopupTests: XCTestCase {
         defer { popup.hide() }
         popup.configureFloating(enabled: true, allSpaces: true)
         popup.show(Session(id: "a", cwd: "/tmp", title: "Topic"), tab: tab(1))
-        popup.collapse(restoreFocus: false); settle()
+        XCTAssertEqual(popup.phase, .collapsed)
         popup.show(Session(id: "b", cwd: "/tmp/other", title: "Other topic"), tab: tab(2))
+        let compactWidth = popup.panel.frame.width
         popup.setHovering(true)
-        let hover = expectation(description: "hover starts title animation")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { hover.fulfill() }
-        wait(for: [hover], timeout: 1)
+        XCTAssertTrue(waitForUI { popup.phase == .title && popup.panel.frame.width > compactWidth })
         let mark = try XCTUnwrap(popup.panel.contentView?.subviews.compactMap { $0 as? NSButton }.first { $0.image != nil })
         func event(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: mark.convert(NSPoint(x: 18, y: 18), to: nil),
@@ -265,7 +269,8 @@ final class TerminalSessionPopupTests: XCTestCase {
         XCTAssertEqual(popup.phase, .expanded)
         XCTAssertTrue(popup.artifactBrowser.window === popup.panel, "Files appear inside the launcher")
         XCTAssertTrue(popup.filePopover.isShown)
-        settle(); XCTAssertEqual(popup.phase, .expanded, "The old animation must not collapse the file menu later")
+        waitPastHoverAndAnimation()
+        XCTAssertEqual(popup.phase, .expanded, "The old animation must not collapse the file menu later")
     }
 
     func testBubbleFolderActionOpensItsSessionDirectory() {
@@ -289,7 +294,7 @@ final class TerminalSessionPopupTests: XCTestCase {
         let compact = popup.panel.frame
         popup.expand()
         XCTAssertTrue(popup.filePopover.isShown)
-        settle()
+        XCTAssertTrue(waitForUI { popup.panel.frame.width == popup.filePopover.contentSize.width })
         XCTAssertGreaterThan(popup.panel.frame.width, compact.width)
         XCTAssertTrue(popup.artifactBrowser.window === popup.panel)
         let anchor = popup.prepareSessionMenu()
@@ -298,33 +303,21 @@ final class TerminalSessionPopupTests: XCTestCase {
         XCTAssertEqual(popup.panel.frame, compact)
     }
 
-    private func settle() {
-        let done = expectation(description: "animation settled")
+    private func waitPastHoverAndAnimation() {
+        let done = expectation(description: "cancelled hover and animation callbacks have had time to run")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { done.fulfill() }
         wait(for: [done], timeout: 1)
     }
 
-    func testBrandIconsHaveTransparentBackgroundsAndRenderAtMenuSize() throws {
+    func testBundledBrandIconsPreserveTransparencyAndTemplateMode() throws {
         _ = NSApplication.shared
-        let preview = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 48))
-        preview.wantsLayer = true; preview.layer?.backgroundColor = NSColor.white.cgColor
-        preview.appearance = NSAppearance(named: .aqua)
-        for (index, template) in [false, true].enumerated() {
+        for template in [false, true] {
             let icon = BrandIcon.image(template: template, size: template ? 18 : 24)
             XCTAssertEqual(icon.isTemplate, template)
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(icon.tiffRepresentation)))
             XCTAssertTrue(bitmap.hasAlpha)
             XCTAssertGreaterThan(bitmap.pixelsWide, 100, "Load the bundled artwork, not the symbol fallback")
             XCTAssertLessThan(try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)).alphaComponent, 0.01)
-            let image = NSImageView(image: icon)
-            image.frame = NSRect(x: 20 + index * 55, y: 12, width: template ? 18 : 24, height: 24)
-            preview.addSubview(image)
-        }
-        if let directory = ProcessInfo.processInfo.environment["CCS_UI_ARTIFACT_DIR"] {
-            try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-            let bitmap = try XCTUnwrap(preview.bitmapImageRepForCachingDisplay(in: preview.bounds))
-            preview.cacheDisplay(in: preview.bounds, to: bitmap)
-            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory).appendingPathComponent("brand-icons.png"))
         }
     }
 

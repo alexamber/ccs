@@ -12,8 +12,12 @@ The renderer changes live in Apple/TerminalSnapshot.swift, Apple/SnapshotTextBui
 and Apple/TranscriptTint.swift. Apple/TerminalRenderOwner.swift and
 Apple/Metal/MetalTerminalRenderer.swift keep cursor input independent of frame
 acquisition and check snapshot freshness after the wait. Mac/MacTerminalView.swift
-coalesces scrolling work. CCS chooses the renderer when attaching a session
-or entering and leaving full screen.
+coalesces scrolling work. CCS chooses the renderer when first displaying a
+session and keeps it through full-screen transitions. Opening the session
+chooser keeps the active terminal mounted without tearing down the render loop.
+Apple/AppleTerminalView.swift exposes the selected columns of a single
+absolute row so the prompt marker can yield to selection without reading
+the selected transcript.
 
 Keep those changes separate when importing a new
 upstream snapshot. Regenerate the build information and terminfo table from

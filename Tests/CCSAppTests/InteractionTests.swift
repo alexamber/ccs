@@ -192,10 +192,7 @@ final class InteractionTests: XCTestCase {
         var browsed: SessionTopic?
         uni.filing.onBrowse = { browsed = $0 }
         let button = uni.filing
-        let expanded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            uni.panel.frame.size == uni.filePopover.contentSize
-        }, object: nil)
-        wait(for: [expanded], timeout: 3)
+        XCTAssertTrue(waitForUI { uni.panel.frame.size == uni.filePopover.contentSize })
         uni.panel.contentView?.layoutSubtreeIfNeeded()
         XCTAssertEqual(button.title, topic.name)
         XCTAssertGreaterThan(button.bounds.width, 36)
@@ -235,8 +232,7 @@ final class InteractionTests: XCTestCase {
             guard table.selectedRow >= 0, let cell = table.view(atColumn: 0, row: table.selectedRow, makeIfNecessary: true) else { return nil }
             return descendant(cell, NSButton.self, where: { $0.title == "File in " + suggested.name })
         }
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in suggestionButton() != nil }, object: nil)
-        wait(for: [ready], timeout: 5)
+        XCTAssertTrue(waitForUI { suggestionButton() != nil })
         let accepted = expectation(description: "one-click suggestion filed")
         popup.onTopicChange = { _, _ in accepted.fulfill() }
         try XCTUnwrap(suggestionButton()).performClick(nil)

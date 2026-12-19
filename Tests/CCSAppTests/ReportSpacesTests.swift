@@ -96,6 +96,8 @@ final class ReportSpacesTests: XCTestCase {
             return
         }
         let button = try XCTUnwrap(desk.header.arrangedSubviews.last as? NSButton)
+        XCTAssertEqual(button.imageScaling, .scaleProportionallyUpOrDown)
+        XCTAssertGreaterThanOrEqual(button.image?.size.height ?? 0, 26)
         assertMenuOwnership()
         XCTAssertFalse(NSApp.currentSystemPresentationOptions.contains(.hideMenuBar))
         popup.contextEnded(.tabChanged)

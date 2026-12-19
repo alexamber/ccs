@@ -22,7 +22,6 @@ final class ReportSessionPickerTests: XCTestCase {
             create = try XCTUnwrap(views.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "new" })
             status = try XCTUnwrap(picker.view.subviews.compactMap { $0 as? NSTextField }.first)
             picker.view.setFrameSize(NSSize(width: 320, height: 240))
-            picker.view.layoutSubtreeIfNeeded()
         }
 
         func type(_ text: String) {
@@ -185,10 +184,11 @@ final class ReportSessionPickerTests: XCTestCase {
         XCTAssertNotEqual(panel.status.stringValue, failure)
     }
 
-    func testEmbeddedSessionsTakePrecedenceOverExternalAndSavedRows() throws {
+    func testEmbeddedRowsTakePrecedenceAndRefreshOwnershipOnReopening() throws {
         let panel = try Panel()
+        let saved = [(current, "Read"), (previous, "Read"), (other, "Same folder")]
         panel.picker.update(open: [(current, "Created"), (previous, "Read")],
-                            saved: [(current, "Read"), (previous, "Read"), (other, "Same folder")],
+                            saved: saved,
                             active: nil, remembered: nil, searching: false, selecting: false,
                             embedded: [(current.key, "Running session", current.cwd, current.provider.title, true)])
         XCTAssertEqual(panel.table.numberOfRows, 3)
@@ -200,6 +200,24 @@ final class ReportSessionPickerTests: XCTestCase {
         panel.picker.onChoose = { key = $0 }
         panel.command(#selector(NSResponder.insertNewline(_:)))
         XCTAssertEqual(key, current.key)
+
+        // Reuse the filtered chooser as the embedded session changes windows and then closes.
+        func reopen(_ running: Session?, remembered: Session? = nil) {
+            panel.picker.reset(updatingRows: true)
+            panel.picker.update(open: [], saved: saved, active: running?.key, remembered: remembered?.key,
+                                searching: false, selecting: false,
+                                embedded: running.map { [($0.key, $0.title, $0.cwd, $0.provider.title, false)] } ?? [])
+            XCTAssertEqual(panel.table.numberOfRows, 3)
+            XCTAssertEqual(panel.table.selectedRow, 0)
+        }
+        reopen(current)
+        XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("Current") == true)
+        reopen(previous, remembered: current)
+        XCTAssertTrue(try panel.cell(1).accessibilityLabel()?.contains("Last used") == true)
+        reopen(nil)
+        XCTAssertTrue(try panel.cell(1).accessibilityLabel()?.contains("Saved") == true)
+        // Even an unchanged snapshot must restore a selection after reset.
+        reopen(nil)
     }
 
     func testScrollCoalescesBackgroundChangesAndKeepsUnchangedCells() throws {

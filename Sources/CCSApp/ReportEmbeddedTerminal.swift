@@ -21,39 +21,17 @@ extension NSColor {
 /// SwiftTerm handles rendering, input methods, job control, resizing and reaping.
 final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     private final class SessionView: LocalProcessTerminalView {
-        private let metalAllowed = ProcessInfo.processInfo.environment["CCS_DISABLE_METAL"] != "1"
-        private var retryPending = false
-
+        // A Space transition can briefly delay drawable acquisition. Keep
+        // the same renderer and let SwiftTerm wait off the input path. Never
+        // allocate a GPU surface for a restored session until it is visible.
+        private var attemptedMetal = false
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if let window {
-                configureRenderer(fullScreen: (terminalDelegate as? ReportEmbeddedTerminal)?.fullScreen
-                                  ?? window.styleMask.contains(.fullScreen))
-            }
-        }
-
-        // Full-screen presentation can starve the Metal layer even when each
-        // individual wait falls below the old threshold. Switch before entering
-        // the Space. Keep the same terminal, parser, scrollback and PTY.
-        func configureRenderer(fullScreen: Bool) {
-            let enable = metalAllowed && !fullScreen
-            guard enable != isUsingMetalRenderer, !enable || window != nil else { return }
-            do {
-                try setUseMetal(enable)
-                requestRedraw()
-            } catch {
-                // A retiring command buffer may still own the surface. Recheck
-                // the current mode instead of restoring a stale transition.
-                guard !enable, !retryPending else { return }
-                retryPending = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                    guard let self else { return }
-                    self.retryPending = false
-                    guard self.window != nil,
-                          (self.terminalDelegate as? ReportEmbeddedTerminal)?.fullScreen == true else { return }
-                    self.configureRenderer(fullScreen: true)
-                }
-            }
+            guard window != nil, !attemptedMetal else { return }
+            attemptedMetal = true
+            guard ProcessInfo.processInfo.environment["CCS_DISABLE_METAL"] != "1" else { return }
+            // SwiftTerm stays on Core Graphics when Metal is unavailable.
+            try? setUseMetal(true)
         }
 
         // A committed GPU command may still own the drawable at shutdown.
@@ -93,11 +71,6 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     private(set) var terminal: LocalProcessTerminalView?
     private var stopCallbacks: [() -> Void]?
 
-    // Set before attaching a pane, including a session moved from another window.
-    var fullScreen = false {
-        didSet { (terminal as? SessionView)?.configureRenderer(fullScreen: fullScreen) }
-    }
-
     private(set) var tty: String?
     private let transcript = TerminalTranscriptOverlay()
     private var readingScrollback = false
@@ -109,7 +82,8 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         didSet {
             guard oldValue != promptStyle else { return }
             transcript.prompt.style = promptStyle
-            transcript.scheduleRefresh()
+            // An idle PTY may send no more output after a preference change.
+            if terminal != nil { transcript.refresh() }
         }
     }
     private var zoom: CGFloat = 1
@@ -191,7 +165,8 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         env["PWD"] = directory
 
         wantsLayer = true
-        let view = SessionView(frame: bounds.isEmpty ? NSRect(x: 0, y: 0, width: 640, height: 400) : bounds)
+        let startArea = bounds.isEmpty ? NSRect(x: 0, y: 0, width: 640, height: 400) : bounds
+        let view = SessionView(frame: gridArea(in: startArea))
         view.font = .monospacedSystemFont(ofSize: 14 * zoom, weight: .regular)
         view.scrollSensitivity = 2
         view.changeScrollback(1_500)
@@ -246,10 +221,17 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         }
     }
 
+    // Reserve room on the left for prompts without a spacer before the
+    // cursor. Keep this inset independent of the style and the PTY output.
+    private func gridArea(in area: NSRect) -> NSRect {
+        let inset = min((8 * zoom).rounded(), floor(area.width / 4))
+        return area.divided(atDistance: inset, from: .minXEdge).remainder
+    }
+
     override func layout() {
         super.layout()
         guard !bounds.isEmpty else { return }
-        let area = timeline.place(in: bounds)
+        let area = gridArea(in: timeline.place(in: bounds))
         guard terminalArea != area || terminal?.frame.size != area.size else { return }
         terminalArea = area
         if terminal?.frame != area { terminal?.frame = area }

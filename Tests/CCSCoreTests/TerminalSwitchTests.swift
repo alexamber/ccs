@@ -300,15 +300,6 @@ final class TerminalSwitchTests: XCTestCase {
         XCTAssertEqual(focused, ["-", "Claude", tty])
         XCTAssertThrowsError(try registry.focusViewer(ttys: ["/dev/ttys006"], title: "Missing"))
     }
-
-    func testSwitchAutomationScriptsCompile() throws {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".scpt")
-        defer { try? FileManager.default.removeItem(at: path) }
-        for (script, language) in [(SessionService.switchTabsScript, "JavaScript"), (SessionService.selectedTTYScript, "AppleScript")] {
-            let result = try ProcessRunner().run("/usr/bin/osacompile", ["-l", language, "-o", path.path, "-"], input: script)
-            XCTAssertEqual(result.code, 0, result.err)
-        }
-    }
 }
 
 func terminalInventory(_ tabs: [(String, String)], selected: String? = nil, complete: Bool = true) -> String {

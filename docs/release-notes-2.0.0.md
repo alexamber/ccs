@@ -1,11 +1,19 @@
 # CCS 2.0.0
 
-## Reissued as build 28
+## Reissued as build 29
 
 Use **Check for Updates** in CCS to install this build over previous builds of 2.0.0, 2.0.1 or 2.1.0. Homebrew may see the same version or a lower one. The in-app updater compares build numbers. Save drafts and pending comments first.
 
-- Full-screen terminals use Core Graphics from the first frame, avoiding the Metal frame-buffer waits seen on the 16-inch MacBook Pro. Returning to a window restores Metal when available. Colors, scrollback and the running session stay in place.
-- **⌘K** draws fewer controls per session and reuses section headers. On adaptive displays, CCS requests a higher refresh rate while you type or scroll in full screen. The Uni prompt mark now fills more of its line.
+- With a CCS terminal active, **Option-Space** opens **All sessions** on the right. **⌘K** uses the same pane. A wide workspace keeps the terminal visible alongside it. If you have a file open, the file stays in place. Press **⌘K** again to return to the prompt.
+- Full-screen terminals keep Metal active when available. CCS still requests a higher refresh rate during interaction on adaptive displays.
+- Click **+ New topic** in the sidebar or the session’s topic chooser. **Create & Attach** files the current conversation. **Create** makes a separate topic and leaves existing assignments alone. The Option-Space picker also offers **+ New topic**.
+- **Settings → Sessions → Input prompt** previews each style and updates open sessions immediately. Uni keeps its proportions beside the cursor. Uni and Colors stay visible on multiline drafts and while selecting output elsewhere.
+- Press **⇧⌘O** in either picker to show only open sessions. Provider labels distinguish similar names. The list reuses saved rows when activity changes.
+- Press **⇧⌘E** to search files by name or relative path, including inside collapsed folders. **Show in Tree** reveals the result.
+- Press **⇧⌘J** to review, edit or exclude comments before sending the next prompt. Unchecked comments stay in the session for later.
+- In Settings, **⌘1** through **⌘4** jump to Picker, Sessions, Floating unicorn and Providers. Changes save automatically.
+
+## Also in 2.0
 - The Claude footer shows **5h** and **7d** percentages left and spending limits when the provider reports them. Hover to see reset times. An existing user status line keeps working.
 - The **Workspace** menu puts navigation in one place. Press **⇧⌘L** to browse the timeline with arrow keys or **⌥⌘T** to manage the current topic. Hover over **+** to see where a new session will start.
 - Session restore lets interactive work run between launches. **⇧⌘T** skips missing conversations. Hiding the floating unicorn keeps status checks active for workspace sessions.
@@ -17,7 +25,7 @@ Use **Check for Updates** in CCS to install this build over previous builds of 2
 
 ## Getting started
 
-**Option-Space still opens the picker.** Open a conversation to work in a CCS terminal with files and reports beside it. To launch in Apple Terminal, choose **Settings → Picker → Default terminal → Apple Terminal**. CCS preserves an existing explicit choice and finds running sessions in both places.
+**Option-Space** opens the standalone picker outside the workspace. Open a conversation to work in a CCS terminal with files and reports beside it. To launch in Apple Terminal, choose **Settings → Picker → Default terminal → Apple Terminal**. CCS preserves an existing explicit choice and finds running sessions in both places.
 
 ## Work in a conversation
 
@@ -25,7 +33,7 @@ Use **Check for Updates** in CCS to install this build over previous builds of 2
 - Codex groups commands as it works. To keep individual commands in the terminal, choose **Settings → Sessions → Codex transcript → Scrollback** before opening a session.
 - The session dot is yellow while working, green when ready and purple when a session needs attention or finished while you were away.
 - Hover at the right edge to preview prompts and replies. Click or drag to jump through the conversation. Turns outside terminal scrollback open inline from local history. This includes all turns when Codex handles scrolling. Use the green dot or **Back to live** to return to the prompt. The list button opens the full timeline.
-- Click the topic or filename in the header to toggle its sidebar. Choose a topic to browse it and start new conversations there. To attach the open conversation, use the chain beside a topic or press **⌘Return**. Type a new topic name to create and attach it in one step.
+- Click the topic or filename in the header to toggle its sidebar. Choose a topic to browse it and start new conversations there. To attach the open conversation, use the chain beside a topic or press **⌘Return**.
 
 ## Review a file
 

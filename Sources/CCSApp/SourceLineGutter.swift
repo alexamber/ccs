@@ -60,12 +60,28 @@ final class SourceLineGutter: NSView {
     var firstNumber: Int? = 1
     var zoom: CGFloat = 1
     var markers = [Int: Int]() { didSet { needsDisplay = true } }
+    var excluded = Set<Int>() { didSet { if excluded != oldValue { needsDisplay = true } } }
     var onMarker: ((Int) -> Void)?
     private var hits = [(NSRect, Int)]()
+    private let includedIcon = NSImage(systemSymbolName: "bubble.left.fill", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(paletteColors: [.controlAccentColor]))
+    private let excludedIcon = NSImage(systemSymbolName: "bubble.left", accessibilityDescription: nil)?
+        .withSymbolConfiguration(.init(paletteColors: [.secondaryLabelColor]))
 
     override var isFlipped: Bool { true }
 
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        for (frame, _) in hits where frame.intersects(visibleRect) {
+            addCursorRect(frame.intersection(visibleRect), cursor: .pointingHand)
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        let prior = hits
+        defer {
+            if !hits.elementsEqual(prior, by: { $0.0 == $1.0 }) { window?.invalidateCursorRects(for: self) }
+        }
         hits.removeAll(keepingCapacity: true)
         NSColor.textBackgroundColor.setFill()
         bounds.fill()
@@ -84,21 +100,17 @@ final class SourceLineGutter: NSView {
             guard lines.starts[index] == offset else { return }
             let frame = convert(rect.offsetBy(dx: origin.x, dy: origin.y), from: text)
             let marker = markers[index]
+            let included = marker.map { !excluded.contains($0) } ?? false
             if let marker {
-                let box = NSRect(x: 4, y: floor(frame.midY - 5), width: 11, height: 10)
-                accent.setFill()
-                NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
-                let tail = NSBezierPath()
-                tail.move(to: NSPoint(x: box.minX + 2, y: box.maxY - 1))
-                tail.line(to: NSPoint(x: box.minX + 2, y: box.maxY + 2))
-                tail.line(to: NSPoint(x: box.midX + 1, y: box.maxY - 1))
-                tail.fill()
+                let box = NSRect(x: 4, y: floor(frame.midY - 5), width: 12, height: 11)
+                let icon = included ? includedIcon : excludedIcon
+                icon?.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 hits.append((NSRect(x: 0, y: frame.minY, width: bounds.width, height: frame.height), marker))
             }
             guard let firstNumber else { return }
             let number = String(firstNumber + index) as NSString
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: font, .foregroundColor: marker == nil ? NSColor.secondaryLabelColor : accent
+                .font: font, .foregroundColor: included ? accent : NSColor.secondaryLabelColor
             ]
             let size = number.size(withAttributes: attrs)
             number.draw(at: NSPoint(x: bounds.maxX - size.width - 7, y: floor(frame.midY - size.height / 2)), withAttributes: attrs)

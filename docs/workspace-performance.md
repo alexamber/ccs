@@ -1,5 +1,42 @@
 # Workspace performance review
 
+## Full-screen input in 2.0.0 build 29
+
+The follow-up profile from the 16-inch M4 Pro attributed much of build 28’s main-thread work during Claude output to Core Graphics. The reported comparison with the build 27 lock fix showed only 3–10 frame-buffer wait samples per nine seconds during steady full-screen Metal use. That changes the tradeoff behind build 28. A transition stall alone is a poor reason to move the rest of the session onto the main thread.
+
+Build 29 selects Metal once, when a terminal first appears. It keeps the same surface through full-screen transitions and keeps the build 27 input lock fix. Core Graphics is available when Metal setup fails or when launching with `CCS_DISABLE_METAL=1`. The two renderers still share transcript colors.
+
+Opening ⌘K used to detach the terminal. Detaching waits for the render worker to release its frame lock, which it can hold while acquiring a drawable. The chooser keeps the terminal mounted, preserving the process and its render loop. The terminal resizes beside the chooser in wide workspaces and hides temporarily when there is too little space or a document is already visible. Switching to a different session still releases the old pane. Session lookups use an index built per history snapshot. The chooser reuses formatted saved rows when a running session changes and no saved row is affected.
+
+Run `python3 scripts/checks.py desktop` in a graphical macOS session. The checks exercise both renderers in separate processes, use a local echo terminal, scroll 5,000 synthetic saved sessions during activity updates, and open the chooser while a worker holds the same lock as an in-flight Metal frame. The test verifies focus, content, process and render-loop identity after returning. No account or real conversation is needed for the benchmark.
+
+### Measurements on the affected Mac
+
+The supplied comparison used a 16-inch M4 Pro, the built-in 120 Hz display, macOS 27.0.1 and a Claude-like table workload. The comparison changed the renderer policy in build 28. It predates the other changes in build 29. The scroll trial dispatched 240 wheel events at 60 Hz.
+
+| Full-screen measurement | Core Graphics | Metal |
+| --- | ---: | ---: |
+| Main thread busy during scrolling | 94% | 33% |
+| Elapsed time for wheel events | 6.94 s | 4.89 s |
+| Reported scrolling rate | 38 fps | 53 fps |
+| Main thread busy during typing | 21% | 6% |
+| Key to frame p95 | ~27 ms | ~27 ms |
+
+Windowed Metal measured 61–63 fps and 11–12 ms key to frame at p95. The remaining full-screen presentation delay is unresolved. A separate Metal probe reportedly showed a similar difference in one run. That observation alone cannot identify its cause. Build 29 keeps the adaptive refresh request of up to 120 Hz during interaction. A refresh request does not guarantee a frame rate.
+
+### Local measurements during development
+
+The local echo test measured 32 key events in each mode. The last column times the first frame callback after parsed output. Metal reports GPU command completion and Core Graphics reports drawing. Neither callback measures physical presentation. These numbers cannot be compared directly with the M4 Pro workload above.
+
+| Renderer and mode | Key dispatch p95 | Parsed echo p95 | Callback p95 |
+| --- | ---: | ---: | ---: |
+| Metal, full screen | 1.62 ms | 4.71 ms | 12.86 ms |
+| Metal, windowed | 1.37 ms | 7.06 ms | 12.98 ms |
+| Core Graphics, full screen | 1.48 ms | 1.99 ms | 12.37 ms |
+| Core Graphics, windowed | 1.11 ms | 5.35 ms | 12.07 ms |
+
+Before adding the side-by-side layout, the native session table handled full-screen wheel events in 4.33 ms at p95 in the default run. With a simulated in-flight frame holding the render lock, opening ⌘K took 54 ms in that run. Before saved-row reuse and removing a redundant filter pass, the same test took 122 ms. These are individual timings. The scroll test measured 0.44 seconds of process CPU time with Metal and 0.63 with Core Graphics for roughly one second of scrolling.
+
 ## Full-screen input in 2.0.0 build 28
 
 On the affected 16-inch M4 Pro, the build 26 profile showed the Metal render thread waiting in `CAMetalLayer.nextDrawable()` in 834 of 835 and 897 of 897 full-screen samples, compared with 9 of 104 and 8 of 66 windowed samples. Key handling waited for the same lock in all sampled input stacks. These are sample counts. They do not measure individual key latency or prove what caused the display to withhold drawables.
@@ -39,10 +76,10 @@ The release benchmark runs three batches per operation. The table shows median b
 | Refresh an unchanged 2,000-session chooser | 60.32 ms | 9.78 ms | 84% |
 | Refresh styling on a 1,500 × 900 point terminal | 0.453 ms | 0.322 ms | 29% |
 
-Run the benchmark from the repository root with a graphical macOS session.
+These refresh timings are historical. The live scroll check below exercises both renderers in a graphical macOS session.
 
 ```sh
-CCS_BENCHMARK=1 swift test -c release --filter WorkspacePerformanceTests
+CCS_BENCHMARK=1 swift test -c release --filter WorkspacePerformanceTests.testScrollResponsiveness
 ```
 
 - **Chooser.** Read the home directory and enabled providers once per pass. Use a set of running conversation IDs to join embedded sessions to history. Reuse row storage.
@@ -68,17 +105,19 @@ The scroll fixture generates 1,040 lines and requests 120 scroll steps at 120 Hz
 
 Both optimized renderers sustained the requested input rate. Metal used about 43% less process CPU time in this run. Timer intervals measure how promptly AppKit handles the next input. They do not measure display frame rate, GPU cost or keyboard latency. Run the benchmark with the display awake and an unlocked desktop. A zero-draw run provides no rendering measurement.
 
-The chooser now compares the complete ordered row data before rebuilding unchanged results. The latest optimized medians across three batches were 1.98 ms per unchanged 2,000-session update and 0.337 ms per styling refresh. Recheck with the same window size and fixture after dependency changes.
+The chooser now compares the complete ordered row data before rebuilding unchanged results. The latest optimized medians across three batches were 1.98 ms per unchanged 2,000-session update and 0.337 ms per styling refresh. The release suite now checks that unchanged cells are reused and that scrolling defers refresh until idle.
 
 ## Full-screen session picker
 
 Run the following on an unlocked desktop. The test opens a temporary window and enters and exits full screen.
 
 ```sh
-CCS_TEST_REPORT_SPACES=1 swift test -c release --filter WorkspacePerformanceTests.testLargeClaudeListDuringActivityChanges
+CCS_TEST_REPORT_SPACES=1 swift test -c release --filter WorkspacePerformanceTests.testWorkspaceInFullScreen
 ```
 
-The fixture opens a real workspace with its launcher, 5,000 synthetic saved Claude sessions and one interactive session. It sends 180 pixel wheel events through the window, first down and then up, in each window mode. A history snapshot changes the live status every 20 events. The test checks that the viewport moves both ways, selection survives, and a pending refresh runs after the final wheel event even when there is no gesture-end event.
+The default pass opens a real workspace with 5,000 synthetic saved Claude sessions and one interactive session. It sends 180 pixel wheel events through the window, first down and then up, in each window mode. A history snapshot changes the live status every 20 events. The test checks that the viewport moves both ways, selection survives, and a pending refresh runs after the final wheel event even when there is no gesture-end event.
+
+The second pass with `CCS_DISABLE_METAL=1` starts with a live terminal. The native table has no renderer dependency, so the first pass covers it once per window mode. Both passes check typing, resizing, opening Sessions and restoring focus. The dedicated Spaces test verifies the floating launcher and dock.
 
 The 2.1 test called `scrollRowToVisible` on a standalone table. Its 9.4 ms full-screen result covered row jumps and synchronous display requests. It missed the wheel event path, Space transitions in the workspace, and work between requests. The current test reports synchronous event time, intervals including the event loop, and process CPU time. These measurements exclude provider calls, physical trackpad input and display scanout. They cannot establish the frame rate on another Mac.
 

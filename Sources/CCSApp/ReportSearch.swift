@@ -15,6 +15,7 @@ final class ReportSearch {
     private(set) var failed = 0
     var onUpdate: (() -> Void)?
     var searching: Bool { ticket != nil }
+    var hasScope: Bool { !scope.isEmpty }
 
     init(load: @escaping Loader) { self.load = load }
 

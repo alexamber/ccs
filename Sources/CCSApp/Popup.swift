@@ -8,8 +8,10 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private let drafts = VisibleDrafts()
     private let reportSearch: ReportSearch
     private var evidence = [String: [ReportReference]]()
-    var settings: Settings
+    private let filters = SessionFilters()
+    var settings: Settings { filters.settings }
     var onSettings: (() -> Void)?
+    var onProviderSetup: (() -> Void)?
     var onFocus: ((Session) -> Bool)?
     var onOpenWorkspace: ((WorkspaceLaunch, NSScreen?) -> Void)?
     var onSave: ((Settings) throws -> Void)?
@@ -21,7 +23,12 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private let compactTopics = NSPopUpButton()
     private var filingSession: Session?
     private(set) var chooser: TopicChooser?
-    private var filingPopover: NSPopover?
+    private(set) var topicCreation: TopicCreationForm?
+    private var topicPopover: NSPopover?
+    private var creatingTopic = false
+    private var canCreateTopic: Bool {
+        !creatingTopic && topicCatalog != nil && topicCatalog?.discoveryIssue == nil
+    }
     private var suggestionSession: Session?
     private var suggestionFolders: [SessionTopic] = []
     private var feedback = ""
@@ -43,17 +50,15 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private var fileScope: NSButton { artifactBrowser.scopeButton }
     private var explicitFolder = false
     private var artifactWidth: NSLayoutConstraint!
-    private let grouping = NSSegmentedControl(labels: ["Recent", "Folders"], trackingMode: .selectOne, target: nil, action: nil)
-    private let providers = NSSegmentedControl(labels: ProviderFilter.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
-    private let ranges = NSPopUpButton()
-    private let newProvider = NSPopUpButton()
     private let shortcuts = PlainButton(title: "Shortcuts", target: nil, action: nil)
     private var shortcutsPopover: NSPopover?
     private let count = NSTextField(labelWithString: ""), message = NSTextField(labelWithString: "")
-    private let empty = NSTextField(labelWithString: "Loading sessions…")
+    private let empty = SessionEmptyState(hasStatus: false)
     private(set) var sessions = [Session]()
     private var rows = [SessionRow](), timer: Timer?, monitor: Any?
     private var generation = 0, loading = false, asking = false
+    // History requests survive closing the picker. Focus changes do not.
+    private var presentation = 0
     private var reloading = false
     private var rowStatus = [String: Bool]()
     private var displayedRecent: Bool?
@@ -77,15 +82,15 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private var launching = false, issues = [Provider: String]()
     private var installedProviders: [Provider]?
     private var previousApplication: NSRunningApplication?
-    private var days: Int, recent: Bool
+    private var recent: Bool { filters.recent }
     init(engine: Engine, settings: Settings,
          loadHistory: ((@escaping (Result<HistorySnapshot, Error>) -> Void) -> Void)? = nil,
          artifactBrowser: ArtifactBrowser? = nil, reportLoader: ReportSearch.Loader? = nil) {
-        self.engine = engine; self.settings = settings
+        self.engine = engine
         self.artifactBrowser = artifactBrowser ?? ArtifactBrowser(sharedSearch: true)
         self.reportSearch = ReportSearch(load: reportLoader ?? engine.loadReportReferences)
         self.loadHistory = loadHistory ?? engine.loadHistory
-        days = settings.defaultDays; recent = !settings.folders
+        filters.apply(settings)
         panel = PickerPanel(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 594), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
         drafts.onUpdate = { [weak self] in
@@ -108,46 +113,38 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             stack.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -20),
             stack.topAnchor.constraint(equalTo: background.topAnchor, constant: 20),
             stack.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -16)])
-        search.placeholderString = "Search sessions, topics and files"; search.font = .systemFont(ofSize: 17)
-        search.delegate = self; search.sendsSearchStringImmediately = true
+        search.delegate = self
         search.setAccessibilityLabel("Search sessions, topics and artifact filenames")
         fileScope.target = self; fileScope.action = #selector(toggleFileScope)
         fileScope.controlSize = .small; fileScope.isHidden = true
         fileScope.image = NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: "Switch file scope")
         fileScope.imagePosition = .imageOnly
-        search.setContentHuggingPriority(.defaultLow, for: .horizontal)
         scopeButton.target = self; scopeButton.action = #selector(leaveTopic); scopeButton.controlSize = .small
         scopeButton.isHidden = true; scopeButton.toolTip = "Back to search results (Esc)"
         createButton.toolTip = "Create a topic with the name in the search field"
-        createButton.controlSize = .small; createButton.target = self; createButton.action = #selector(createTopic)
+        createButton.controlSize = .small; createButton.target = self; createButton.action = #selector(createFromSearch)
         createButton.isHidden = true
-        let searchRow = NSStackView(views: [scopeButton, search, createButton]); searchRow.alignment = .centerY
-        stack.addArrangedSubview(searchRow); searchRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        let bar = NSStackView(); bar.spacing = 8
-        ranges.addItems(withTitles: dateWindows.map(sessionDateTitle))
-        ranges.controlSize = .small; ranges.font = .systemFont(ofSize: 11)
-        ranges.target = self; ranges.action = #selector(changeRange); ranges.selectItem(at: dateWindows.firstIndex(of: days) ?? 2)
-        ranges.setAccessibilityLabel("Date range")
-        grouping.target = self; grouping.action = #selector(changeView)
-        grouping.setAccessibilityLabel("Session grouping"); grouping.toolTip = "Switch Recent / Folders (⌃⇥)"
-        providers.target = self; providers.action = #selector(changeProvider)
-        providers.setAccessibilityLabel("Session provider"); providers.toolTip = "⌘1 All · ⌘2 Claude · ⌘3 Codex"
-        updateFilters()
+        filters.onSave = { [weak self] value in try self?.onSave?(value) }
+        filters.onChange = { [weak self] in
+            self?.updateNewSessionHelp()
+            self?.reload()
+        }
+        newButton.target = self
+        newButton.action = #selector(newInScope)
+        let searchRow = filters.searchRow(search, new: newButton, prefix: [scopeButton], suffix: [createButton])
+        stack.addArrangedSubview(searchRow)
+        searchRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        let bar = NSStackView()
+        bar.spacing = 8
         count.font = .systemFont(ofSize: 11); count.textColor = .secondaryLabelColor
         compactTopics.controlSize = .small; compactTopics.setAccessibilityLabel("Browse topic")
+        compactTopics.autoenablesItems = false
         compactTopics.target = self; compactTopics.action = #selector(chooseCompactTopic); compactTopics.isHidden = true
         bar.addArrangedSubview(compactTopics)
-        for control in [grouping, providers] {
-            control.controlSize = .small; control.font = .systemFont(ofSize: 11)
-            bar.addArrangedSubview(control)
-        }
+        for control in filters.toolbarItems { bar.addArrangedSubview(control) }
         let toolbarSpace = NSView()
         toolbarSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
         bar.addArrangedSubview(toolbarSpace)
-        newButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
-        newButton.imagePosition = .imageLeading; newButton.bezelStyle = .rounded
-        newButton.target = self; newButton.action = #selector(newInScope)
-        bar.addArrangedSubview(newButton)
         stack.addArrangedSubview(bar)
         bar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("session")))
@@ -159,7 +156,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let sectionTitle = NSTextField(labelWithString: "Sessions")
         sectionTitle.font = .systemFont(ofSize: 12, weight: .semibold)
         let headingSpace = NSView(); headingSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let sectionHeading = NSStackView(views: [sectionTitle, count, headingSpace, ranges]); sectionHeading.spacing = 8
+        let sectionHeading = NSStackView(views: [sectionTitle, count, headingSpace]); sectionHeading.spacing = 8
         sectionTitle.setContentHuggingPriority(.required, for: .horizontal)
         count.setContentHuggingPriority(.required, for: .horizontal)
         sectionHeading.heightAnchor.constraint(equalToConstant: 24).isActive = true
@@ -168,6 +165,8 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             else if choice == .all { self?.leaveTopic() }
         }
         topics.onNavigate = { [weak self] in self?.followHighlightedTopic() }
+        topics.newTopicButton.target = self
+        topics.newTopicButton.action = #selector(beginTopicCreation(_:))
         let left = NSStackView(views: [sectionHeading, scroll]); left.orientation = .vertical; left.alignment = .leading; left.spacing = 8
         sectionHeading.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
         scroll.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
@@ -194,9 +193,8 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             guard let self, self.wantsFileFocus else { return }
             self.wantsFileFocus = false; _ = self.artifactBrowser.focusFiles()
         }
-        empty.textColor = .secondaryLabelColor; empty.font = .systemFont(ofSize: 13)
-        empty.translatesAutoresizingMaskIntoConstraints = false; scroll.addSubview(empty)
-        NSLayoutConstraint.activate([empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor), empty.centerYAnchor.constraint(equalTo: scroll.centerYAnchor)])
+        empty.install(in: background, over: scroll)
+        empty.onAction = { [weak self] mode in self?.recoverSessions(mode) }
         message.font = .systemFont(ofSize: 11); message.textColor = .secondaryLabelColor
         message.lineBreakMode = .byTruncatingTail; message.setAccessibilityLabel("Session status")
         let footer = NSStackView(); footer.spacing = 8
@@ -206,12 +204,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         undo.toolTip = "Undo topic assignment"
         undo.target = self; undo.action = #selector(undoLastFiling); undo.isHidden = true
         footer.addArrangedSubview(undo)
-        newProvider.controlSize = .small; newProvider.font = .systemFont(ofSize: 11)
-        newProvider.target = self; newProvider.action = #selector(changeNewProvider)
-        newProvider.setAccessibilityLabel("Provider for new sessions")
-        newProvider.toolTip = "Provider for the next new session (⌘⇧N)"
-        bar.addArrangedSubview(newProvider)
-        configureNewProvider()
+        updateNewSessionHelp()
         shortcuts.target = self; shortcuts.action = #selector(showShortcuts)
         shortcuts.font = .systemFont(ofSize: 10)
         shortcuts.toolTip = "All keyboard shortcuts (⌘/)"; shortcuts.setAccessibilityLabel("Keyboard shortcuts")
@@ -232,8 +225,11 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isVisible, !self.asking else { return event }
 
-            if self.filingPopover?.isShown == true {
-                if event.keyCode == 53 { self.endFiling(); return nil }
+            if self.topicPopover?.isShown == true {
+                if event.keyCode == 53 {
+                    if self.chooser?.cancelCreation() != true { self.dismissTopicPopover() }
+                    return nil
+                }
                 return event
             }
             if self.shortcutsPopover?.isShown == true {
@@ -249,15 +245,11 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     deinit { if let monitor { NSEvent.removeMonitor(monitor) }; timer?.invalidate() }
     func apply(_ settings: Settings, refreshHistory: Bool = true) {
         let sourcesChanged = self.settings.enabledProviders != settings.enabledProviders || self.settings.topicsDirectory != settings.topicsDirectory
-        if sourcesChanged { endFiling(); generation += 1; terminalTargets = nil; terminalStatusCurrent = false }
-        if self.settings.defaultDays != settings.defaultDays { days = settings.defaultDays }
-        if self.settings.folders != settings.folders { recent = !settings.folders }
-        self.settings = settings
+        if sourcesChanged { dismissTopicPopover(); generation += 1; terminalTargets = nil; terminalStatusCurrent = false }
+        filters.apply(settings)
         search.placeholderString = topicScope.map { "Search in " + $0.name } ?? "Search sessions, topics and files"
         table.setAccessibilityLabel(settings.enabledProviders.map(\.title).joined(separator: " and ") + " sessions")
-        ranges.selectItem(at: dateWindows.firstIndex(of: days) ?? 2)
-        updateFilters()
-        configureNewProvider()
+        updateNewSessionHelp()
         shortcutsPopover?.close()
         if panel.isVisible { reload() }
         if sourcesChanged && refreshHistory { refresh() }
@@ -265,21 +257,23 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private func updateCompactTopics() {
         let topics = topicCatalog?.topics ?? []
         let names = ["All sessions"] + topics.map(\.name)
-        if compactTopics.itemTitles != names {
+        if compactTopics.itemTitles != names + ["", "New topic…"] {
             compactTopics.removeAllItems(); compactTopics.addItems(withTitles: names)
+            compactTopics.menu?.addItem(.separator())
+            compactTopics.menu?.addItem(NSMenuItem(title: "New topic…", action: nil, keyEquivalent: ""))
         }
+        compactTopics.lastItem?.isEnabled = canCreateTopic
         compactTopics.selectItem(at: topicScope.flatMap { topics.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
     }
     @objc private func chooseCompactTopic() {
+        if compactTopics.selectedItem === compactTopics.lastItem {
+            updateCompactTopics()
+            beginTopicCreation(compactTopics)
+            return
+        }
         let index = compactTopics.indexOfSelectedItem - 1
         if let topics = topicCatalog?.topics, topics.indices.contains(index) { openTopic(topics[index]) }
         else { leaveTopic() }
-    }
-    private func configureNewProvider() {
-        newProvider.removeAllItems(); newProvider.addItems(withTitles: settings.enabledProviders.map(\.title))
-        newProvider.selectItem(at: settings.enabledProviders.firstIndex(of: settings.newProvider) ?? 0)
-        newProvider.isHidden = settings.enabledProviders.count < 2
-        updateNewSessionHelp()
     }
     private func updateNewSessionHelp() {
         let label = "New " + settings.newProvider.title + " session in " + (topicScope?.name ?? "a new dated folder")
@@ -294,7 +288,9 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         }
         // Keep the last snapshot searchable while fresh metadata is collected.
         // Cached conversation metadata does not establish that its tab is still open.
+        presentation += 1
         terminalStatusCurrent = false
+        filters.resetOpenOnly()
         topicScope = nil; scopeButton.isHidden = true; previousQuery = ""; previousSelection = nil
         search.placeholderString = "Search sessions, topics and files"; explicitFolder = false
         search.stringValue = ""; reload()
@@ -302,6 +298,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
         let f = screen.visibleFrame
         panel.setContentSize(NSSize(width: min(1080, f.width - 32), height: min(594, f.height - 50)))
+        filters.layout(for: panel.frame.width)
         let compact = panel.frame.width < 820
         topics.isHidden = compact; topicDivider.isHidden = compact; compactTopics.isHidden = !compact
         if compact { updateCompactTopics() }
@@ -320,7 +317,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         guard panel.isVisible, !asking else { return }
         let wasActive = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
         shortcutsPopover?.close()
-        closePreview(); endFiling()
+        closePreview(); dismissTopicPopover()
         panel.orderOut(nil); timer?.invalidate(); timer = nil
         artifactBrowser.cancel(); reportSearch.stop(); drafts.clear()
         suggestionRequest?.cancel(); suggestionSession = nil; suggested = nil
@@ -333,12 +330,13 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         wantsFileFocus = false
     }
     func showFiles(for session: Session) {
-        endFiling(); closePreview()
+        dismissTopicPopover(); closePreview()
         topicScope = nil; scopeButton.isHidden = true; search.placeholderString = "Search sessions, topics and files"
         if !sessions.contains(where: { $0.key == session.key }) { sessions.append(session) }
         if !settings.providerFilter.includes(session.provider) {
-            settings.providerFilter = ProviderFilter(rawValue: session.provider.rawValue) ?? .all
-            updateFilters()
+            var value = settings
+            value.providerFilter = ProviderFilter(rawValue: session.provider.rawValue) ?? .all
+            filters.apply(value)
         }
         show(); search.stringValue = ""; reload()
         if let row = rows.firstIndex(where: { $0.session?.key == session.key }) { select(row) }
@@ -346,10 +344,10 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         artifactBrowser.show(folder: session.cwd, refresh: true)
     }
     func owns(_ window: NSWindow) -> Bool {
-        window === panel || window === shortcutsPopover?.contentViewController?.view.window || window === filingPopover?.contentViewController?.view.window
+        window === panel || window === shortcutsPopover?.contentViewController?.view.window || window === topicPopover?.contentViewController?.view.window
     }
     func windowDidResignKey(_ notification: Notification) {
-        if shortcutsPopover?.isShown != true && filingPopover == nil { hide(restoreFocus: false) }
+        if shortcutsPopover?.isShown != true && topicPopover == nil { hide(restoreFocus: false) }
     }
     func refresh() {
         guard !loading else { return }; loading = true
@@ -366,9 +364,14 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
                 if let target = self.filingSession,
                    payload.topicCatalog?.topics != self.topicCatalog?.topics ||
                     payload.sessions.first(where: { $0.key == target.key }).map({ $0.topic != target.topic }) ?? true {
-                    self.endFiling()
+                    self.dismissTopicPopover()
                 }
                 self.topicCatalog = payload.topicCatalog
+                if let form = self.topicCreation {
+                    if let catalog = self.topicCatalog, catalog.discoveryIssue == nil {
+                        form.update(existingNames: catalog.topics.map(\.name))
+                    } else { self.dismissTopicPopover() }
+                }
                 if let scope = self.topicScope, let catalog = payload.topicCatalog, !catalog.topics.contains(scope) {
                     self.topicScope = nil; self.scopeButton.isHidden = true
                     self.search.placeholderString = "Search sessions, topics and files"
@@ -390,11 +393,17 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         defer { reloading = false; if panel.isVisible { updateArtifacts() } }
         let keep = selected?.key
         let previousRows = rows, previousEvidence = evidence
-        let cutoff = days == 0 ? 0 : Date().timeIntervalSince1970 - Double(days) * 86400
+        filters.topicScope = topicScope != nil
+        let selection = filters.selection
+        func isOpen(_ session: Session) -> Bool {
+            terminalOpen(for: session) == true || (session.provider == .claude && session.live != nil)
+        }
         let sessionQuery = search.stringValue
         let query = sessionQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let scoped = sessions.filter { settings.enabledProviders.contains($0.provider) && settings.providerFilter.includes($0.provider) && (topicScope == nil || $0.topic == topicScope) }
-        rows = sessionRows(scoped.filter { topicScope != nil || (terminalStatusCurrent && terminalTargets?[$0.key] != nil) || $0.mtime >= cutoff },
+        let scoped = sessions.filter {
+            selection.includes($0, open: isOpen($0)) && (topicScope == nil || $0.topic == topicScope)
+        }
+        rows = sessionRows(scoped.filter { selection.inRange($0.mtime, open: isOpen($0)) },
                            query: sessionQuery, recent: recent, tree: false, includeTopicNames: false)
         evidence.removeAll(keepingCapacity: true)
         if panel.isVisible, !query.isEmpty {
@@ -424,9 +433,9 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let choices: [PickerTopics.Choice] = [.all] + matches.map { .topic($0, detail: "") }
         topics.display(choices, filing: false, highlight: topicScope,
                        selectFirst: topicScope == nil && !query.isEmpty && sessionCount == 0)
-        createButton.isHidden = topicScope != nil || query.isEmpty || !matches.isEmpty || sessionCount > 0
-        ranges.isEnabled = topicScope == nil
-        ranges.selectItem(at: dateWindows.firstIndex(of: topicScope == nil ? days : 0) ?? 2)
+        topics.newTopicButton.isEnabled = canCreateTopic
+        topics.newTopicButton.toolTip = topicCatalog?.discoveryIssue ?? "Create a topic folder without attaching a session"
+        createButton.isHidden = !canCreateTopic || topicScope != nil || !TopicLibrary.isValidName(query) || !matches.isEmpty || sessionCount > 0
         let nextStatus = Dictionary(rows.compactMap { row -> (String, Bool)? in
             guard let s = row.session, let status = terminalOpen(for: s) else { return nil }
             return (s.key, status)
@@ -449,19 +458,40 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         }
         rowStatus = nextStatus; displayedMinute = minute; displayedRecent = recent
         count.stringValue = String(sessionCount)
-        empty.isHidden = rows.contains { $0.selectable }; empty.stringValue = search.stringValue.isEmpty ? "No sessions in this range" : "No sessions match"
-        if sessions.isEmpty, let installedProviders, installedProviders.isEmpty {
-            empty.stringValue = "Install " + settings.enabledProviders.map { $0 == .claude ? "Claude Code" : "Codex" }.joined(separator: " or ") + " to get started"
+        if sessionCount > 0 { empty.show(nil) }
+        else if refreshError != nil { empty.show(.retry) }
+        else if !hasLoaded { empty.show(.loading) }
+        else {
+            let hasSessions = !scoped.isEmpty || sessions.contains {
+                selection.providers.contains($0.provider) && (topicScope == nil || $0.topic == topicScope)
+            }
+            empty.show(.resolve(filters: filters, installed: installedProviders, query: query, hasSessions: hasSessions,
+                                matchesProvider: !scoped.isEmpty, scoped: topicScope != nil, searchingFiles: reportSearch.searching))
         }
-        if !hasLoaded { empty.stringValue = refreshError == nil ? "Loading sessions…" : "Couldn’t load sessions. Press ⌘R to retry." }
-        if hasLoaded, !query.isEmpty, sessionCount == 0 {
-            empty.stringValue = reportSearch.searching ? "Searching session file references…" : "No matching session reference found"
-        }
-        let selection = keep.flatMap { key in rows.firstIndex { $0.session?.key == key } } ?? rows.firstIndex { $0.selectable }
-        if let selection, table.selectedRow != selection { select(selection) }
+        let selectedRow = keep.flatMap { key in rows.firstIndex { $0.session?.key == key } } ?? rows.firstIndex { $0.selectable }
+        if let selectedRow, table.selectedRow != selectedRow { select(selectedRow) }
         updateSuggestion()
         updateFooter()
     }
+
+    private func recoverSessions(_ mode: SessionEmptyState.Mode) {
+        switch mode {
+        case .setup:
+            hide(restoreFocus: false)
+            (onProviderSetup ?? onSettings)?()
+            return
+        case .first: newInScope(); return
+        case .search, .searchingFiles: updateQuery("")
+        case .allSessions: leaveTopic()
+        case .saved: filters.toggleOpenOnly()
+        case .providers: filters.selectProvider(.all)
+        case .dates: filters.showAllDates()
+        case .retry: refresh()
+        case .loading: return
+        }
+        panel.makeFirstResponder(search)
+    }
+
     private func updateArtifacts(refresh: Bool = false) {
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard preview == nil else { return }
@@ -496,10 +526,9 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     var selected: Session? { table.selectedRow >= 0 && table.selectedRow < rows.count ? rows[table.selectedRow].session : nil }
     func select(_ row: Int) { table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false); table.scrollRowToVisible(row) }
     func move(_ delta: Int) {
-        let choices = rows.indices.filter { rows[$0].selectable }
-        guard !choices.isEmpty else { return }
-        let current = choices.firstIndex(of: table.selectedRow) ?? 0
-        select(choices[min(max(0, current + delta), choices.count - 1)])
+        if let row = SessionNavigation.row(from: table.selectedRow, by: delta, count: rows.count, selectable: { rows[$0].selectable }) {
+            select(row)
+        }
     }
     func handle(_ event: NSEvent) -> Bool {
         let command = event.modifierFlags.contains(.command)
@@ -520,10 +549,11 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             }
             return false
         }
+        if filters.handle(event) { return true }
         // Other controls retain their native arrows, Return, Tab and Shift-Tab.
         if [36, 76, 125, 126, 121, 116, 115, 119].contains(event.keyCode), (!navigatingSessions || !event.modifierFlags.intersection([.control, .option, .command]).isEmpty) { return false }
         switch event.keyCode {
-        case 53: if !search.stringValue.isEmpty { updateQuery("") } else if topicScope != nil { leaveTopic() } else { hide() }
+        case 53: if !search.stringValue.isEmpty { updateQuery("") } else if filters.openOnly { filters.toggleOpenOnly() } else if topicScope != nil { leaveTopic() } else { hide() }
         case 17 where command: if let selected { beginFiling(selected) }
         case 36, 76:
             if topicScope == nil, !event.modifierFlags.contains(.shift), responder === search.currentEditor(),
@@ -555,16 +585,8 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         case 116: move(-10)
         case 115: move(-rows.count)
         case 119: move(rows.count)
-        case 48 where control && !command: recent.toggle(); updateFilters(); reload()
-        case 123 where command, 124 where command:
-            guard topicScope == nil else { return true }
-            days = cycleWindow(days, step: event.keyCode == 124 ? 1 : -1)
-            ranges.selectItem(at: dateWindows.firstIndex(of: days) ?? 2); reload()
-        case 45 where command:
-            if event.modifierFlags.contains(.shift) { newProvider.performClick(nil) } else { newInScope() }
-        case 18 where command: selectFilter(.all)
-        case 19 where command: selectFilter(.claude)
-        case 20 where command: selectFilter(.codex)
+        case 45 where command && !control && !event.modifierFlags.contains(.shift):
+            if !event.isARepeat { newInScope() }
         case 15 where command: reportSearch.stop(); artifactBrowser.invalidateSearch(); refresh()
         case 3 where command: panel.makeFirstResponder(search); search.selectText(nil)
         case 43 where command: settingsClicked()
@@ -589,25 +611,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         }
         reload()
     }
-    private func updateFilters() {
-        grouping.selectedSegment = recent ? 0 : 1
-        providers.selectedSegment = ProviderFilter.allCases.firstIndex(of: settings.providerFilter) ?? 0
-        providers.isHidden = settings.enabledProviders.count < 2
-    }
-    @objc private func changeView() { recent = grouping.selectedSegment == 0; reload() }
-    @objc func changeRange() { days = dateWindows[ranges.indexOfSelectedItem]; reload() }
-    @objc private func changeProvider() { selectFilter(ProviderFilter.allCases[providers.selectedSegment]) }
-    func selectFilter(_ filter: ProviderFilter) {
-        guard filter == .all || settings.enabledProviders.contains(where: { filter.includes($0) }) else { return }
-        var value = Settings.load(); value.providerFilter = filter
-        do { try onSave?(value) }
-        catch { updateFilters(); showError(error, window: panel) }
-    }
-    @objc private func changeNewProvider() {
-        var value = Settings.load(); value.newProvider = settings.enabledProviders[max(0, newProvider.indexOfSelectedItem)]
-        do { try onSave?(value) }
-        catch { newProvider.selectItem(at: settings.enabledProviders.firstIndex(of: settings.newProvider) ?? 0); showError(error, window: panel) }
-    }
+    func selectFilter(_ filter: ProviderFilter) { filters.selectProvider(filter) }
     @objc private func browseSessionFiles() {
         guard table.clickedRow >= 0, selected != nil, topicScope == nil, filingSession == nil else { return }
         explicitFolder = true; updateArtifacts()
@@ -632,6 +636,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             ("Space", "Preview the selected file"),
             ("⇧↵", topicScope == nil ? "Start clean in the selected folder" : "Start in this topic"),
             ("⌃⇥", "Switch Recent / Folders"),
+            ("⇧⌘O", "Show only open sessions"),
             ("⇥ / ⇧⇥", "Move keyboard focus"),
             ("⌘← / ⌘→", "Change date range"),
             ("⌘N", (topicScope == nil ? "New dated session · " : "New session in this topic · ") + settings.newProvider.title)
@@ -732,7 +737,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if !reloading, let filingSession, selected?.key != filingSession.key { endFiling() }
+        if !reloading, let filingSession, selected?.key != filingSession.key { dismissTopicPopover() }
         if !reloading, panel.isVisible {
             explicitFolder = topicScope == nil && selected != nil
             updateArtifacts(); updateSuggestion(); updateFooter()
@@ -784,7 +789,7 @@ extension Popup {
         panel.makeFirstResponder(search)
     }
     private func setTopicScope(_ topic: SessionTopic?) {
-        endFiling()
+        dismissTopicPopover()
         if let topic {
             if topicScope == nil {
                 previousQuery = search.stringValue
@@ -815,12 +820,56 @@ extension Popup {
             if case .failure(let error) = $0 { showError(error) }
         }
     }
-    @objc private func createTopic() {
-        let name = search.stringValue
+    @objc private func beginTopicCreation(_ anchor: NSView) {
+        guard canCreateTopic, let catalog = topicCatalog else { return }
+        dismissTopicPopover()
+        let form = TopicCreationForm(attaching: false)
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let suggest = topicScope == nil && TopicLibrary.isValidName(query) && catalog.named(query) == nil
+        form.prepare(existingNames: catalog.topics.map(\.name), suggestedName: suggest ? query : "")
+        form.onCreate = { [weak self, weak form] name in
+            guard let self, let form, self.topicCreation === form else { return }
+            self.dismissTopicPopover()
+            self.createTopic(named: name)
+        }
+        form.onCancel = { [weak self, weak form] in
+            guard let self, let form, self.topicCreation === form else { return }
+            self.dismissTopicPopover()
+        }
+        let controller = NSViewController()
+        let stack = NSStackView(views: [form])
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        form.widthAnchor.constraint(equalToConstant: TopicCreationForm.preferredWidth).isActive = true
+        controller.view = stack
+        controller.preferredContentSize = stack.fittingSize
+        topicCreation = form
+        showTopicPopover(controller, relativeTo: anchor.bounds, of: anchor)
+        form.focus()
+    }
+
+    @objc private func createFromSearch() {
+        guard !createButton.isHidden else { return }
+        createTopic(named: search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func createTopic(named name: String) {
+        guard canCreateTopic, TopicLibrary.isValidName(name), topicCatalog?.named(name) == nil else { return }
+        let request = generation, picker = presentation, scope = topicScope, query = search.stringValue
+        creatingTopic = true
+        reload()
         engine.perform({ service, _ in try service.topicLibrary.create(name) }) { [weak self] result in
+            guard let self else { return }
+            self.creatingTopic = false
             switch result {
-            case .success(let topic): self?.openTopic(topic); self?.refresh()
-            case .failure(let error): showError(error, window: self?.panel)
+            case .success(let topic):
+                // A slow folder creation must not steal focus from a later search.
+                if self.panel.isVisible, self.presentation == picker, self.generation == request, self.topicScope == scope,
+                   self.search.stringValue == query {
+                    self.openTopic(topic)
+                }
+                self.generation += 1
+                self.refresh()
+            case .failure(let error): self.reload(); showError(error, window: self.panel)
             }
         }
     }
@@ -854,31 +903,41 @@ extension Popup {
 
     func beginFiling(_ session: Session, anchor: NSButton? = nil) {
         guard !filingBusy, let catalog = topicCatalog, let row = rows.firstIndex(where: { $0.session?.key == session.key }) else { return }
-        endFiling()
+        dismissTopicPopover()
         let rect = anchor.map { table.convert($0.bounds, from: $0) } ?? table.rect(ofRow: row)
         select(row)
         let controller = TopicChooser(session: session, catalog: catalog)
-        controller.list.onPick = { [weak self] choice in self?.performFiling(choice, for: session) }
-        controller.onCancel = { [weak self] in self?.endFiling() }
-        let popover = NSPopover()
-        popover.behavior = .transient; popover.animates = false; popover.delegate = self
-        filingSession = session; chooser = controller; filingPopover = popover
-        popover.contentViewController = controller
-        popover.show(relativeTo: NSRect(x: rect.maxX - 24, y: rect.minY, width: 24, height: rect.height), of: table, preferredEdge: .maxY)
+        controller.list.onPick = { [weak self, weak controller] choice in
+            guard let self, let controller, self.chooser === controller, self.filingSession?.key == session.key else { return }
+            self.performFiling(choice, for: session)
+        }
+        controller.onCancel = { [weak self] in self?.dismissTopicPopover() }
+        filingSession = session; chooser = controller
+        showTopicPopover(controller, relativeTo: NSRect(x: rect.maxX - 24, y: rect.minY, width: 24, height: rect.height), of: table)
         if !controller.field.isHidden { controller.view.window?.makeFirstResponder(controller.field) }
     }
 
-    func popoverDidClose(_ notification: Notification) {
-        guard let popover = notification.object as? NSPopover, popover === filingPopover else { return }
-        filingSession = nil; chooser = nil; filingPopover = nil
+    private func showTopicPopover(_ controller: NSViewController, relativeTo rect: NSRect, of anchor: NSView) {
+        let popover = NSPopover()
+        popover.behavior = .transient; popover.animates = false; popover.delegate = self
+        topicPopover = popover
+        popover.contentViewController = controller
+        popover.show(relativeTo: rect, of: anchor, preferredEdge: .maxY)
     }
-    private func endFiling() {
-        filingPopover?.close()
-        filingSession = nil; chooser = nil; filingPopover = nil
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, popover === topicPopover else { return }
+        filingSession = nil; chooser = nil; topicCreation = nil; topicPopover = nil
+    }
+    private func dismissTopicPopover() {
+        let restoreSearch = topicCreation != nil
+        topicPopover?.close()
+        filingSession = nil; chooser = nil; topicCreation = nil; topicPopover = nil
+        if restoreSearch { panel.makeFirstResponder(search) }
     }
     private func performFiling(_ choice: PickerTopics.Choice, for session: Session, undoing: Bool = false) {
         guard !filingBusy, choice != .all else { return }
-        filingBusy = true; endFiling(); clearNotice(); updateFooter()
+        filingBusy = true; dismissTopicPopover(); clearNotice(); updateFooter()
         engine.perform({ service, _ in
             try service.applyTopicChoice(choice, to: session)
         }) { [weak self] result in

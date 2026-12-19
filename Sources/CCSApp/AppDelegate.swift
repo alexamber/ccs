@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func makeWorkspace() -> ReportDesk {
         let desk = ReportDesk(engine: self.engine)
         desk.applySettings(self.settings)
+        desk.onProviderSetup = { [weak self] in self?.showProviderSettings() }
         desk.onSaveSettings = { [weak self] settings in try self?.updateSettings(settings) }
         desk.onTopicChange = { [weak self, weak desk] session, catalog in
             self?.popup.topicChanged(session, catalog: catalog)
@@ -40,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var cliMenuItem: NSMenuItem?
     var newMenuItem: NSMenuItem?
     private let statusMenu = NSMenu()
+    private weak var statusMenuOrigin: NSWindow?
     private var updates: AppUpdates?
     static func setWorkspacePresentation(_ open: Bool) {
         let policy: NSApplication.ActivationPolicy = open ? .regular : .accessory
@@ -176,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }; self.refreshSessionOverview(generation: self.sessionOverview.generation, force: true)
         }
         popup.onSettings = { [weak self] in self?.showSettings() }
+        popup.onProviderSetup = { [weak self] in self?.showProviderSettings() }
         preferences = Preferences(settings: settings, engine: engine, terminals: terminals)
         preferences.onSave = { [weak self] value in try self?.updateSettings(value) }
         let terminalQueue = DispatchQueue(label: "io.github.alexamber.ccs.terminal", qos: .utility)
@@ -212,7 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         popup.onSave = { [weak self] value in try self?.updateSettings(value) }
         hotkey.onPress = { [weak self] in
             guard let self, !self.preferences.finishRecordingCurrentShortcut() else { return }
-            self.popup.show(repeatedHotkey: true)
+            self.presentSessionPicker(repeatedHotkey: true)
         }
         nextSessionKey.onPress = { [weak self] in self?.switchSession(step: 1) }
         previousSessionKey.onPress = { [weak self] in self?.switchSession(step: -1) }
@@ -321,6 +324,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         workspace.addItem(withTitle: "Show Files", action: #selector(ReportDesk.toggleFiles), keyEquivalent: "E")
         workspace.addItem(withTitle: "Open File…", action: #selector(ReportDesk.browseArtifact), keyEquivalent: "o")
         workspace.addItem(withTitle: "Show Artifact", action: #selector(ReportDesk.toggleArtifact), keyEquivalent: "0")
+        workspace.addItem(.separator())
+        workspace.addItem(withTitle: "Add Comment to Selection", action: #selector(ReportDesk.addComment), keyEquivalent: "M")
+        workspace.addItem(withTitle: "Review Comments", action: #selector(ReportDesk.reviewComments), keyEquivalent: "J")
         main.addItem(withTitle: "Workspace", action: nil, keyEquivalent: "").submenu = workspace
         let windows = NSMenu(title: "Window")
         windows.addItem(withTitle: "New Session", action: #selector(ReportDesk.newSessionHere), keyEquivalent: "t")
@@ -479,9 +485,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key); item.target = self; return item
     }
-    @objc func showPopup() { popup.show() }
+    private func presentSessionPicker(repeatedHotkey: Bool) {
+        if NSApp.isActive, !popup.panel.isVisible, settings.defaultTerminalID == nil,
+           reportDesks.presentSessionPicker(repeatedHotkey: repeatedHotkey) { return }
+        popup.show(repeatedHotkey: repeatedHotkey)
+    }
+
+    @objc func showPopup() {
+        guard let statusMenuOrigin, statusMenuOrigin === NSApp.keyWindow else { popup.show(); return }
+        presentSessionPicker(repeatedHotkey: false)
+    }
+
     @objc private func showStatusMenu() {
         guard let button = status.button else { return }
+        // Opening the menu activates CCS. Only reuse a workspace that already
+        // owned keyboard focus before that activation.
+        statusMenuOrigin = NSApp.isActive && !popup.panel.isVisible ? NSApp.keyWindow : nil
         popup.hide(restoreFocus: false)
         // A menu opened by an inactive LSUIElement can keep tracking after an
         // outside click. Activate first, then begin native tracking next cycle.
@@ -505,7 +524,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func newSession() { popup.newSession() }
     @objc func showSettings() { popup.hide(restoreFocus: false); preferences.show() }
-    @objc func installCLI() { showSettings(); if !preferences.isCLIInstalled { preferences.installCLI() } }
+    private func showProviderSettings() {
+        showSettings()
+        preferences.select(.providers)
+    }
+    @objc func installCLI() {
+        showProviderSettings()
+        if !preferences.isCLIInstalled { preferences.installCLI() }
+    }
     func menuWillOpen(_ menu: NSMenu) {
         dismissal?.menuWillOpen()
         preferences.refreshInstallation()

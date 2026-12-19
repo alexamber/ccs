@@ -4,11 +4,6 @@ import CCSCore
 @testable import CCSApp
 
 final class WorkspaceReviewTests: XCTestCase {
-    private func waitFor(_ predicate: () -> Bool) -> Bool {
-        let until = Date().addingTimeInterval(4)
-        while !predicate() && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
-        return predicate()
-    }
     private func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
 
     func testReadOnlyLanguagesKeepSourceAndRespectCommentsAndStrings() {
@@ -58,6 +53,54 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertTrue(field.visibleRect.height > 0)
     }
 
+    func testQueueKeyboardNavigationAndInlineEditKeepOtherCommentsVisible() throws {
+        _ = NSApplication.shared
+        let notes = ReviewNotes()
+        let first = ReviewSelection(url: URL(fileURLWithPath: "/tmp/layout.swift"), location: "Line 15",
+                                    excerpt: "let padding = 12")
+        let second = ReviewSelection(url: URL(fileURLWithPath: "/tmp/story.py"), location: "Lines 2–3",
+                                     excerpt: "if len(stories) > 5:\n    return stories[:5]")
+        notes.add(first, comment: "Use the same spacing as the sidebar.")
+        notes.add(second, comment: "Should the newest stories appear first?")
+        let panel = ReviewNotesPanel(notes: notes, selection: nil)
+        var target: ReviewSelection?
+        panel.onNavigate = { target = $0 }
+        let window = NSPanel(contentRect: panel.view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = panel.view
+        defer { window.close() }
+        func button(_ label: String, _ index: Int) throws -> NSButton {
+            try XCTUnwrap(views(panel.view).compactMap { $0 as? NSButton }.first {
+                $0.tag == index && $0.accessibilityLabel() == label
+            })
+        }
+        func key(_ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: code))
+        }
+        try button("Go to " + first.title, 0).keyDown(with: key(125))
+        XCTAssertEqual(panel.highlightedIndex, 1)
+        try button("Go to " + second.title, 1).keyDown(with: key(49))
+        XCTAssertEqual(notes.notes.map(\.included), [true, false])
+        XCTAssertTrue(views(panel.view).contains { ($0 as? NSTextField)?.stringValue == "1 of 2 included" })
+        try button("Edit comment", 1).performClick(nil)
+        let field = try XCTUnwrap(views(panel.view).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "Add a comment" })
+        XCTAssertTrue(views(panel.view).contains { ($0 as? NSTextField)?.stringValue == notes.notes[0].comment })
+        if let path = ProcessInfo.processInfo.environment["CCS_TEST_REVIEW_CAPTURE"] {
+            window.setContentSize(panel.preferredContentSize)
+            captureWindow(window, to: path + ".editing.png")
+        }
+        field.stringValue = "Discard this revision"
+        XCTAssertTrue(panel.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        XCTAssertEqual(notes.notes[1].comment, "Should the newest stories appear first?")
+        XCTAssertFalse(notes.notes[1].included)
+        try button("Remove comment", 0).performClick(nil)
+        XCTAssertEqual(notes.notes.map(\.selection), [second])
+        try button("Go to " + second.title, 0).keyDown(with: key(36))
+        XCTAssertEqual(target, second)
+    }
+
     func testLinesAndPagedNavigation() throws {
         _ = NSApplication.shared
         XCTAssertEqual(SourceLines(String(repeating: "wide", count: 500) + "\nend").starts, [0, 2001])
@@ -91,7 +134,7 @@ final class WorkspaceReviewTests: XCTestCase {
         view.show(url)
         view.setComments([selection])
         view.navigate(to: selection)
-        XCTAssertTrue(waitFor { gutter.firstNumber == page * capacity / row.utf16.count + 1 && text.selectedRange().length == 10 },
+        XCTAssertTrue(waitForUI { gutter.firstNumber == page * capacity / row.utf16.count + 1 && text.selectedRange().length == 10 },
                       "first=\(String(describing: gutter.firstNumber)) length=\(text.string.utf16.count) selection=\(text.selectedRange()) labels=\(views(view).compactMap { ($0 as? NSTextField)?.stringValue })")
         XCTAssertEqual((text.string as NSString).substring(with: text.selectedRange()), excerpt)
         let layout = try XCTUnwrap(text.layoutManager)
@@ -103,7 +146,7 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertFalse(text.isEditable)
         try "File replaced".write(to: url, atomically: true, encoding: .utf8)
         view.navigate(to: selection)
-        XCTAssertTrue(waitFor { text.string == "File replaced" && text.selectedRange().length == 0 })
+        XCTAssertTrue(waitForUI { text.string == "File replaced" && text.selectedRange().length == 0 })
         XCTAssertTrue(gutter.markers.isEmpty)
     }
 
@@ -138,11 +181,11 @@ final class WorkspaceReviewTests: XCTestCase {
         settings.newProvider = .codex
         desk.applySettings(settings)
         desk.openTerminal(folder: home, screen: try XCTUnwrap(NSScreen.main), destination: .launch(.new(.fresh(row)), attachHere: false))
-        XCTAssertTrue(waitFor { desk.displayedSession != nil })
+        XCTAssertTrue(waitForUI { desk.displayedSession != nil })
         let item = try XCTUnwrap(desk.displayedSession)
         XCTAssertTrue(item.key.hasPrefix("claude:"))
         let term = try XCTUnwrap(item.terminal.terminal)
-        XCTAssertTrue(waitFor { term.visibleRowsText(0..<1).first?.contains("Please review") == true })
+        XCTAssertTrue(waitForUI { term.visibleRowsText(0..<1).first?.contains("Please review") == true })
         let win = try XCTUnwrap(desk.header.window)
         let root = try XCTUnwrap(win.contentView)
         let browser = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceBrowser }.first)
@@ -154,12 +197,12 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertEqual(rail.selected, .files)
         let table = try XCTUnwrap(views(browser).compactMap { $0 as? NSTableView }.first)
         let search = try XCTUnwrap(views(browser).compactMap { $0 as? NSSearchField }.first)
-        XCTAssertTrue(waitFor { table.numberOfRows >= 2 })
+        XCTAssertTrue(waitForUI { table.numberOfRows >= 2 })
         func choose() {
             XCTAssertTrue(browser.control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
         }
         choose()
-        XCTAssertTrue(waitFor { table.numberOfRows >= 8 })
+        XCTAssertTrue(waitForUI { table.numberOfRows >= 8 })
         search.stringValue = "feature"
         browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
         XCTAssertEqual(table.numberOfRows, 1)
@@ -173,9 +216,13 @@ final class WorkspaceReviewTests: XCTestCase {
             win.setContentSize(NSSize(width: 720, height: 480))
             captureWindow(win, to: path + ".filter.png")
         }
+        guard waitForUI({ table.numberOfRows == 1 }) else {
+            XCTFail("The asynchronous file search lost the visible feature.py match")
+            return
+        }
         table.layoutSubtreeIfNeeded()
         let result = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
-        XCTAssertTrue(waitFor { self.views(result).contains { ($0 as? NSTextField)?.stringValue == "src" } },
+        XCTAssertTrue(waitForUI { self.views(result).contains { ($0 as? NSTextField)?.stringValue == "src" } },
                       "Filtered row: " + (result.accessibilityLabel() ?? "missing"))
         browser.cancelOperation(nil)
         XCTAssertTrue(search.stringValue.isEmpty)
@@ -184,7 +231,7 @@ final class WorkspaceReviewTests: XCTestCase {
         choose()
         let reader = try XCTUnwrap(views(root).compactMap { $0 as? TextArtifactPreview }.first)
         let text = try XCTUnwrap(views(reader).compactMap { $0 as? NSTextView }.first)
-        XCTAssertTrue(waitFor { text.string == code })
+        XCTAssertTrue(waitForUI { text.string == code })
         XCTAssertFalse(text.isEditable)
         XCTAssertFalse(browser.isHidden)
         tree.performClick(nil)
@@ -219,7 +266,7 @@ final class WorkspaceReviewTests: XCTestCase {
         func commentField() -> NSTextField? {
             NSApp.windows.filter(\.isVisible).compactMap(\.contentView).flatMap(views).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "Add a comment" }
         }
-        XCTAssertTrue(waitFor { commentField() != nil })
+        XCTAssertTrue(waitForUI { commentField() != nil })
         let input = try XCTUnwrap(commentField())
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_REVIEW_CAPTURE"], let popup = input.window {
             captureWindow(popup, to: path + ".composer.png")
@@ -228,13 +275,14 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertTrue(input.sendAction(input.action, to: input.target))
         XCTAssertEqual(item.notes.count, 1)
         XCTAssertEqual(item.notes.notes.first?.selection.location, "Line 3")
-        XCTAssertTrue(waitFor { commentField() == nil })
+        XCTAssertTrue(waitForUI { commentField() == nil })
         XCTAssertTrue(comment.isHidden)
         XCTAssertTrue(win.firstResponder === term)
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_REVIEW_CAPTURE"] {
             captureWindow(win, to: path + ".queued.png")
         }
         let queue = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.title == "1 comment" })
+        XCTAssertTrue(queue.isEnabled)
         let gutter = try XCTUnwrap(views(reader).compactMap { $0 as? SourceLineGutter }.first)
         XCTAssertEqual(gutter.markers, [2: 0])
         let layout = try XCTUnwrap(text.layoutManager)
@@ -251,7 +299,7 @@ final class WorkspaceReviewTests: XCTestCase {
             NSApp.windows.filter(\.isVisible).compactMap(\.contentView).flatMap(views).compactMap { $0 as? NSButton }
                 .first { $0.accessibilityLabel() == label }
         }
-        XCTAssertTrue(waitFor { action("Edit comment") != nil })
+        XCTAssertTrue(waitForUI { action("Edit comment") != nil })
         let edit = try XCTUnwrap(action("Edit comment"))
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_REVIEW_CAPTURE"], let panel = edit.window {
             captureWindow(panel, to: path)
@@ -259,6 +307,8 @@ final class WorkspaceReviewTests: XCTestCase {
         let include = try XCTUnwrap(action("Include feature.py · Line 3 in next prompt"))
         include.performClick(nil)
         XCTAssertEqual(item.notes.count, 0)
+        XCTAssertEqual(gutter.excluded, [0])
+        XCTAssertTrue(desk.validateMenuItem(NSMenuItem(title: "", action: #selector(ReportDesk.reviewComments), keyEquivalent: "J")))
         edit.performClick(nil)
         let editor = try XCTUnwrap(commentField())
         XCTAssertEqual(editor.stringValue, "Explain this number")
@@ -268,16 +318,20 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertEqual(item.notes.notes.first?.comment, "Explain this number please")
         try XCTUnwrap(action("Include feature.py · Line 3 in next prompt")).performClick(nil)
         XCTAssertEqual(item.notes.count, 1)
+        XCTAssertTrue(gutter.excluded.isEmpty)
         let jumpLabel = "Go to feature.py · Line 3"
         try XCTUnwrap(action(jumpLabel)).performClick(nil)
-        XCTAssertTrue(waitFor { win.firstResponder === text && text.selectedRange() == (code as NSString).range(of: "return 17") })
+        XCTAssertTrue(waitForUI { win.firstResponder === text && text.selectedRange() == (code as NSString).range(of: "return 17") })
         table.selectRowIndexes([2], byExtendingSelection: false)
         choose()
-        XCTAssertTrue(waitFor { win.title == "models.ts" })
-        queue.performClick(nil)
-        XCTAssertTrue(waitFor { action(jumpLabel) != nil })
+        XCTAssertTrue(waitForUI { win.title == "models.ts" })
+        let review = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+            timestamp: 0, windowNumber: win.windowNumber, context: nil, characters: "J", charactersIgnoringModifiers: "J",
+            isARepeat: false, keyCode: 38))
+        XCTAssertTrue(win.performKeyEquivalent(with: review))
+        XCTAssertTrue(waitForUI { action(jumpLabel) != nil })
         try XCTUnwrap(action(jumpLabel)).performClick(nil)
-        XCTAssertTrue(waitFor { win.title == "feature.py" && (win.firstResponder as? NSTextView)?.selectedRange() == (code as NSString).range(of: "return 17") })
+        XCTAssertTrue(waitForUI { win.title == "feature.py" && (win.firstResponder as? NSTextView)?.selectedRange() == (code as NSString).range(of: "return 17") })
         let newGutter = try XCTUnwrap(views(root).compactMap { $0 as? SourceLineGutter }.first)
         XCTAssertEqual(newGutter.markers, [2: 0])
         desk.bringForward()
@@ -290,7 +344,7 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertEqual(item.notes.count, 1)
         NSApp.sendEvent(try enter([]))
         let captured = home.appendingPathComponent("captured")
-        XCTAssertTrue(waitFor { (try? String(contentsOf: captured))?.contains("Explain this number please") == true })
+        XCTAssertTrue(waitForUI { (try? String(contentsOf: captured))?.contains("Explain this number please") == true })
         let payload = try String(contentsOf: captured)
         XCTAssertTrue(payload.hasPrefix("\u{1b}[200~"))
         XCTAssertTrue(payload.contains("return 17"))
@@ -300,7 +354,7 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertTrue(item.terminal.pasteFiles(from: board))
         term.send(txt: "!")
         let pasted = "\u{1b}[200~" + dragged + "\u{1b}[201~!"
-        XCTAssertTrue(waitFor { (try? String(contentsOf: captured)) == payload + pasted })
+        XCTAssertTrue(waitForUI { (try? String(contentsOf: captured)) == payload + pasted })
         XCTAssertEqual(try String(contentsOf: file), code)
     }
 }

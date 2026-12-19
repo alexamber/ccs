@@ -48,6 +48,14 @@ final class ReportDeskRegistry {
 
     var focusedSession: ReportRunningSession? { desks.compactMap { ($0 as? ReportDesk)?.focusedSession }.first }
 
+    func presentSessionPicker(repeatedHotkey: Bool) -> Bool {
+        // Each desk checks its key window, including while its picker is open.
+        for case let desk as ReportDesk in desks {
+            if desk.presentSessionPicker(repeatedHotkey: repeatedHotkey) { return true }
+        }
+        return false
+    }
+
     private func currentDesk(_ screen: NSScreen) -> ReportWorkspace? {
         desks.first { $0.isOpen && $0.isOnActiveSpace && $0.workspaceScreen == screen }
     }

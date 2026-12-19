@@ -92,7 +92,7 @@ final class SessionFooter: NSView {
         close.toolTip = "Close session (⌘W)"
         comments.image = NSImage(systemSymbolName: "text.bubble.fill", accessibilityDescription: nil)
         comments.imagePosition = .imageLeading
-        comments.toolTip = "Review comments for the next prompt"
+        comments.toolTip = "Review comments for the next prompt (⇧⌘J)"
         comments.setAccessibilityLabel("Review comments for the next prompt")
         comments.controlSize = .small
         comments.title = ""

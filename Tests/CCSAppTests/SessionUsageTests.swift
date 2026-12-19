@@ -23,15 +23,6 @@ final class SessionUsageTests: XCTestCase {
         XCTAssertTrue(tokens.limits.isEmpty)
         XCTAssertEqual(SessionUsage.read(path, provider: .codex), SessionUsage())
     }
-
-    func testLocalCodexUsageWhenRequested() throws {
-        guard let id = ProcessInfo.processInfo.environment["CCS_TEST_USAGE_THREAD"] else { throw XCTSkip("Opt-in local usage check") }
-        let session = try CodexProvider().current(id)
-        let path = try XCTUnwrap(session.transcriptURL)
-        let usage = SessionUsage.read(path, provider: .codex)
-        XCTAssertNotNil(usage.context)
-        XCTAssertFalse(usage.limits.isEmpty)
-    }
 }
 
 extension SessionUsageTests {

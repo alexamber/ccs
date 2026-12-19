@@ -6161,6 +6161,17 @@ extension TerminalView {
     }
 
 
+    /// Selection coordinates for a row from terminalContentSnapshot. An
+    /// overlay can leave selected cells alone without copying selected text.
+    public func selectedColumns(atAbsoluteRow row: Int) -> Range<Int>? {
+        withTerminal { terminal in
+            let buffer = terminal.displayBuffer
+            let index = row - buffer.linesTop
+            guard index >= 0, index < buffer.lines.count else { return nil }
+            return selectedColumnsRange(row: index, cols: buffer.cols)
+        }
+    }
+
     /// Returns the contents of the selection, if active, or nil otherwise
     public func getSelection () -> String?
     {

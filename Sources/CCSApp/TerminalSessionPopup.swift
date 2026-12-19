@@ -260,7 +260,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private let intro = BubbleButton(title: "", target: nil, action: nil)
     private let bubble = BubbleButton(title: "", target: nil, action: nil)
     private let mark = BubbleButton(image: BrandIcon.image(size: 36), target: nil, action: nil)
-    private let dockButton = DockButton(image: BrandIcon.image(size: 22), target: nil, action: nil)
+    private let dockButton = DockButton(image: BrandIcon.image(size: 26), target: nil, action: nil)
     private let dockBadge = UpdateIndicator()
     private var dockedDesk: ReportDesk?
     private var launcher: NSButton { dockedDesk == nil ? mark : dockButton }
@@ -418,7 +418,8 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         }
         // Full-color icons ignore the button's content tint.
         mark.restingOpacity = 0.8
-        dockButton.restingOpacity = 0.8
+        dockButton.restingOpacity = 0.9
+        dockButton.imageScaling = .scaleProportionallyUpOrDown
         mark.imageScaling = .scaleProportionallyUpOrDown
         mark.target = self; mark.action = #selector(toggleCard)
         mark.translatesAutoresizingMaskIntoConstraints = false; surface.addSubview(mark)

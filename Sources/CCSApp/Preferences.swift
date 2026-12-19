@@ -6,7 +6,12 @@ final class Preferences: NSObject {
     private final class SettingsDocument: NSView {
         override var isFlipped: Bool { true }
     }
+    private static let preferredSize = NSSize(width: 520, height: 436)
     let window: NSWindow
+    private let scroll = NSScrollView()
+    private let document = SettingsDocument()
+    private var pages = [Page: NSStackView]()
+    private(set) var selectedPage: Page = .picker
     var settings: Settings
     var onSave: ((Settings) throws -> Void)?
     private let engine: Engine
@@ -18,6 +23,10 @@ final class Preferences: NSObject {
     private let newProviderValue = NSTextField(labelWithString: "")
     private let claudeToggle = NSButton(checkboxWithTitle: "Claude", target: nil, action: nil)
     private let codexToggle = NSButton(checkboxWithTitle: "Codex", target: nil, action: nil)
+    private let claudeStatus = ProviderStatus(), codexStatus = ProviderStatus()
+    private let setupHint = NSTextField(wrappingLabelWithString: "")
+    private let setupLink = PlainButton(title: "Providers", target: nil, action: nil)
+    private let notificationHint = NSTextField(wrappingLabelWithString: "")
     private let grouping = NSSegmentedControl(labels: ["Recent", "Folders"], trackingMode: .selectOne, target: nil, action: nil)
     private let folder = NSTextField(labelWithString: "")
     private let folderHint = NSTextField(labelWithString: "")
@@ -30,13 +39,17 @@ final class Preferences: NSObject {
     private let cliIcon = NSImageView(), cliTitle = NSTextField(labelWithString: ""), cliDetail = NSTextField(labelWithString: "")
     private let cliAction = NSButton(title: "", target: nil, action: nil)
     private let topicsFolder = NSButton(title: "", target: nil, action: nil)
+    private let topicsPath = NSTextField(labelWithString: "")
     private let terminalBackground = TerminalColorWell()
     private let codexTranscript = NSSegmentedControl(labels: ["Fold commands", "Scrollback"],
                                                      trackingMode: .selectOne, target: nil, action: nil)
     private let terminalPrompt = NSSegmentedControl(labels: ["Plain", "Colors", "Uni"],
                                                      trackingMode: .selectOne, target: nil, action: nil)
+    private let promptSample = TerminalPromptMarker()
+    private let plainSample = NSTextField(labelWithString: "›")
     private let resetBackground = NSButton(title: "Reset", target: nil, action: nil)
     private var environment = ProcessInfo.processInfo.environment
+    private var providerCommands: Set<Provider>?
     private var installedCLI: URL?, commandOnPath = false
     private var popover: NSPopover?
     var isCLIInstalled: Bool { installedCLI != nil }
@@ -48,9 +61,12 @@ final class Preferences: NSObject {
     init(settings: Settings, engine: Engine, terminals: TerminalRegistry = .system()) {
         self.terminals = terminals
         self.settings = settings; self.engine = engine
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 772), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window = PreferencesWindow(contentRect: NSRect(origin: .zero, size: Self.preferredSize),
+                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
         window.title = "CCS Settings"; window.isReleasedWhenClosed = false
+        window.autorecalculatesKeyViewLoop = true
+        configureToolbar()
         shortcut.controlSize = .small; shortcut.font = .systemFont(ofSize: 12)
         shortcut.title = settings.hotkeyLabel; shortcut.savedTitle = settings.hotkeyLabel
         shortcut.setAccessibilityLabel("Change global shortcut")
@@ -75,9 +91,8 @@ final class Preferences: NSObject {
         newProvider.selectItem(at: Provider.allCases.firstIndex(of: settings.newProvider) ?? 0)
         newProvider.controlSize = .small; newProvider.font = .systemFont(ofSize: 12)
         newProvider.target = self; newProvider.action = #selector(changeNewProvider)
-        newProvider.setAccessibilityLabel("Provider for new dated sessions")
+        newProvider.setAccessibilityLabel("Provider for new sessions")
         newProviderValue.font = .systemFont(ofSize: 12)
-        newProvider.toolTip = "Used by \(settings.hotkeyLabel) again, ⌘N, and ccs --new. Shift-Enter uses the selected session’s provider."
         for toggle in [claudeToggle, codexToggle] {
             toggle.controlSize = .small; toggle.font = .systemFont(ofSize: 12)
             toggle.target = self; toggle.action = #selector(changeEnabledProviders)
@@ -106,20 +121,16 @@ final class Preferences: NSObject {
         choose.setAccessibilityLabel("Choose new-session folder")
         folder.font = .monospacedSystemFont(ofSize: 11, weight: .regular); folder.lineBreakMode = .byTruncatingMiddle
         folderHint.font = .systemFont(ofSize: 10); folderHint.textColor = .secondaryLabelColor; folderHint.isHidden = true
-        let folderText = NSStackView(views: [folder, folderHint]); folderText.orientation = .vertical; folderText.alignment = .leading; folderText.spacing = 1
-        let cleanupHelp = PlainButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "About folder cleanup")!, target: self, action: #selector(cleanupHelp))
-        cleanupHelp.toolTip = "About empty folder cleanup"
-        cleanupHelp.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        let cleanupLabel = NSStackView(views: [label("Clean up empty folders"), cleanupHelp]); cleanupLabel.spacing = 5
-        let defaults = NSStackView(views: [grouping, days]); defaults.spacing = 8
-        let sources = NSStackView(views: [claudeToggle, codexToggle]); sources.spacing = 14
-        let newChoice = NSStackView(views: [newProvider, newProviderValue])
-        let picker = section("Picker", rows: [row(label("Providers"), sources), row(label("Shortcut"), shortcut), row(label("Open with"), defaults), row(label("New sessions"), newChoice), row(label("Default terminal"), terminalChoice), row(label("Start at login"), login)])
+        topicsPath.font = folder.font
+        topicsPath.lineBreakMode = .byTruncatingMiddle
+        for path in [folder, topicsPath] {
+            path.textColor = .secondaryLabelColor
+            path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
         topicsFolder.target = self; topicsFolder.action = #selector(chooseTopicsFolder)
         topicsFolder.controlSize = .small; topicsFolder.bezelStyle = .rounded
         topicsFolder.setAccessibilityLabel("Choose topics folder")
-        topicsFolder.cell?.lineBreakMode = .byTruncatingMiddle
-        topicsFolder.widthAnchor.constraint(lessThanOrEqualToConstant: 270).isActive = true
+        topicsFolder.title = "Choose…"
         terminalBackground.colorWellStyle = .expanded
         terminalBackground.supportsAlpha = false
         terminalBackground.controlSize = .small
@@ -131,88 +142,270 @@ final class Preferences: NSObject {
         resetBackground.setAccessibilityLabel("Reset internal terminal background")
         resetBackground.target = self
         resetBackground.action = #selector(changeBackground)
-        let background = NSStackView(views: [resetBackground, terminalBackground])
         terminalPrompt.setAccessibilityLabel("Internal terminal prompt")
         terminalPrompt.controlSize = .small
         terminalPrompt.target = self
         terminalPrompt.action = #selector(changePrompt)
+        promptSample.setAccessibilityElement(false)
+        plainSample.setAccessibilityElement(false)
+        plainSample.font = .monospacedSystemFont(ofSize: 16, weight: .medium)
+        plainSample.alignment = .center
+        for sample in [promptSample, plainSample] as [NSView] {
+            sample.widthAnchor.constraint(equalToConstant: 20).isActive = true
+            sample.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        }
         codexTranscript.setAccessibilityLabel("Codex transcript in the internal terminal")
         codexTranscript.toolTip = "On the next launch, let Codex group commands or keep each command in terminal scrollback."
         codexTranscript.controlSize = .small
         codexTranscript.target = self
         codexTranscript.action = #selector(changeTranscript)
-        let sessions = section("Sessions", rows: [row(folderText, choose, minimumHeight: 28), row(label("Topics folder"), topicsFolder),
-            row(cleanupLabel, cleanup), row(label("Internal terminal background"), background),
-            row(label("Input prompt"), terminalPrompt), row(label("Codex transcript"), codexTranscript)])
-        let appearance = NSStackView(views: [iconSize, terminalPopups]); appearance.spacing = 12
-        let unicorn = section("Floating unicorn", rows: [row(label("Show unicorn"), appearance), row(label("Show on every desktop"), allSpaces),
-            row(label("Needs attention"), notifyAttention), row(label("Finished working"), notifyCompletion),
-            row(label("Small update bubble"), notificationBubble), row(label("Wiggle for updates"), notificationWiggle),
-            row(label("Play notification sound"), notificationSound)])
         cliTitle.font = .systemFont(ofSize: 12, weight: .medium)
-        cliDetail.font = .systemFont(ofSize: 10); cliDetail.textColor = .secondaryLabelColor; cliDetail.lineBreakMode = .byTruncatingMiddle
-        let cliText = NSStackView(views: [cliTitle, cliDetail]); cliText.orientation = .vertical; cliText.alignment = .leading; cliText.spacing = 2
+        cliDetail.font = .systemFont(ofSize: 11); cliDetail.textColor = .secondaryLabelColor; cliDetail.lineBreakMode = .byTruncatingMiddle
         cliIcon.widthAnchor.constraint(equalToConstant: 18).isActive = true; cliIcon.heightAnchor.constraint(equalToConstant: 18).isActive = true
-        let cliLeading = NSStackView(views: [cliIcon, cliText]); cliLeading.spacing = 9
         cliAction.controlSize = .small; cliAction.bezelStyle = .rounded; cliAction.target = self; cliAction.action = #selector(cliClicked)
-        let terminal = section("Command-line tool", rows: [row(cliLeading, cliAction, minimumHeight: 32)])
-        let version = label("CCS " + Product.displayVersion); version.font = .systemFont(ofSize: 10); version.textColor = .tertiaryLabelColor
-        let help = PlainButton(title: "Help", target: self, action: #selector(openHelp)); help.font = .systemFont(ofSize: 11); help.restingTint = .linkColor
+        configurePages()
+        installLayout()
+        apply(settings)
+        select(.picker)
+        window.center()
+        refreshInstallation()
+        refreshEnvironment()
+    }
+
+    private func configurePages() {
+        setupLink.target = self
+        setupLink.action = #selector(showProviders)
+        setupLink.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
+        setupLink.imagePosition = .imageTrailing
+        setupLink.font = .systemFont(ofSize: 12, weight: .medium)
+        setupLink.restingTint = .controlAccentColor
+        setupLink.toolTip = "Check provider setup and choose a default (⌘4)"
+        for note in [setupHint, notificationHint] {
+            note.font = .systemFont(ofSize: 11)
+            note.textColor = .secondaryLabelColor
+        }
+        setupHint.preferredMaxLayoutWidth = 292
+        pages[.picker] = page([
+            section("Open CCS", rows: [
+                row(title("Picker shortcut", "Press again to start a new session."), shortcut),
+                row(label("Start at login"), login)
+            ]),
+            section("Session list", rows: [
+                row(label("Default view"), grouping),
+                row(title("Date range", "Running sessions always appear."), days)
+            ]),
+            section("Open sessions", rows: [
+                row(title("Default terminal", "Running sessions stay in their terminal."), terminalChoice),
+                row(setupHint, setupLink)
+            ])
+        ])
+
+        let info = PlainButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "About folder cleanup")!,
+                               target: self, action: #selector(cleanupHelp))
+        info.toolTip = "About empty folder cleanup"
+        info.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let cleanupLabel = NSStackView(views: [label("Clean up empty folders"), info])
+        cleanupLabel.spacing = 4
+        let background = NSStackView(views: [resetBackground, terminalBackground])
+        pages[.sessions] = page([
+            section("Folders", rows: [
+                row(column([label("New session folder"), folder, folderHint]), choose),
+                row(column([label("Topics folder"), topicsPath]), topicsFolder),
+                row(cleanupLabel, cleanup)
+            ]),
+            section("Internal terminal", rows: [
+                row(label("Background"), background),
+                row(label("Input prompt"), NSStackView(views: [plainSample, promptSample, terminalPrompt])),
+                row(label("Codex transcript"), codexTranscript)
+            ]),
+            caption("Colors and prompts update immediately. Transcript changes apply the next time you open a Codex session.")
+        ])
+
+        pages[.unicorn] = page([
+            section("Floating unicorn", compact: true, rows: [
+                row(title("Show unicorn", "Click for active sessions. Drag to move."), terminalPopups),
+                row(label("Icon size"), iconSize),
+                row(label("Show on every desktop"), allSpaces)
+            ]),
+            section("Notifications", compact: true, rows: [
+                row(label("Needs attention"), notifyAttention),
+                row(label("Finished working"), notifyCompletion),
+                row(label("Small update bubble"), notificationBubble),
+                row(label("Wiggle for updates"), notificationWiggle),
+                row(label("Play notification sound"), notificationSound)
+            ]),
+            notificationHint
+        ])
+
+        let newChoice = NSStackView(views: [newProvider, newProviderValue])
+        for status in [claudeStatus, codexStatus] {
+            status.help.target = self
+            status.help.action = #selector(providerHelp(_:))
+        }
+        let cliLeading = NSStackView(views: [cliIcon, column([cliTitle, cliDetail])])
+        cliLeading.spacing = 9
+        pages[.providers] = page([
+            section("Session providers", rows: [
+                row(claudeToggle, claudeStatus),
+                row(codexToggle, codexStatus),
+                row(title("New sessions", "Used by ⌘N and ccs --new."), newChoice)
+            ]),
+            caption("Enable at least one provider. After installing a command or changing your shell PATH, restart CCS to check again."),
+            section("Command-line tool", rows: [row(cliLeading, cliAction)]),
+            caption("The optional ccs command opens the session picker in Terminal. It uses the same history and settings as the app.")
+        ])
+    }
+
+    private func installLayout() {
+        let version = caption("CCS " + Product.displayVersion)
+        let help = PlainButton(title: "Help", target: self, action: #selector(openHelp))
+        help.font = .systemFont(ofSize: 12)
+        help.restingTint = .controlAccentColor
         help.toolTip = "Open CCS help"
-        let footer = row(version, help, minimumHeight: 16)
-        let stack = NSStackView(views: [picker, sessions, unicorn, terminal, footer]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
-        let scroll = NSScrollView(frame: window.contentView!.bounds)
+        let footer = row(NSStackView(views: [version, caption("·   Changes save automatically")]), help)
+        let line = NSBox()
+        line.boxType = .separator
+        let root = NSView(frame: NSRect(origin: .zero, size: Self.preferredSize))
+        window.contentView = root
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
-        let document = SettingsDocument()
         document.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = document
-        window.contentView = scroll
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(stack)
-        for child in stack.arrangedSubviews { child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for view in [scroll, line, footer] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
         NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: root.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: line.topAnchor),
+            line.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            line.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+            footer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            footer.topAnchor.constraint(equalTo: line.bottomAnchor, constant: 5),
+            footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -5),
+            footer.heightAnchor.constraint(equalToConstant: 27),
             document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
             document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
-            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 14),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -10)
+            document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor)
         ])
-        window.center()
-        window.initialFirstResponder = shortcut
-        apply(settings); refreshInstallation(); refreshEnvironment()
     }
+
+    func select(_ category: Page) {
+        guard let stack = pages[category], stack.superview == nil else { return }
+        popover?.close()
+        if shortcut.recording { shortcut.cancelRecording() }
+        if terminalBackground.isActive {
+            terminalBackground.deactivate()
+            NSColorPanel.shared.orderOut(nil)
+        }
+        window.makeFirstResponder(nil)
+        document.subviews.forEach { $0.removeFromSuperview() }
+        selectedPage = category
+        window.toolbar?.selectedItemIdentifier = category.identifier
+        document.setAccessibilityLabel(category.title + " settings")
+        document.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 22),
+            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -22),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -16)
+        ])
+        window.contentView?.layoutSubtreeIfNeeded()
+        document.scroll(.zero)
+        let first: NSView
+        switch category {
+        case .picker: first = shortcut
+        case .sessions: first = choose.isEnabled ? choose : topicsFolder
+        case .unicorn: first = terminalPopups
+        case .providers: first = claudeToggle.isEnabled ? claudeToggle : codexToggle
+        }
+        window.initialFirstResponder = first
+        window.recalculateKeyViewLoop()
+        if window.isKeyWindow { window.makeFirstResponder(first) }
+    }
+
+    @objc private func showProviders() { select(.providers) }
+
     private func label(_ text: String) -> NSTextField {
-        let field = NSTextField(labelWithString: text); field.font = .systemFont(ofSize: 12); return field
+        let field = NSTextField(labelWithString: text)
+        field.font = .systemFont(ofSize: 13)
+        return field
     }
-    private func row(_ leading: NSView, _ trailing: NSView, minimumHeight: CGFloat = 24) -> NSStackView {
-        let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let row = NSStackView(views: [leading, spacer, trailing]); row.spacing = 8; row.alignment = .centerY
-        row.heightAnchor.constraint(greaterThanOrEqualToConstant: minimumHeight).isActive = true
+    private func caption(_ text: String) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: text)
+        field.font = .systemFont(ofSize: 11)
+        field.textColor = .secondaryLabelColor
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return field
+    }
+    private func title(_ text: String, _ detail: String) -> NSStackView {
+        column([label(text), caption(detail)])
+    }
+    private func column(_ views: [NSView]) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        return stack
+    }
+    private func page(_ views: [NSView]) -> NSStackView {
+        let stack = column(views)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.spacing = 16
+        for view in views { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        return stack
+    }
+    private func row(_ leading: NSView, _ trailing: NSView) -> NSStackView {
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [leading, spacer, trailing])
+        row.spacing = 8
+        row.alignment = .centerY
         trailing.setContentCompressionResistancePriority(.required, for: .horizontal)
         return row
     }
-    private func section(_ title: String, rows: [NSView]) -> NSView {
-        let heading = label(title); heading.font = .systemFont(ofSize: 11, weight: .semibold); heading.textColor = .secondaryLabelColor
-        let card = SettingsCard(), contents = NSStackView(); contents.orientation = .vertical; contents.alignment = .leading; contents.spacing = 2
+    private func section(_ title: String, compact: Bool = false, rows: [NSView]) -> NSView {
+        let heading = label(title)
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        let card = SettingsCard(), contents = column([])
+        contents.spacing = compact ? 2 : 5
+        let padding: CGFloat = compact ? 7 : 9
         for (index, row) in rows.enumerated() {
-            if index > 0 { let line = NSBox(); line.boxType = .separator; contents.addArrangedSubview(line); line.widthAnchor.constraint(equalTo: contents.widthAnchor).isActive = true }
-            contents.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: contents.widthAnchor).isActive = true
+            if index > 0 {
+                let line = NSBox()
+                line.boxType = .separator
+                contents.addArrangedSubview(line)
+                line.widthAnchor.constraint(equalTo: contents.widthAnchor).isActive = true
+            }
+            contents.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: contents.widthAnchor).isActive = true
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: compact ? 24 : 27).isActive = true
         }
-        contents.translatesAutoresizingMaskIntoConstraints = false; card.addSubview(contents)
-        NSLayoutConstraint.activate([contents.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10), contents.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10), contents.topAnchor.constraint(equalTo: card.topAnchor, constant: 6), contents.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -6)])
-        let section = NSStackView(views: [heading, card]); section.orientation = .vertical; section.alignment = .leading; section.spacing = 5
+        contents.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(contents)
+        NSLayoutConstraint.activate([
+            contents.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            contents.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -13),
+            contents.topAnchor.constraint(equalTo: card.topAnchor, constant: padding),
+            contents.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -padding)
+        ])
+        let section = column([heading, card])
+        section.spacing = 6
         card.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
         return section
     }
+
     func show() {
         refreshInstallation(); refreshEnvironment()
         if !window.isVisible, let screen = window.screen ?? NSScreen.main {
-            let available = window.contentRect(forFrameRect: screen.visibleFrame).height - 16
-            window.setContentSize(NSSize(width: 480, height: min(772, max(240, available))))
+            let available = window.contentRect(forFrameRect: screen.visibleFrame.insetBy(dx: 8, dy: 8))
+            window.setContentSize(NSSize(width: min(Self.preferredSize.width, available.width),
+                                         height: min(Self.preferredSize.height, available.height)))
             window.center()
         }
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -244,11 +437,8 @@ final class Preferences: NSObject {
         newProvider.isHidden = value.enabledProviders.count == 1
         newProviderValue.isHidden = value.enabledProviders.count > 1
         newProviderValue.stringValue = value.newProvider.title
-        for (provider, toggle) in [(Provider.claude, claudeToggle), (Provider.codex, codexToggle)] {
-            let enabled = value.enabledProviders.contains(provider)
-            toggle.state = enabled ? .on : .off; toggle.isEnabled = !enabled || value.enabledProviders.count > 1
-            toggle.toolTip = !toggle.isEnabled ? "Enable another provider before turning this one off" : provider.isInstalled(environment: environment) ? "Show \(provider.title) sessions" : "\(provider.title) command is not on your shell PATH; install it to open sessions"
-        }
+        newProvider.toolTip = "Used by \(value.hotkeyLabel) again, ⌘N, and ccs --new. Shift-Return uses the selected session’s provider."
+        updateProviders()
         cleanup.state = value.cleanup ? .on : .off
         let custom = NSColor(terminalHex: value.terminalBackground)
         if !terminalBackground.isActive || backgroundChanged {
@@ -257,6 +447,9 @@ final class Preferences: NSObject {
         resetBackground.isEnabled = custom != nil
         codexTranscript.selectedSegment = CodexTranscript.allCases.firstIndex(of: value.codexTranscript)!
         terminalPrompt.selectedSegment = TerminalPromptStyle.allCases.firstIndex(of: value.terminalPrompt)!
+        promptSample.style = value.terminalPrompt
+        promptSample.isHidden = value.terminalPrompt == .plain
+        plainSample.isHidden = !promptSample.isHidden
         terminalPopups.state = value.terminalPopups ? .on : .off
         iconSize.selectedSegment = UnicornSize.allCases.firstIndex(of: value.unicornSize)!
         iconSize.isEnabled = value.terminalPopups
@@ -268,7 +461,41 @@ final class Preferences: NSObject {
         notificationWiggle.state = value.notificationWiggle ? .on : .off
         for control in [allSpaces, notifyAttention, notifyCompletion] { control.isEnabled = value.terminalPopups }
         for control in [notificationBubble, notificationWiggle, notificationSound] { control.isEnabled = value.terminalPopups && (value.notifyAttention || value.notifyCompletion) }
+        if !value.terminalPopups {
+            notificationHint.stringValue = "Turn on the floating unicorn to enable notifications."
+        } else if !value.notifyAttention && !value.notifyCompletion {
+            notificationHint.stringValue = "Choose Needs attention or Finished working to enable update alerts."
+        } else {
+            notificationHint.stringValue = "Open a session to clear its updates. Reduce Motion disables the wiggle."
+        }
         refreshFolder()
+    }
+
+    private func updateProviders() {
+        let enabled = settings.enabledProviders
+        let preferred = settings.newProvider
+        for (provider, toggle, status) in [(Provider.claude, claudeToggle, claudeStatus), (.codex, codexToggle, codexStatus)] {
+            let installed = providerCommands?.contains(provider)
+            status.configure(provider, installed: installed)
+            toggle.state = enabled.contains(provider) ? .on : .off
+            toggle.isEnabled = toggle.state == .off || enabled.count > 1
+            toggle.toolTip = toggle.isEnabled ? "Show \(provider.title) sessions in CCS" : "Enable another provider before turning this one off."
+        }
+        if let providerCommands, !providerCommands.contains(preferred) {
+            if let other = Provider.allCases.first(where: { providerCommands.contains($0) }) {
+                setupHint.stringValue = "\(preferred.title) command missing. Choose \(other.title) or check setup."
+            } else {
+                setupHint.stringValue = "Install Claude Code or Codex to start a session."
+            }
+        } else {
+            setupHint.stringValue = "New sessions use \(preferred.title)."
+        }
+    }
+
+    @objc private func providerHelp(_ sender: NSButton) {
+        let provider: Provider = sender === claudeStatus.help ? .claude : .codex
+        let name = provider == .claude ? "Claude Code" : "Codex CLI"
+        explain("Install \(name), then open Terminal and check that your shell can find the command.\n\ncommand -v \(provider.command)\n\nIf you see a path, run \(provider.command) to sign in, then restart CCS. If you see no path, add the command’s folder to your shell PATH.", from: sender)
     }
     @objc private func changeTranscript() {
         var value = settings
@@ -312,19 +539,26 @@ final class Preferences: NSObject {
         catch { apply(old); showError(error, window: window) }
     }
     private func refreshEnvironment() {
-        engine.perform({ _, env in env }) { [weak self] result in
-            guard let self, case .success(let env) = result else { return }
-            self.environment = env; self.apply(self.settings); self.refreshInstallation()
+        engine.perform({ _, env in
+            (env, Set(Provider.allCases.filter { $0.isInstalled(environment: env) }))
+        }) { [weak self] result in
+            guard let self, case .success(let (env, commands)) = result else { return }
+            self.environment = env
+            self.providerCommands = commands
+            self.updateProviders()
+            self.refreshFolder()
+            self.refreshInstallation()
         }
     }
     private func refreshFolder() {
-        let topicsPath = settings.topicsDirectory ?? CCSPaths.home + "/ccs-topics"
-        topicsFolder.title = shortPath(topicsPath)
-        topicsFolder.toolTip = topicsPath + " · Choose where CCS finds and creates topic folders"
+        let root = settings.topicsDirectory ?? CCSPaths.home + "/ccs-topics"
+        topicsPath.stringValue = shortPath(root)
+        topicsPath.toolTip = root
+        topicsFolder.toolTip = root + " · Each folder directly inside this folder appears as a topic."
         let override = environment["CCS_NEW_DIR"].flatMap { $0.isEmpty ? nil : $0 }
         let path = CCSPaths.expand(override ?? settings.newDirectory)
         folder.stringValue = shortPath(path); folder.toolTip = path
-        folderHint.stringValue = override == nil ? "" : "Set by your shell"
+        folderHint.stringValue = override == nil ? "" : "Set by CCS_NEW_DIR in your shell"
         folderHint.isHidden = override == nil; choose.isEnabled = override == nil
         choose.toolTip = override == nil ? "Choose where dated session folders are created" : "CCS_NEW_DIR in your shell sets this folder. Remove that override and restart CCS to choose a folder here."
         if override != nil { folderHint.toolTip = choose.toolTip }
@@ -403,6 +637,8 @@ final class Preferences: NSObject {
         explain("Checks empty dated folders after a session exits and abandoned folders after five minutes. Keeps folders with files, saved sessions, or processes found using them. Cleanup is best effort; turn it off to retain every session folder.", from: sender)
     }
     private func explain(_ text: String, from view: NSView) {
+        popover?.close()
+        view.scrollToVisible(view.bounds)
         let label = NSTextField(wrappingLabelWithString: text); label.font = .systemFont(ofSize: 12); label.preferredMaxLayoutWidth = 280
         label.isSelectable = true
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -413,6 +649,39 @@ final class Preferences: NSObject {
         popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
     }
     @objc private func openHelp() { NSWorkspace.shared.open(Product.website) }
+}
+
+private final class ProviderStatus: NSStackView {
+    let help = PlainButton(title: "Setup help", target: nil, action: nil)
+    private let icon = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+
+    init() {
+        super.init(frame: .zero)
+        alignment = .centerY
+        spacing = 5
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        help.font = .systemFont(ofSize: 11, weight: .medium)
+        help.restingTint = .controlAccentColor
+        addArrangedSubview(icon)
+        addArrangedSubview(label)
+        addArrangedSubview(help)
+        setCustomSpacing(12, after: label)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ provider: Provider, installed: Bool?) {
+        help.isHidden = installed != false
+        help.setAccessibilityLabel("Setup help for " + provider.title)
+        icon.isHidden = installed == nil
+        icon.image = NSImage(systemSymbolName: installed == true ? "checkmark.circle.fill" : "exclamationmark.triangle",
+                             accessibilityDescription: nil)
+        icon.contentTintColor = installed == true ? .systemGreen : .systemOrange
+        label.stringValue = installed == nil ? "Checking…" : installed == true ? "Command found" : "Command missing"
+        label.setAccessibilityLabel(provider.title + " · " + label.stringValue)
+    }
 }
 
 private final class TerminalColorWell: NSColorWell {

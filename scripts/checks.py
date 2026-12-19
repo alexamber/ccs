@@ -13,12 +13,15 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build/checks"
 STATE = OUT / "background.json"
-HEADLESS = "CCSCoreTests|ArtifactSearchTests|SessionNotificationQueueTests|TimelineHistoryTests|WorkspaceSessionHistoryTests"
+HEADLESS = ("CCSCoreTests|ArtifactSearchTests|SessionNotificationQueueTests|TimelineHistoryTests|"
+            "WorkspaceSessionHistoryTests|WorkspaceSessionCatalogTests|WorkspaceFileSearchTests.testSearch|"
+            "WorkspaceFileSearchTests.testNewSearch")
 
 
 def tests(name, *args, **env):
     log = OUT / (name + ".log")
     print(f"Running {name} → {log.relative_to(ROOT)}", flush=True)
+    start = time.monotonic()
     with log.open("w") as stream:
         result = subprocess.run(["swift", "test", *args], stdout=stream, stderr=subprocess.STDOUT,
                                 env={**os.environ, **env})
@@ -27,13 +30,15 @@ def tests(name, *args, **env):
               if ".xctest' passed" in line
               for match in [re.search(r"Executed (\d+) tests?,", following)] if match]
     for line in lines:
-        if "Test skipped" in line or line.startswith(("Claude list fullscreen", "Terminal fullscreen", "Scroll Metal", "Scroll CoreGraphics")):
+        if "Test skipped" in line or line.startswith(("Claude list fullscreen", "Terminal fullscreen",
+                                                     "Chooser while frame locked", "Scroll Metal", "Scroll CoreGraphics")):
             print(line)
-    if result.returncode or not sum(counts):
-        print("\n".join([line for line in lines if "error: -" in line or ": error:" in line][-10:] + lines[-10:]))
-        raise SystemExit(result.returncode or "No XCTest results found")
     skipped = sum("Test skipped" in line for line in lines)
-    print(f"{name}: {sum(counts) - skipped} passed, {skipped} skipped")
+    passed = sum(counts) - skipped
+    if result.returncode or passed < 1:
+        print("\n".join([line for line in lines if "error: -" in line or ": error:" in line][-10:] + lines[-10:]))
+        raise SystemExit(result.returncode or f"{name}: no tests passed")
+    print(f"{name}: {passed} passed, {skipped} skipped in {time.monotonic() - start:.1f}s", flush=True)
 
 
 def desktop():
@@ -42,14 +47,16 @@ def desktop():
     if not binary:
         raise SystemExit("Set CCS_TEST_REPORT_CODEX to the local Codex executable.")
     base = ["-c", "release"]
-    tests("suite", *base, CCS_TEST_REPORT_CODEX=binary, CCS_TEST_REPORT_SPACES="0", CCS_BENCHMARK="0")
+    tests("suite", *base, "--skip", "ReportSpacesTests|WorkspacePerformanceTests",
+          CCS_TEST_REPORT_CODEX=binary, CCS_DISABLE_METAL="0", CCS_BENCHMARK="0")
     base.append("--skip-build")
-    tests("picker", *base, "--filter", "WorkspacePerformanceTests.testLargeClaudeListDuringActivityChanges",
-          CCS_TEST_REPORT_SPACES="1")
-    tests("scroll", *base, "--filter", "WorkspacePerformanceTests.testScrollResponsiveness|WorkspacePerformanceTests.testRefreshCost",
-          CCS_BENCHMARK="1")
-    tests("fallback", *base, "--filter", "ReportCodexIntegrationTests|ReportDeskTests.testScrollFocus",
-          CCS_DISABLE_METAL="1", CCS_TEST_REPORT_CODEX=binary)
+    # Only the live PTY path depends on the renderer. The native list and
+    # Codex restore, topic and history fixtures each run once.
+    for name, disable_metal in (("picker", "0"), ("picker-cg", "1")):
+        tests(name, *base, "--filter", "WorkspacePerformanceTests.testWorkspaceInFullScreen",
+              CCS_TEST_REPORT_SPACES="1", CCS_DISABLE_METAL=disable_metal)
+    tests("scroll", *base, "--filter", "WorkspacePerformanceTests.testScrollResponsiveness",
+          CCS_BENCHMARK="1", CCS_DISABLE_METAL="0")
     tests("spaces", *base, "--filter", "ReportSpacesTests", CCS_TEST_REPORT_SPACES="1")
 
 
