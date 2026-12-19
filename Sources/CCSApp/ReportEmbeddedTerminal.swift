@@ -15,17 +15,6 @@ extension NSColor {
         let channels = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent]
         return "#" + channels.map { String(format: "%02X", Int(($0 * 255).rounded())) }.joined()
     }
-
-    var terminalLinearChannels: [CGFloat] {
-        [redComponent, greenComponent, blueComponent].map { channel in
-            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
-        }
-    }
-
-    var terminalLuminance: CGFloat {
-        let rgb = terminalLinearChannels
-        return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
-    }
 }
 
 /// Owns one PTY independently of which report window currently displays it.
@@ -112,7 +101,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         let background = backgroundColor?.usingColorSpace(.sRGB) ?? Self.defaultBackground
         guard appliedBackground != background else { return }
         appliedBackground = background
-        let dark = background.terminalLuminance < 0.18
+        let dark = TerminalTranscriptRole.isDark(background)
         layer?.backgroundColor = background.cgColor
         // ANSI order is black, red, green, yellow, blue, magenta, cyan, white, then bright variants.
         let palette = dark
@@ -139,7 +128,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         })
         view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         view.updateColorScheme(dark ? .dark : .light)
-        transcript.setAppearance(dark: dark)
+        transcript.appearanceChanged()
         timeline.appearance = view.appearance
     }
 

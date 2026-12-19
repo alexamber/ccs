@@ -5,7 +5,9 @@ Press **Return** to resume work. CCS finds an open session first. By default,
 new and resumed sessions open in a CCS workspace where you can browse files,
 review code and send selected passages with your next prompt.
 
-See [what’s new in CCS 2.0.1](docs/release-notes-2.0.1.md) before upgrading.
+This reissue is **CCS 2.0.0, build 26**. If you have an earlier build, including 2.0.1 or 2.1.0, use **Check for Updates** in CCS.
+
+See [what’s new in CCS 2.0.0](docs/release-notes-2.0.0.md) before upgrading.
 
 ## Common uses
 
@@ -20,7 +22,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.0.1/CCS-2.0.1-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.0.0/CCS-2.0.0-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.

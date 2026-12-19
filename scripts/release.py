@@ -97,7 +97,7 @@ def version_tuple(version):
 def check_source():
     run("git", "diff", "--quiet")
     run("git", "diff", "--cached", "--check")
-    require(not output("git", "ls-files", "--others", "--exclude-standard", "--", "Sources", "Tests", "macOS"),
+    require(not output("git", "ls-files", "--others", "--exclude-standard", "--", "Sources", "Tests", "macOS", "Vendor"),
             "Review untracked build inputs before packaging")
     return output("git", "write-tree")
 
@@ -163,7 +163,7 @@ class Release:
 
     def verify(self):
         tree, assets = check_source(), self.assets()
-        inputs = output("git", "ls-files", "-z", "--", "Sources", "macOS", "Package.swift",
+        inputs = output("git", "ls-files", "-z", "--", "Sources", "macOS", "Vendor", "Package.swift",
                         "Package.resolved", "scripts/build-app.sh").split("\0")
         for path in filter(None, inputs):
             require(Path(path).stat().st_mtime <= (APP / "Contents/MacOS/CCSApp").stat().st_mtime,

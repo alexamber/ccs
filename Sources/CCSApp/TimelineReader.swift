@@ -1,4 +1,5 @@
 import AppKit
+import SwiftTerm
 
 /// Keep the live PTY running behind a selectable, continuous history view.
 final class TimelineReader: NSView {

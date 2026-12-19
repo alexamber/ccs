@@ -2,59 +2,6 @@ import AppKit
 import CCSCore
 import SwiftTerm
 
-/// Presentation only. Read cells after SwiftTerm has interpreted the terminal protocol.
-enum TerminalTranscriptRole: CaseIterable {
-    case prompt, assistant, tool, approval, completed
-
-    static func classify(_ text: String) -> Self? {
-        let line = text.drop(while: { $0 == " " })
-        switch line.first {
-        case "›", "❯": return .prompt
-        case "✔", "✓": return .approval
-        case "▸", "▶", "⎿": return .tool
-        case "•", "●":
-            let body = line.dropFirst().drop(while: { $0 == " " })
-            guard !body.isEmpty else { return nil }
-            if body.hasPrefix("Used computer ·") || body.hasPrefix("Using computer ·") ||
-                body.contains("• esc to interrupt") { return .tool }
-            if body.hasPrefix("Worked for ") { return .completed }
-            let verb = body.prefix(while: { $0.isLetter })
-            switch verb {
-            case "Completed", "Finished": return .completed
-            case "Interacted", "Ran", "Running", "Explored", "Called", "Edited", "Searched", "Read", "Wrote": return .tool
-            default: return .assistant
-            }
-        default: return nil
-        }
-    }
-
-    func color(dark: Bool) -> NSColor {
-        let rgb: UInt32
-        switch self {
-        case .prompt: rgb = dark ? 0x8ac5ff : 0x074f97
-        case .assistant: rgb = dark ? 0xddb9ff : 0x693395
-        case .tool: rgb = dark ? 0xffc478 : 0x8c4a06
-        case .approval: rgb = dark ? 0x87edab : 0x066237
-        case .completed: rgb = dark ? 0x78e4e6 : 0x005965
-        }
-        return NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
-                       blue: CGFloat(rgb & 255) / 255, alpha: 1)
-    }
-
-    static func accepts(_ attr: Attribute) -> Bool {
-        guard attr.style.intersection([.inverse, .invisible, .underline, .blink]).isEmpty,
-              attr.underlineStyle == .none else { return false }
-        func neutral(_ color: Attribute.Color) -> Bool {
-            switch color {
-            case .defaultColor, .defaultInvertedColor: return true
-            case .ansi256(let code): return [0, 7, 8, 15].contains(code) || code >= 232
-            case .trueColor(let r, let g, let b): return max(r, g, b) - min(r, g, b) <= 8
-            }
-        }
-        return neutral(attr.fg) && neutral(attr.bg)
-    }
-}
-
 /// Paint over the live prompt glyph without changing the PTY grid or input.
 final class TerminalPromptMarker: NSView {
     private let icon = BrandIcon.image(size: 24)
@@ -101,59 +48,42 @@ final class TerminalPromptMarker: NSView {
     }
 }
 
-/// Blend with existing glyphs rather than drawing a second copy of the text.
+/// Coordinates the prompt icon and live grid alignment. SwiftTerm colors text runs.
 /// AppKit still routes mouse, keyboard, copy and accessibility to the terminal.
 final class TerminalTranscriptOverlay: NSView {
     weak var source: LocalProcessTerminalView?
     let prompt = TerminalPromptMarker()
     var displaySnapshot: ((CGFloat) -> TerminalContentSnapshot?)?
-    private struct Span: Equatable {
-        let x: Int, end: Int, row: Int, role: TerminalTranscriptRole
-        let dim: Bool
-    }
-    private var spans = [Span]()
-    private var cellSize = CGSize.zero
-    private var dark = false
-    private var dimFilters = [CALayer]()
     private var refreshPending = false
-    private var resumeStylingAt = 0.0
+    private var resumePromptAt = 0.0
     private var typingUntil = 0.0
     private var typingDeadline = 0.0
     private var firstVisibleFrame = true
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
         setAccessibilityElement(false)
-        setAppearance(dark: false)
     }
 
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var isFlipped: Bool { true }
 
-    func setAppearance(dark: Bool) {
-        self.dark = dark
+    func appearanceChanged() {
         firstVisibleFrame = true
-        layer?.compositingFilter = dark ? "darkenBlendMode" : "lightenBlendMode"
-        spans.removeAll()
-        removeDimFilters()
         scheduleRefresh()
         needsDisplay = true
     }
 
-    // The overlay refers to physical screen rows. During a scroll, the next
-    // frame may already contain different text. Let SwiftTerm draw its native
-    // colors until the viewport settles, then style just the final frame.
+    // Defer prompt positioning until the viewport settles.
     func viewportMoved() {
-        resumeStylingAt = CACurrentMediaTime() + 0.065
-        clearAccents()
+        resumePromptAt = CACurrentMediaTime() + 0.065
+        hidePrompt()
         scheduleRefresh()
     }
 
-    private func clearAccents() {
+    private func hidePrompt() {
         if !prompt.isHidden { prompt.isHidden = true }
-        if !spans.isEmpty { spans.removeAll(keepingCapacity: true); removeDimFilters(); needsDisplay = true }
     }
 
     // Let the terminal echo keys immediately. Coalesce only our extra
@@ -167,11 +97,11 @@ final class TerminalTranscriptOverlay: NSView {
     func scheduleRefresh() {
         guard !refreshPending, window?.isVisible == true, !isHiddenOrHasHiddenAncestor else { return }
         refreshPending = true
-        let delay = max(0.045, max(resumeStylingAt, typingUntil) - CACurrentMediaTime())
+        let delay = max(0.045, max(resumePromptAt, typingUntil) - CACurrentMediaTime())
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.refreshPending = false
-            if CACurrentMediaTime() < max(self.resumeStylingAt, self.typingUntil) { self.scheduleRefresh(); return }
+            if CACurrentMediaTime() < max(self.resumePromptAt, self.typingUntil) { self.scheduleRefresh(); return }
             self.refresh()
         }
     }
@@ -186,7 +116,7 @@ final class TerminalTranscriptOverlay: NSView {
         guard let source, window?.isVisible == true, !isHiddenOrHasHiddenAncestor else { return }
         typingDeadline = 0
         guard !source.selectionActive else {
-            clearAccents()
+            hidePrompt()
             return
         }
         let size = source.getWindowSize()
@@ -194,7 +124,7 @@ final class TerminalTranscriptOverlay: NSView {
         guard size.ws_row > 0, size.ws_col > 0, scale > 0 else { return }
         let metrics = CGSize(width: CGFloat(size.ws_xpixel) / CGFloat(size.ws_col) / scale,
                              height: CGFloat(size.ws_ypixel) / CGFloat(size.ws_row) / scale)
-        guard let snapshot = displaySnapshot?(metrics.height) else { clearAccents(); return }
+        guard let snapshot = displaySnapshot?(metrics.height) else { hidePrompt(); return }
         updatePrompt(in: snapshot, metrics: metrics, source: source)
         if firstVisibleFrame && snapshot.rows.contains(where: { $0.cells.contains(where: { !$0.isBlank }) }) {
             firstVisibleFrame = false
@@ -202,52 +132,6 @@ final class TerminalTranscriptOverlay: NSView {
             if source.isUsingMetalRenderer { source.drawMetalFrameNow() }
             else { source.needsDisplay = true; source.displayIfNeeded() }
         }
-        var newSpans = [Span]()
-        var previousRole: TerminalTranscriptRole?
-        for (index, row) in snapshot.rows.enumerated() {
-            // SwiftTerm builds row.text from every cell on each access. Only
-            // bullet lines need the words after the marker to identify a role.
-            let continuation = row.isWrapped && previousRole != nil
-            guard let first = row.cells.firstIndex(where: { !$0.isBlank && $0.text != " " }) else {
-                if !continuation { previousRole = nil }
-                continue
-            }
-            let marker = row.cells[first].text
-            let text = !continuation && (marker == "•" || marker == "●") ? row.text : marker
-            let role = continuation ? previousRole : TerminalTranscriptRole.classify(text)
-            previousRole = role
-            guard let role else { continue }
-            var end = row.cells.lastIndex(where: { !$0.isBlank && $0.text != " " }) ?? first
-            if role == .assistant {
-                guard !continuation else { continue }
-                let body = text.drop(while: { $0 == " " }).dropFirst().drop(while: { $0 == " " })
-                if !body.hasPrefix("I ") && !body.hasPrefix("I’") && !body.hasPrefix("I'") && !body.hasPrefix("We ") {
-                    end = first
-                }
-            }
-            var start: Int?, dim = false
-            for col in first...end {
-                let cell = row.cells[col]
-                let cursor = row.absoluteRow == snapshot.cursorRow && col == snapshot.cursorColumn
-                if !cursor && TerminalTranscriptRole.accepts(cell.attribute) {
-                    let defaultBackground = cell.attribute.bg == .defaultColor || cell.attribute.bg == .defaultInvertedColor
-                    let faint = cell.attribute.style.contains(.dim) && defaultBackground
-                    if let x = start, dim != faint {
-                        newSpans.append(Span(x: x, end: col, row: index, role: role, dim: dim))
-                        start = nil
-                    }
-                    if start == nil { start = col; dim = faint }
-                } else if let x = start {
-                    newSpans.append(Span(x: x, end: col, row: index, role: role, dim: dim)); start = nil
-                }
-            }
-            if let x = start { newSpans.append(Span(x: x, end: end + 1, row: index, role: role, dim: dim)) }
-        }
-        guard newSpans != spans || metrics != cellSize else { return }
-        let dimChanged = metrics != cellSize || !newSpans.lazy.filter(\.dim).elementsEqual(spans.lazy.filter(\.dim))
-        spans = newSpans; cellSize = metrics
-        if dimChanged { updateDimFilters(source: source) }
-        needsDisplay = true
     }
 
     static func promptRowCount(_ snapshot: TerminalContentSnapshot) -> Int? {
@@ -312,71 +196,5 @@ final class TerminalTranscriptOverlay: NSView {
         let target = convert(rect, to: prompt.superview)
         if prompt.frame != target { prompt.frame = target; prompt.needsDisplay = true }
         prompt.isHidden = false
-    }
-
-    private func removeDimFilters() {
-        for filter in dimFilters { filter.removeFromSuperlayer() }
-        dimFilters.removeAll()
-    }
-
-    private func updateDimFilters(source: LocalProcessTerminalView) {
-        removeDimFilters()
-        guard let overlay = layer, let parent = overlay.superlayer,
-              let bg = source.nativeBackgroundColor.usingColorSpace(.sRGB) else { return }
-        // A faint glyph has too little light to tint with a minimum/maximum blend.
-        // Map neutral ink to its role color while fixing the background at its existing value.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        // Core Image operates in linear light. Anchor the transform at the
-        // actual background so even saturated colors stay uniform under text.
-        let paper = bg.terminalLinearChannels
-        let reference: CGFloat = dark ? 0 : 1
-        let faintInk: CGFloat = dark ? 0.39 : 0.58
-        for span in spans where span.dim {
-            guard let matrix = CIFilter(name: "CIColorMatrix") else { continue }
-            let role = span.role.color(dark: dark)
-            let fg = [role.redComponent, role.greenComponent, role.blueComponent]
-            let gain = fg.map { ($0 - reference) / (faintInk - reference) }
-            matrix.setValue(CIVector(x: gain[0], y: 0, z: 0, w: 0), forKey: "inputRVector")
-            matrix.setValue(CIVector(x: 0, y: gain[1], z: 0, w: 0), forKey: "inputGVector")
-            matrix.setValue(CIVector(x: 0, y: 0, z: gain[2], w: 0), forKey: "inputBVector")
-            matrix.setValue(CIVector(x: paper[0] * (1 - gain[0]), y: paper[1] * (1 - gain[1]), z: paper[2] * (1 - gain[2]), w: 0), forKey: "inputBiasVector")
-            let filter = CALayer()
-            filter.frame = overlay.convert(rect(for: span), to: parent)
-            filter.backgroundFilters = [matrix]
-            filter.masksToBounds = true
-            parent.addSublayer(filter)
-            dimFilters.append(filter)
-        }
-    }
-
-    override func viewWillMove(toSuperview newSuperview: NSView?) {
-        if newSuperview == nil { removeDimFilters() }
-        super.viewWillMove(toSuperview: newSuperview)
-    }
-
-    private func rect(for span: Span) -> NSRect {
-        NSRect(x: CGFloat(span.x) * cellSize.width, y: CGFloat(span.row) * cellSize.height,
-               width: CGFloat(span.end - span.x) * cellSize.width, height: cellSize.height)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        guard let background = source?.nativeBackgroundColor.usingColorSpace(.sRGB) else { return }
-        // The blend must leave blank pixels untouched even on a saturated background.
-        func channel(_ ink: CGFloat, _ paper: CGFloat) -> CGFloat {
-            dark ? max(ink, paper) : min(ink, paper)
-        }
-        for span in spans where !span.dim {
-            let rect = rect(for: span)
-            if dirtyRect.intersects(rect) {
-                let ink = span.role.color(dark: dark)
-                NSColor(srgbRed: channel(ink.redComponent, background.redComponent),
-                        green: channel(ink.greenComponent, background.greenComponent),
-                        blue: channel(ink.blueComponent, background.blueComponent), alpha: 1).setFill()
-                rect.fill()
-            }
-        }
     }
 }

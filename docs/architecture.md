@@ -44,8 +44,10 @@ in recently closed history. `WorkspaceSessionHistory` stores identifiers and
 focus order across launches. Drafts and pending review comments stay in memory.
 
 `ReportEmbeddedTerminal` owns a SwiftTerm PTY. The first window attachment
-attempts Metal rendering and falls back to Core Graphics. During scrolling,
-SwiftTerm draws the native text while CCS defers transcript styling. At a live
+attempts Metal rendering and falls back to Core Graphics. The [local SwiftTerm package](../Vendor/SwiftTerm/README.md)
+classifies changed rows and applies transcript colors when it batches glyphs for
+both renderers. The PTY keeps its original attributes. Only the prompt icon and
+grid alignment wait for scrolling to settle. At a live
 inline prompt, CCS aligns the final occupied row with the footer without changing
 the PTY dimensions. Embedded Codex starts in its alternate screen by default
 so it can group running commands and fold completed activity. Codex handles

@@ -52,7 +52,7 @@ framework="$app/Contents/Frameworks/Sparkle.framework"
 rm -rf "$framework"
 ditto "$sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$framework"
 cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE"
-install -m 644 "$PWD/.build/checkouts/SwiftTerm/LICENSE" "$app/Contents/Resources/SwiftTerm-LICENSE"
+install -m 644 "$PWD/Vendor/SwiftTerm/LICENSE" "$app/Contents/Resources/SwiftTerm-LICENSE"
 # SwiftPM embeds its local product directory as a runtime search path. Packaged
 # executables should resolve frameworks only from the bundle and macOS.
 for executable in "$app/Contents/MacOS/"*; do

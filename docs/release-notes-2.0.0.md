@@ -1,5 +1,15 @@
 # CCS 2.0.0
 
+## Reissued as build 26
+
+Use **Check for Updates** in CCS to install this build over the original 2.0.0, 2.0.1 or 2.1.0. Homebrew may see the same version or a lower one. The in-app updater compares build numbers. Save drafts and pending comments first.
+
+- The terminal now colors text as it draws each line. This removes the tinted rectangles and per-command filters that could misalign in full screen. Explicit ANSI colors, links and selections keep their own styling.
+- The **⌘K** list uses native scrolling and reuses saved session rows as activity changes.
+- **In Claude** switches to an interactive Claude terminal when CCS can verify the tab. Run `/bg` there and choose **Attach** in CCS to move the conversation into the workspace. **Saved** resumes a conversation from history.
+
+## Getting started
+
 **Option-Space still opens the picker.** Open a conversation to work in a CCS terminal with files and reports beside it. To launch in Apple Terminal, choose **Settings → Picker → Default terminal → Apple Terminal**. CCS preserves an existing explicit choice and finds running sessions in both places.
 
 ## Work in a conversation

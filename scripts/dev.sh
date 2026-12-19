@@ -11,7 +11,7 @@ case "${1:-timeline}" in
         # removals (directory mtimes) all fall back to SwiftPM's normal build.
         tests=.build/debug/CCSAppTests.xctest/Contents/MacOS/CCSAppTests
         if [ "${1:-}" = rerun ] && [ -x "$tests" ]; then
-            changed=$(find Package.swift Package.resolved Sources Tests -newer "$tests" -print -quit)
+            changed=$(find Package.swift Package.resolved Vendor Sources Tests -newer "$tests" -print -quit)
             if [ -z "$changed" ]; then exec swift test --skip-build --filter "$filter"; fi
         fi
         exec swift test --filter "$filter"

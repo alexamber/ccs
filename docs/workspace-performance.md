@@ -29,7 +29,9 @@ CCS_BENCHMARK=1 swift test -c release --filter WorkspacePerformanceTests
 
 ## 2.0 scroll and refresh checks
 
-A follow-up seven-second sample during active scrolling found 706 of 928 main-thread samples inside SwiftTerm’s Core Graphics drawing path. CCS now attempts Metal on the first visible attachment of each terminal. Core Graphics remains available if initialization fails or the app starts with `CCS_DISABLE_METAL=1`. During scrolling the terminal renders its own colors. CCS resumes the transcript overlay after the viewport settles.
+A follow-up seven-second sample during active scrolling found 706 of 928 main-thread samples inside SwiftTerm’s Core Graphics drawing path. CCS now attempts Metal on the first visible attachment of each terminal. Core Graphics remains available if initialization fails or the app starts with `CCS_DISABLE_METAL=1`. Build 26 moves transcript colors into the SwiftTerm text builder. It removes the full-window blend and individual dim-text backdrop filters. The earlier overlay timings above are historical.
+
+A synthetic transcript on a built-in 120 Hz display showed three backdrop filters in the full-screen baseline and zero in the direct-color prototype. Metal display-link callbacks stayed near 8.3 ms in both cases. This checks callback timing and layer removal. It does not establish a frame-rate improvement on the affected 16-inch Mac.
 
 The scroll fixture generates 1,040 lines and requests 120 scroll steps at 120 Hz in a 1,400 × 850 point window. These results come from one Apple Silicon Mac with an active desktop.
 

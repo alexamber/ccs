@@ -1,5 +1,6 @@
 import AppKit
 import XCTest
+import SwiftTerm
 @testable import CCSApp
 
 final class TerminalTranscriptStyleTests: XCTestCase {
@@ -47,6 +48,8 @@ final class TerminalTranscriptStyleTests: XCTestCase {
         let red = try XCTUnwrap(rows[6].cells.last(where: { $0.text == "d" }))
         XCTAssertFalse(TerminalTranscriptRole.accepts(red.attribute))
         let overlay = try XCTUnwrap(pane.subviews.compactMap { $0 as? TerminalTranscriptOverlay }.first)
+        XCTAssertNil(overlay.layer?.compositingFilter)
+        XCTAssertFalse(pane.layer?.sublayers?.contains { !($0.backgroundFilters ?? []).isEmpty } ?? false)
         XCTAssertNil(overlay.hitTest(NSPoint(x: 10, y: 10)))
         let marker = overlay.prompt
         while (marker.isHidden || marker.frame.isEmpty), Date() < deadline {

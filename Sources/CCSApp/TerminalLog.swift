@@ -1,4 +1,5 @@
 import AppKit
+import SwiftTerm
 import CCSCore
 
 /// Saved messages remain readable even when SwiftTerm has discarded the
