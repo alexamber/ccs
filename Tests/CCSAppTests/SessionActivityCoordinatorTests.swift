@@ -18,6 +18,70 @@ final class SessionActivityCoordinatorTests: XCTestCase {
         return value
     }
 
+    func testClosedClientStaysClosedWhenAnOlderPollCompletes() throws {
+        var reply: ((SessionUpdateMonitor.ResultType) -> Void)?
+        let activity = SessionActivityCoordinator(load: { _, done in reply = done })
+        defer { activity.stop() }
+        let store = ReportSessionStore()
+        activity.onSnapshot = { store.reflect($0, finished: $1) }
+        let external = target("idle")
+        let session = try XCTUnwrap(external.session)
+        XCTAssertTrue(session.isLive)
+        let local = TerminalSwitchTarget(session: session, tab: TerminalTabSnapshot(terminalID: ReportRunningSession.hostID,
+            paneID: session.key, tty: "/dev/ttys122", bounds: .zero, title: "Test"))
+        activity.configure(settings())
+        activity.syncEmbedded([session.key])
+        reply?(.success(snapshot(local)))
+        XCTAssertEqual(activity.targets.count, 1)
+        XCTAssertTrue(store.externalKeys.isEmpty)
+        activity.refresh(force: true) { _ in }
+        activity.syncEmbedded([])
+        XCTAssertTrue(activity.targets.isEmpty)
+        reply?(.success(snapshot(local)))
+        XCTAssertTrue(activity.targets.isEmpty)
+        XCTAssertTrue(store.externalKeys.isEmpty)
+        activity.refresh(force: true) { _ in }
+        reply?(.success(snapshot(external)))
+        XCTAssertEqual(store.externalKeys, [session.key])
+    }
+
+    func testEmbeddedEventsBeforeDiscoveryAndTerminalNotificationDelivery() throws {
+        var clock = Date(), reply: ((SessionUpdateMonitor.ResultType) -> Void)?
+        let activity = SessionActivityCoordinator(load: { _, done in reply = done }, now: { clock })
+        defer { activity.stop() }
+        var shown = [UUID: SessionUpdate](), unread = 0
+        activity.onShow = { shown[$0.id] = $0 }; activity.onUnreadChange = { unread = $0 }
+        var value = settings()
+        value.notifyAttention = true; value.notifyCompletion = true
+        activity.configure(value)
+        reply?(.success(TerminalActivitySnapshot(context: .init(targets: [], currentKey: nil))))
+        let session = try XCTUnwrap(target("active").session)
+        let tab = TerminalTabSnapshot(terminalID: ReportRunningSession.hostID, paneID: session.key, tty: "/dev/ttys111", bounds: .zero, title: "Test")
+        let local = TerminalSwitchTarget(session: session, tab: tab)
+        clock += 3
+        activity.refresh(force: true) { _ in }
+        clock += 0.1
+        activity.ingest(session, embedded: local)
+        reply?(.success(TerminalActivitySnapshot(context: .init(targets: [], currentKey: nil))))
+        XCTAssertEqual(activity.targets.first?.tab.terminalID, ReportRunningSession.hostID)
+        activity.ingest(try XCTUnwrap(target("idle", turn: "complete").session), embedded: local)
+        activity.terminalNotice(local, message: "Duplicate completion")
+        XCTAssertEqual(shown.count, 1)
+        XCTAssertEqual(shown.values.first?.kind, .finished)
+        XCTAssertEqual(shown.values.first?.target.tab.terminalID, ReportRunningSession.hostID)
+        activity.observe(session.key); clock += 2.1; activity.tick(); activity.observe(nil)
+        activity.terminalNotice(local, message: "Request from terminal")
+        activity.terminalNotice(local, message: "Request from terminal")
+        XCTAssertEqual(shown.count, 2)
+        XCTAssertTrue(shown.values.contains { $0.kind == .terminal("Request from terminal") && $0.key == session.key })
+        XCTAssertEqual(unread, 1)
+        activity.observe(session.key); clock += 1.1; activity.tick()
+        XCTAssertEqual(unread, 0)
+        value.notifyAttention = false; activity.configure(value)
+        activity.terminalNotice(local, message: "Muted")
+        XCTAssertEqual(shown.count, 2)
+    }
+
     func testMutedAlertsKeepLiveStatusAndUnmutingDoesNotReplayOldWork() {
         var clock = Date(), requests = [(SessionUpdateMonitor.ResultType) -> Void]()
         var statuses = [String](), shown = [SessionUpdate](), remembered = [String](), unread = -1

@@ -64,6 +64,9 @@ public struct TopicCatalog: Codable {
     // old memberships that have a name but no absolute folder.
     fileprivate var legacyTopics = [SessionTopic]()
     public fileprivate(set) var topics = [SessionTopic]()
+    // Discovery state belongs to this read, never to the saved memberships.
+    public fileprivate(set) var rootPath: String?
+    public fileprivate(set) var discoveryIssue: String?
     private enum CodingKeys: String, CodingKey {
         case legacyTopics = "topics", members, restored, excludedRoot
     }
@@ -92,6 +95,14 @@ public struct TopicCatalog: Codable {
     public func filingStatus(_ key: String) -> String? {
         guard let member = activeMembership(key) else { return nil }
         return member.failure ?? (member.move?.finished == false || member.contextDelivered == false ? "Filing…" : nil)
+    }
+    public func filingSummary(for session: Session) -> String {
+        if let status = filingStatus(session.key) { return status }
+        guard let member = activeMembership(session.key) else {
+            return "Removed from " + (session.topic?.name ?? "topic")
+        }
+        if member.move?.finished == true { return "Moved folder to " + member.name }
+        return "Linked to " + member.name + " · Folder unchanged"
     }
     public func suggestedTopic(for references: [ReportReference]) -> SessionTopic? {
         var match: SessionTopic?
@@ -139,10 +150,11 @@ public struct TopicLibrary {
     let directory: URL
     private let settingsURL: URL
     private let home: URL
-    var root: URL {
-        guard let path = Settings.load(from: settingsURL).topicsDirectory, !path.isEmpty else { return home.appendingPathComponent("ccs-topics") }
+    private var configuredRoot: URL? {
+        guard let path = Settings.load(from: settingsURL).topicsDirectory, !path.isEmpty else { return nil }
         return URL(fileURLWithPath: path)
     }
+    var root: URL { configuredRoot ?? home.appendingPathComponent("ccs-topics") }
     private var catalogURL: URL { directory.appendingPathComponent("topics.json") }
 
     public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
@@ -155,10 +167,20 @@ public struct TopicLibrary {
         var state: TopicCatalog
         do { state = try JSONDecoder().decode(TopicCatalog.self, from: Data(contentsOf: catalogURL)) }
         catch let e as CocoaError where e.code == .fileReadNoSuchFile { state = TopicCatalog() }
-        let root = URL(fileURLWithPath: physicalPath(self.root.path))
+        let configured = configuredRoot
+        let root = URL(fileURLWithPath: physicalPath((configured ?? home.appendingPathComponent("ccs-topics")).path))
         // Preserve the saved catalog if an external root is temporarily offline.
-        let children = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isPackageKey],
-                                                                      options: [.skipsHiddenFiles])) ?? []
+        state.rootPath = root.path
+        let children: [URL]
+        do {
+            children = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isPackageKey],
+                                                                    options: [.skipsHiddenFiles])
+        } catch {
+            children = []
+            if (error as? CocoaError)?.code != .fileReadNoSuchFile || configured != nil {
+                state.discoveryIssue = error.localizedDescription
+            }
+        }
         state.topics = children.compactMap { child in
             guard WorkspaceIdentity(child.path) != nil,
                   (try? child.resourceValues(forKeys: [.isPackageKey]).isPackage) != true else { return nil }
@@ -186,6 +208,11 @@ public struct TopicLibrary {
         try JSONEncoder().encode(state).write(to: catalogURL, options: .atomic)
     }
 
+    public static func isValidName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 160 && !name.hasPrefix(".") &&
+            !name.contains("/") && !name.contains(":") && name.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+
     public func create(_ proposed: String) throws -> SessionTopic {
         let name = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
         return try locked { state in
@@ -195,8 +222,7 @@ public struct TopicLibrary {
                 try existing.checkFolder()
                 topic = existing
             } else {
-                guard !name.isEmpty, name.utf8.count <= 160, !name.hasPrefix("."), !name.contains("/"),
-                      !name.contains(":"), name.rangeOfCharacter(from: .controlCharacters) == nil else {
+                guard Self.isValidName(name) else {
                     throw CCSError.message("Enter a topic name without path separators or control characters.")
                 }
                 let root = self.root

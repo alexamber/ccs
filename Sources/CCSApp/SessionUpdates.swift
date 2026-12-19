@@ -3,11 +3,17 @@ import CCSCore
 
 struct SessionUpdate {
     let id = UUID()
-    enum Kind { case attention, finished }
+    enum Kind: Equatable { case attention, finished, terminal(String) }
     let target: TerminalSwitchTarget
     let kind: Kind
     var key: String { target.key }
-    var message: String { kind == .finished ? "Finished working" : SessionActivity.description(for: target.session) }
+    var message: String {
+        switch kind {
+        case .finished: return "Finished working"
+        case .attention: return SessionActivity.description(for: target.session)
+        case .terminal(let text): return text
+        }
+    }
 }
 
 struct SessionUpdateTracker {
@@ -96,8 +102,33 @@ final class SessionUpdateMonitor {
     }
     private var timer: Timer?, loading = false, generation = 0
     private var completions = [(ResultType) -> Void]()
-    private var overrides = [String: (session: Session, date: Date)]()
+    private var overrides = [String: (session: Session, date: Date, embedded: TerminalSwitchTarget?)]()
     private(set) var enabled = false
+    private var embeddedKeys: Set<String>?
+
+    // Invalidate a closed terminal immediately, even when a status poll
+    // started before the close and has yet to deliver its old inventory.
+    func syncEmbedded(_ keys: Set<String>) {
+        embeddedKeys = keys
+        overrides = overrides.filter { $0.value.embedded == nil || keys.contains($0.key) }
+        guard let cached else { return }
+        let current = removingClosedClients(cached.snapshot)
+        guard current.context.targets.count != cached.snapshot.context.targets.count else { return }
+        self.cached = (current, cached.date)
+        receive(current)
+    }
+
+    private func removingClosedClients(_ snapshot: TerminalActivitySnapshot) -> TerminalActivitySnapshot {
+        guard let embeddedKeys else { return snapshot }
+        let context = snapshot.context
+        let removed = context.targets.filter { $0.tab.terminalID == ReportRunningSession.hostID && !embeddedKeys.contains($0.key) }
+        guard !removed.isEmpty else { return snapshot }
+        let ttys = Set(removed.map { $0.tab.tty })
+        let filtered = TerminalSwitchContext(targets: context.targets.filter { !ttys.contains($0.tab.tty) },
+            currentKey: context.currentKey.flatMap { key in removed.contains { $0.key == key } ? nil : key },
+            keysByTTY: context.keysByTTY.filter { !ttys.contains($0.key) }, isComplete: context.isComplete)
+        return TerminalActivitySnapshot(context: filtered, unavailableProviders: snapshot.unavailableProviders)
+    }
 
     init(load: @escaping (@escaping (ResultType) -> Void) -> Void, receive: @escaping (TerminalActivitySnapshot) -> Void,
          now: @escaping () -> Date = Date.init) {
@@ -120,12 +151,18 @@ final class SessionUpdateMonitor {
     /// Event delivery updates known rows immediately without waiting for a full
     /// scan. Unmatched events request a fresh identity check; they are never
     /// replayed over a later authoritative snapshot.
-    func ingest(_ session: Session) {
+    func ingest(_ session: Session, embedded: TerminalSwitchTarget? = nil) {
         guard enabled else { return }
         let stamp = now()
         overrides = overrides.filter { stamp.timeIntervalSince($0.value.date) < 60 }
-        overrides[session.key] = (session, stamp)
-        if let cached, let snapshot = replacing(session, in: cached.snapshot) {
+        overrides[session.key] = (session, stamp, embedded)
+        if let embedded, embedded.key == session.key {
+            let context = cached?.snapshot.context ?? TerminalSwitchContext(targets: [], currentKey: nil, isComplete: false)
+            let snapshot = TerminalActivitySnapshot(context: context.includingEmbedded([embedded], metadata: [session]),
+                                                   unavailableProviders: cached?.snapshot.unavailableProviders ?? [])
+            self.cached = (snapshot, stamp)
+            receive(snapshot)
+        } else if let cached, let snapshot = replacing(session, in: cached.snapshot) {
             self.cached = (snapshot, stamp); receive(snapshot)
         } else {
             refresh()
@@ -155,7 +192,7 @@ final class SessionUpdateMonitor {
             guard revision == self.generation else { self.refresh(); return }
             var delivered = result
             if case .success(let loaded) = result {
-                let snapshot = self.reconcilePoll(loaded, started: started)
+                let snapshot = self.removingClosedClients(self.reconcilePoll(loaded, started: started))
                 self.cached = (snapshot, self.now()); self.receive(snapshot)
                 delivered = .success(snapshot)
             }
@@ -179,8 +216,13 @@ final class SessionUpdateMonitor {
             } else { return target }
             return TerminalSwitchTarget(session: session, tab: target.tab, processID: target.processID)
         }
-        return TerminalActivitySnapshot(context: TerminalSwitchContext(targets: targets, currentKey: loaded.context.currentKey,
-            keysByTTY: loaded.context.keysByTTY, isComplete: loaded.context.isComplete), unavailableProviders: loaded.unavailableProviders)
+        let context = TerminalSwitchContext(targets: targets, currentKey: loaded.context.currentKey,
+            keysByTTY: loaded.context.keysByTTY, isComplete: loaded.context.isComplete)
+        // The inventory was captured when the poll began. Keep the identity and
+        // latest event of an embedded session attached while that poll was running.
+        let overlap = overrides.values.filter { $0.date >= started && $0.embedded?.key == $0.session.key }
+        return TerminalActivitySnapshot(context: context.includingEmbedded(overlap.compactMap(\.embedded), metadata: overlap.map(\.session)),
+                                        unavailableProviders: loaded.unavailableProviders)
     }
 
 }

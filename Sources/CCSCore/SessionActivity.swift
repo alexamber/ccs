@@ -71,7 +71,7 @@ public struct TerminalActivitySnapshot {
 
 extension SessionService {
     /// Status-only polling: no transcript enumeration, artifact scans, or new conversations.
-    public func terminalActivity(known: [Session], enabledProviders: [Provider]) throws -> TerminalActivitySnapshot {
+    public func terminalActivity(known: [Session], enabledProviders: [Provider], embedded: [TerminalSwitchTarget] = []) throws -> TerminalActivitySnapshot {
         var sessions = [Session](), unavailable = [Provider]()
         if enabledProviders.contains(.claude) {
             if let running = liveSessions() {
@@ -99,7 +99,31 @@ extension SessionService {
             // Terminal matching still needs the provider's actual working directory.
             sessions[index].topic = catalog?.applying(to: sessions[index]).topic
         }
-        let context = try terminalSwitchContext(sessions: sessions, includeUnconfirmedCodex: enabledProviders.contains(.codex))
-        return TerminalActivitySnapshot(context: context, unavailableProviders: unavailable)
+        let local = embedded.filter { target in target.session.map { enabledProviders.contains($0.provider) } == true }
+        let context: TerminalSwitchContext
+        do { context = try terminalSwitchContext(sessions: sessions, includeUnconfirmedCodex: enabledProviders.contains(.codex)) }
+        catch {
+            guard !local.isEmpty else { throw error }
+            context = TerminalSwitchContext(targets: [], currentKey: nil, isComplete: false)
+        }
+        let merged = context.includingEmbedded(local, metadata: sessions)
+        return TerminalActivitySnapshot(context: merged, unavailableProviders: unavailable)
+    }
+}
+
+extension TerminalSwitchContext {
+    /// Each provider conversation gets one row. Preserve all native TTY origins for cycling.
+    package func includingEmbedded(_ embedded: [TerminalSwitchTarget], metadata: [Session]) -> TerminalSwitchContext {
+        let known = Dictionary(metadata.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let keys = Set(embedded.map(\.key))
+        let local = embedded.map { item -> TerminalSwitchTarget in
+            var session = known[item.key] ?? item.session
+            if known[item.key] == nil || session?.isSaved == true { session?.status = "unknown" }
+            return TerminalSwitchTarget(session: session, tab: item.tab, processID: item.processID)
+        }
+        var origins = keysByTTY
+        for item in local { origins[item.tab.tty] = item.key }
+        return TerminalSwitchContext(targets: targets.filter { !keys.contains($0.key) } + local,
+                                     currentKey: currentKey, keysByTTY: origins, isComplete: isComplete)
     }
 }

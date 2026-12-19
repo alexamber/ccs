@@ -12,6 +12,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var settingsObserver: NSObjectProtocol?
     var dismissal: TransientUIDismissal?
     private let terminalPopup = TerminalSessionPopup()
+    private lazy var reportDesks: ReportDeskRegistry = ReportDeskRegistry { [unowned self] in self.makeWorkspace() }
+    private func makeWorkspace() -> ReportDesk {
+        let desk = ReportDesk(engine: self.engine)
+        desk.applySettings(self.settings)
+        desk.onSaveSettings = { [weak self] settings in try self?.updateSettings(settings) }
+        desk.onTopicChange = { [weak self, weak desk] session, catalog in
+            self?.popup.topicChanged(session, catalog: catalog)
+            self?.terminalPopup.reflectTopic(session, catalog: catalog)
+            self?.reportDesks.forEachDesk { if $0 !== desk { $0.reflectTopics(catalog, changed: session) } }
+        }
+        return desk
+    }
     private let sessionOverview = SessionOverview()
     private lazy var browserReports = BrowserReportPopover(engine: engine)
     private lazy var activity = SessionActivityCoordinator(load: { [weak self] providers, done in
@@ -27,9 +39,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var newMenuItem: NSMenuItem?
     private let statusMenu = NSMenu()
     private var updates: AppUpdates?
+    static func setWorkspacePresentation(_ open: Bool) {
+        let policy: NSApplication.ActivationPolicy = open ? .regular : .accessory
+        guard NSApp.activationPolicy() != policy else { return }
+        // A focused accessory keeps the previous app's menus during promotion.
+        // Yield that focus before the first workspace takes over the menu bar.
+        let yieldFocus = open && NSApp.isActive
+        if yieldFocus { NSApp.hide(nil) }
+        NSApp.setActivationPolicy(policy)
+        if yieldFocus { NSApp.unhideWithoutActivation() }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        reportDesks.onWorkspacePresenceChange = Self.setWorkspacePresentation
+        reportDesks.sessions.history = WorkspaceSessionHistory(defaults: .standard)
         popup = Popup(engine: engine, settings: settings)
+        reportDesks.sessions.onTerminalNotice = { [weak self] target, message in
+            self?.activity.terminalNotice(target, message: message)
+        }
+        engine.embeddedTargets = { [weak self] in self?.reportDesks.sessions.running.map(\.target) ?? [] }
+        NotificationCenter.default.addObserver(self, selector: #selector(workspaceChanged), name: ReportSessionStore.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(workspaceFocusChanged), name: NSWindow.didBecomeMainNotification, object: nil)
+        popup.onFocus = { [weak self] session in
+            guard let self else { return false }
+            if self.reportDesks.focusEmbedded(sessionKey: session.key) { return true }
+            if let target = self.popup.target(for: session.key) {
+                self.focus(target, sessions: self.popup.sessions)
+                return true
+            }
+            return false
+        }
+        popup.onOpenWorkspace = { [weak self] request, screen in
+            self?.reportDesks.openFromPicker(request, screen: screen)
+        }
+        let browser = popup.artifactBrowser
+        browser.onOpenReport = { [weak self, weak browser] file, nearby in
+            guard let self, let browser else { return false }
+            let origin = self.popup.selected
+            return self.reportDesks.open(file.url, nearby: nearby.map(\.url), sharedFolder: browser.folder,
+                                        origin: browser.folder != nil && origin?.cwd == browser.folder ? origin?.key : nil,
+                                        screen: browser.window?.screen)
+        }
+        terminalPopup.artifactBrowser.onOpenReport = { [weak self] file, nearby in
+            guard let self else { return false }
+            let browser = self.terminalPopup.artifactBrowser
+            let origin = self.terminalPopup.displayedSession?.key
+            return self.reportDesks.open(file.url, nearby: nearby.map(\.url), sharedFolder: browser.folder,
+                                         origin: origin, screen: browser.window?.screen)
+        }
         engine.perform(background: true, { _, env in try TopicSkill.install(environment: env) }) {
             if case .failure(let error) = $0 { NSLog("CCS topic skill: %@", error.localizedDescription) }
         }
@@ -44,13 +102,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         terminalPopup.filing.onChange = { [weak self] session, catalog in
             self?.terminalPopup.reflectTopic(session, catalog: catalog)
             self?.popup.topicChanged(session, catalog: catalog)
+            self?.reportDesks.forEachDesk { $0.reflectTopics(catalog, changed: session) }
         }
-        popup.onTopicChange = { [weak self] session, catalog in self?.terminalPopup.reflectTopic(session, catalog: catalog) }
+        popup.onTopicChange = { [weak self] session, catalog in
+            self?.terminalPopup.reflectTopic(session, catalog: catalog)
+            self?.reportDesks.forEachDesk { $0.reflectTopics(catalog, changed: session) }
+        }
         terminalPopup.onUnresolvedSession = { [weak self] in
             guard let self, self.terminals.supported(bundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) != nil else { return }
             self.popup.show()
         }
         terminalPopup.onFocusSession = { [weak self] session, tab in
+            if self?.reportDesks.focusEmbedded(sessionKey: session.key) == true { return }
             self?.engine.perform({ service, _ in
                 let candidates = try service.collect(days: 0, provider: .all)
                 try service.focusTerminalTarget(TerminalSwitchTarget(session: session, tab: tab), sessions: candidates)
@@ -58,6 +121,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         terminalPopup.onBrowseFiles = { [weak self] session in self?.popup.showFiles(for: session) }
         terminalPopup.onShowSessions = { [weak self] anchor in self?.showSessionOverview(anchor: anchor) }
+        terminalPopup.onQuickFocus = { [weak self] in
+            guard let self else { return }
+            if !self.sessionOverview.isShown { self.terminalPopup.showSessions() }
+            self.sessionOverview.openFirst()
+        }
         terminalPopup.onChromeReport = { [weak self] anchor in
             guard let self else { return }
             if self.browserReports.isActive { self.browserReports.close(); return }
@@ -68,10 +136,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         browserReports.onClose = { [weak self] in self?.terminalPopup.sessionOverviewClosed() }
         browserReports.onSelect = { [weak self] match, sessions in
             guard let self else { return }
+            if self.reportDesks.focusEmbedded(sessionKey: match.session.key) { return }
             if let target = match.target { self.focus(target, sessions: sessions) }
+            else if self.settings.defaultTerminalID == nil { _ = self.reportDesks.openSession(match.session, screen: NSScreen.main) }
             else { self.popup.resumeFromReport(match.session) }
         }
-        terminalPopup.onDragStart = { [weak self] in self?.sessionOverview.close(); self?.browserReports.close() }
+        terminalPopup.onLauncherMove = { [weak self] in self?.sessionOverview.close(); self?.browserReports.close() }
         terminalPopup.onNotificationOpen = { [weak self] target in
             guard let self else { return }
             self.focus(target, sessions: self.activity.targets.compactMap(\.session))
@@ -86,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         activity.onUnreadChange = { [weak self] in self?.terminalPopup.setUpdateCount($0) }
         activity.onSnapshot = { [weak self] snapshot, finished in
             guard let self else { return }
+            self.reportDesks.sessions.reflect(snapshot, finished: finished)
             self.popup.updateFinished(finished)
             guard self.sessionOverview.isShown else { return }
             self.sessionOverview.supply(snapshot, finished: finished, generation: self.sessionOverview.generation)
@@ -103,9 +174,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         preferences = Preferences(settings: settings, engine: engine, terminals: terminals)
         preferences.onSave = { [weak self] value in try self?.updateSettings(value) }
         let terminalQueue = DispatchQueue(label: "io.github.alexamber.ccs.terminal", qos: .utility)
-        terminalMonitor = TerminalSessionMonitor(frontmost: { [terminals] in
-            terminals.supported(bundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) != nil
-        }, isCurrentTerminal: { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == $0 }, readTab: { [terminals] completion in
+        terminalMonitor = TerminalSessionMonitor(frontmost: { [weak self, terminals] in
+            self?.reportDesks.focusedSession != nil || terminals.supported(bundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) != nil
+        }, isCurrentTerminal: { [weak self] id in
+            id == ReportRunningSession.hostID ? self?.reportDesks.focusedSession != nil : NSWorkspace.shared.frontmostApplication?.bundleIdentifier == id
+        }, readTab: { [weak self, terminals] completion in
+            if let local = self?.reportDesks.focusedSession { completion(local.target.tab); return }
             let adapter = terminals.supported(bundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
             terminalQueue.async {
                 let tab = adapter?.frontTab()
@@ -113,6 +187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }, loadSession: { [weak self] tab, completion in
             guard let self else { completion(nil); return }
+            if tab.terminalID == ReportRunningSession.hostID {
+                completion(self.activity.targets.first { $0.key == tab.paneID }?.session ?? self.reportDesks.sessions.session(tab.paneID)?.target.session)
+                return
+            }
             self.engine.perform(background: true, { service, env in
                 let enabled = Settings.load().resolvingProviders(environment: env).enabledProviders
                 return (try service.session(inTerminalTab: tab, enabledProviders: enabled), try? service.topicLibrary.load())
@@ -139,16 +217,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updates?.addItems(to: appMenu)
         appMenu.addItem(item("Settings…", #selector(showSettings), key: ","))
         appMenu.addItem(.separator()); appMenu.addItem(item("Quit CCS", #selector(quit), key: "q"))
-        let main = NSMenu(), root = NSMenuItem(); root.submenu = appMenu; main.addItem(root)
-        let edit = NSMenu(title: "Edit")
-        for (title, action, key) in [("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")] {
-            edit.addItem(NSMenuItem(title: title, action: action, keyEquivalent: key))
-        }
-        let editRoot = NSMenuItem(title: "Edit", action: nil, keyEquivalent: ""); editRoot.submenu = edit; main.addItem(editRoot)
-        NSApp.mainMenu = main
+        Self.installMainMenu(appMenu: appMenu)
         let menu = statusMenu
         menu.delegate = self
         menu.addItem(item("Show Sessions", #selector(showPopup)))
+        menu.addItem(item("Open Workspace", #selector(openWorkspace)))
+        menu.addItem(item("New Session in Folder…", #selector(newWorkspaceSession)))
         newMenuItem = item("New Dated Session", #selector(newSession)); menu.addItem(newMenuItem!)
         menu.addItem(.separator()); menu.addItem(item("Settings…", #selector(showSettings)))
         cliMenuItem = item("Command-Line Tool…", #selector(installCLI)); menu.addItem(cliMenuItem!)
@@ -186,13 +260,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             do {
                 let value = try result.get()
-                try self.updateSettings(value, save: !value.needsProviderSetup)
-                self.popup.refresh()
-                if !login { self.popup.show() }
+                // Defer the picker inventory until we know whether startup
+                // is going straight to a report.
+                try self.updateSettings(value, save: !value.needsProviderSetup, refreshHistory: false)
+                try self.restoreWorkspace(arguments: CommandLine.arguments, login: login)
             } catch { showError(error) }
         }
     }
-    private func updateSettings(_ value: Settings, save: Bool = true) throws {
+
+    private func restoreWorkspace(arguments args: [String], login: Bool) throws {
+        let store = reportDesks.sessions
+        var references = store.history?.sessions ?? []
+        let explicit = args.firstIndex(of: "--resume-workspace")
+        if let index = explicit {
+            guard args.indices.contains(index + 1), let primary = WorkspaceSessionHistory.Reference(args[index + 1]) else {
+                throw CCSError.message("A workspace resume requires the exact provider and conversation ID.")
+            }
+            references.insert(primary, at: 0)
+            for i in args.indices where args[i] == "--restore-embedded-codex" && args.indices.contains(i + 1) {
+                if let ref = WorkspaceSessionHistory.Reference("codex:" + args[i + 1]) { references.append(ref) }
+            }
+        }
+        let report = args.firstIndex(of: "--open-report")
+        let showLast = explicit != nil || (!login && report == nil && !args.contains("--provider"))
+        store.restore(references, engine: engine, settings: settings) { [weak self] item in
+            guard let self, showLast, !self.reportDesks.hasWorkspace, !self.popup.panel.isVisible else { return }
+            if let item { _ = self.reportDesks.focusEmbedded(sessionKey: item.key) }
+            else { self.popup.show() }
+        }
+        if explicit != nil { return }
+        if let index = report, args.indices.contains(index + 1),
+           reportDesks.open(URL(fileURLWithPath: args[index + 1]), nearby: [], screen: NSScreen.main) {
+            if args.contains("--new-workspace-session") { reportDesks.startSessionInOpenWorkspace(on: NSScreen.main) }
+            return
+        }
+        if !showLast {
+            popup.refresh()
+            if !login { popup.show() }
+        }
+    }
+
+    static func installMainMenu(appMenu: NSMenu) {
+        let main = NSMenu(), root = NSMenuItem(); root.submenu = appMenu; main.addItem(root)
+        let edit = NSMenu(title: "Edit")
+        for (title, action, key) in [("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")] {
+            edit.addItem(NSMenuItem(title: title, action: action, keyEquivalent: key))
+        }
+        let editRoot = NSMenuItem(title: "Edit", action: nil, keyEquivalent: ""); editRoot.submenu = edit; main.addItem(editRoot)
+        let windows = NSMenu(title: "Window")
+        windows.addItem(withTitle: "New Session", action: #selector(ReportDesk.newSessionHere), keyEquivalent: "t")
+        windows.addItem(withTitle: "Reopen Closed Session", action: #selector(ReportDesk.reopenLastSession), keyEquivalent: "T")
+        windows.addItem(.separator())
+        windows.addItem(withTitle: "Close Session or Workspace", action: #selector(ReportDesk.closeSessionOrWorkspace), keyEquivalent: "w")
+        windows.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "W")
+        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        let fullscreen = windows.addItem(withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullscreen.keyEquivalentModifierMask = [.control, .command]
+        main.addItem(withTitle: "Window", action: nil, keyEquivalent: "").submenu = windows
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = windows
+    }
+
+    private func updateSettings(_ value: Settings, save: Bool = true, refreshHistory: Bool = true) throws {
         let old = settings
         let shortcutChanged = old.hotkeyCode != value.hotkeyCode || old.hotkeyModifiers != value.hotkeyModifiers
         if shortcutChanged, value.hotkeyCode == 48, [UInt32(optionKey), UInt32(optionKey | shiftKey)].contains(value.hotkeyModifiers) {
@@ -201,7 +331,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do {
             if shortcutChanged { try hotkey.register(code: value.hotkeyCode, modifiers: value.hotkeyModifiers) }
             if save { try value.save() }
-            settings = value; popup.apply(value); preferences.apply(value)
+            reportDesks.sessions.backgroundColor = NSColor(terminalHex: value.terminalBackground)
+            reportDesks.sessions.promptStyle = value.terminalPrompt
+            reportDesks.forEachDesk { $0.applySettings(value) }
+            settings = value; popup.apply(value, refreshHistory: refreshHistory); preferences.apply(value)
             terminalMonitor?.configure(enabled: value.terminalPopups)
             terminalPopup.configureFloating(enabled: value.terminalPopups, allSpaces: value.unicornAllSpaces, size: value.unicornSize)
             let reset = old.enabledProviders != value.enabledProviders || old.terminalPopups != value.terminalPopups
@@ -244,7 +377,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
     }
-    private func receiveEvent(_ session: Session) { activity.ingest(session) }
+    private func receiveEvent(_ session: Session) {
+        activity.ingest(session, embedded: reportDesks.sessions.session(session.key)?.target)
+    }
     private func receiveClaudeEvent(_ payload: [AnyHashable: Any]?) {
         guard settings.enabledProviders.contains(.claude),
               let id = payload?["id"] as? String, !id.isEmpty, id.count < 200,
@@ -260,8 +395,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if status == "idle" { session.activityTurn = SessionActivityTurn(id: eventID, status: "completed") }
         receiveEvent(session)
     }
+    @objc private func workspaceFocusChanged() { terminalMonitor?.updateActivity() }
+    @objc private func workspaceChanged(_ note: Notification) {
+        guard note.object as? ReportSessionStore === reportDesks.sessions else { return }
+        activity.syncEmbedded(Set(reportDesks.sessions.running.map(\.key)))
+        terminalMonitor?.updateActivity()
+        if settings.terminalPopups { activity.refresh(force: true) { _ in } }
+        if popup.panel.isVisible { popup.refresh() }
+    }
     private func focus(_ target: TerminalSwitchTarget, sessions: [Session]) {
         sessionOverview.close()
+        if reportDesks.focusEmbedded(sessionKey: target.key) { return }
+        guard target.tab.terminalID != ReportRunningSession.hostID else {
+            showError(CCSError.message("This workspace session has ended.")); return
+        }
         engine.perform({ service, _ in try service.focusTerminalTarget(target, sessions: sessions) }) { result in
             if case .failure(let error) = result { showError(error) }
         }
@@ -293,9 +440,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sessionOverview.beginSwitch(step: step, fromSelection: true)
             return
         }
+        let localOrigin = reportDesks.focusedSession?.target.tab.tty
         let previous = NSWorkspace.shared.frontmostApplication
         let origin = terminals.supported(bundleID: previous?.bundleIdentifier)
-        let anchor = terminalPopup.panel.isVisible && terminalPopup.panel.isOnActiveSpace
+        let anchor = terminalPopup.launcherOnActiveSpace
             ? terminalPopup.prepareSessionMenu() : status.button
         guard let anchor else { return }
         let generation = openSessionOverview(anchor: anchor)
@@ -309,7 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         } else {
-            sessionOverview.supplyOrigin(tty: nil, generation: generation)
+            sessionOverview.supplyOrigin(tty: localOrigin, generation: generation)
         }
         refreshSessionOverview(generation: generation)
     }
@@ -328,6 +476,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.statusMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY - 2), in: button)
         }
     }
+    @objc private func openWorkspace() { reportDesks.openWorkspace(on: NSScreen.main) }
+
+    @objc private func newWorkspaceSession() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false
+        panel.prompt = "Start session"; panel.message = "Choose the working folder for this session."
+        NSApp.activate(ignoringOtherApps: true)
+        panel.begin { [weak self] result in
+            guard result == .OK, let directory = panel.url else { return }
+            self?.reportDesks.newSession(in: directory, screen: NSScreen.main)
+        }
+    }
     @objc func newSession() { popup.newSession() }
     @objc func showSettings() { popup.hide(restoreFocus: false); preferences.show() }
     @objc func installCLI() { showSettings(); if !preferences.isCLIInstalled { preferences.installCLI() } }
@@ -338,7 +498,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         newMenuItem?.title = "New \(settings.newProvider.title) Session in Dated Folder"
     }
     func menuDidClose(_ menu: NSMenu) { dismissal?.menuDidClose() }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if reportDesks.sessions.terminating { return .terminateLater }
+        let count = reportDesks.sessions.running.count
+        guard count > 0 else {
+            reportDesks.sessions.stopAll()
+            return .terminateNow
+        }
+        let alert = NSAlert()
+        alert.messageText = count == 1 ? "Quit CCS and close 1 embedded terminal?" : "Quit CCS and close \(count) embedded terminals?"
+        alert.informativeText = "Work in these terminals may stop. CCS will reopen saved conversations next time. Unsent input and comments will be lost."
+        alert.addButton(withTitle: "Keep CCS Open")
+        alert.addButton(withTitle: "Quit CCS")
+        alert.buttons.last?.hasDestructiveAction = true
+        sender.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        let waiting = reportDesks.prepareForTermination { sender.reply(toApplicationShouldTerminate: true) }
+        return waiting ? .terminateLater : .terminateNow
+    }
     func applicationWillTerminate(_ notification: Notification) {
+        reportDesks.sessions.stopAll()
         codexEvents.stop(); activity.stop()
         if let claudeEvents { DistributedNotificationCenter.default().removeObserver(claudeEvents) }
         dismissal?.stop()
@@ -358,5 +539,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if response == .alertSecondButtonReturn { NSWorkspace.shared.open(Product.website) }
         if response == .alertThirdButtonReturn { tip() }
     }
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { popup.show(); return true }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if reportDesks.hasWorkspace { reportDesks.openWorkspace(on: NSScreen.main) }
+        else { popup.show() }
+        return false
+    }
 }

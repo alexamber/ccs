@@ -135,6 +135,10 @@ final class SessionSpeechBubble: NSObject {
         if panel.parent !== parent { panel.parent?.removeChildWindow(panel); parent.addChildWindow(panel, ordered: .above) }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
-    func hide() { panel.orderOut(nil); update = nil }
+    func hide() {
+        panel.orderOut(nil)
+        panel.parent?.removeChildWindow(panel)
+        update = nil
+    }
     @objc func open() { if let update { onOpen?(update) } }
 }

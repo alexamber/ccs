@@ -56,14 +56,17 @@ public final class NewSessions {
         catch { _ = rmdir(path.path); throw error }
         // A separate short-lived helper survives CLI exit and cannot block the
         // launch result or share an app-server connection with foreground work.
-        if settings.cleanup {
-            let helper = Process(); helper.executableURL = URL(fileURLWithPath: cliPath)
-            helper.arguments = ["--prune-stale", root.path]
-            helper.environment = environment.merging(["CODEX_HOME": CodexProvider.dataDirectory(environment).path]) { _, value in value }
-            helper.standardInput = FileHandle.nullDevice; helper.standardOutput = FileHandle.nullDevice; helper.standardError = FileHandle.nullDevice
-            try? helper.run()
-        }
+        if settings.cleanup { Self.schedulePrune(root, stale: true, cliPath: cliPath, environment: environment) }
         return path
+    }
+
+    package static func schedulePrune(_ path: URL, stale: Bool, cliPath: String, environment: [String: String]) {
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: cliPath)
+        helper.arguments = [stale ? "--prune-stale" : "--prune", path.path]
+        helper.environment = environment.merging(["CODEX_HOME": CodexProvider.dataDirectory(environment).path]) { _, value in value }
+        helper.standardInput = FileHandle.nullDevice; helper.standardOutput = FileHandle.nullDevice; helper.standardError = FileHandle.nullDevice
+        try? helper.run()
     }
 
     public func prune(_ paths: [URL], minimumAge: Double = 0) throws {
@@ -114,7 +117,7 @@ public final class NewSessions {
 
 // Foundation can shorten /private/var back to /var while lsof reports the
 // physical path. Use POSIX realpath on both sides of a safety comparison.
-func physicalPath(_ path: String) -> String {
+package func physicalPath(_ path: String) -> String {
     guard let value = realpath(path, nil) else { return path }
     defer { free(value) }
     return String(cString: value)

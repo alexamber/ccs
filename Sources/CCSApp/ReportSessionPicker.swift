@@ -1,0 +1,552 @@
+import AppKit
+import CCSCore
+
+/// The panel belongs to ReportDesk. This controller only chooses a session key.
+final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    let filters = WorkspaceSessionFilters()
+    var onRefresh: (() -> Void)?
+    var onQueryChange: (() -> Void)?
+    var onNewInFolder: ((Session) -> Void)?
+    var onManageTopic: ((Session, NSView) -> Void)?
+    var onFiles: ((Session) -> Void)?
+    var references: ((Session, String) -> [ReportReference])?
+    var query: String { filter.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var onChoose: ((String) -> Void)?
+    var onChangeScope: (() -> Void)?
+    private let scope = NSSegmentedControl(labels: ["Related", "All sessions"], trackingMode: .selectOne, target: nil, action: nil)
+    var allSessions: Bool { scope.selectedSegment == 1 }
+    var onCancel: (() -> Void)?
+    private(set) var hasInteracted = false
+
+    // Keep open sessions sorted together by recency, but show their actual activity.
+    struct Status: Equatable {
+        enum Group: Int { case attention, live, saved }
+        let group: Group
+        let activity: SessionActivity
+
+        init(live: Bool = true, status: String, finished: Bool) {
+            activity = SessionActivity(status: status)
+            if !live { group = .saved }
+            else if (finished && activity != .busy) || activity == .attention { group = .attention }
+            else { group = .live }
+        }
+
+        var color: NSColor {
+            switch group {
+            case .attention: return .systemPurple
+            case .live: return activity.tint(unattended: false)
+            case .saved: return .systemGray
+            }
+        }
+
+        var title: String {
+            switch group {
+            case .attention: return activity == .attention ? activity.title : "Finished while away"
+            case .live: return activity.title
+            case .saved: return "Saved session"
+            }
+        }
+    }
+
+    private struct Item: Equatable {
+        let key: String, title: String, detail: String, state: String, searchText: String
+
+        let indicator: Status, touched: Double
+        var record: Session?
+        var heading: String?
+        var reference: String?
+        var selectable: Bool { heading == nil }
+
+        init(key: String, title: String, folder: String, home: String, provider: String, kind: String, touched: Double,
+             reason: String? = nil, topic: String? = nil, status: String = "unknown", unattended: Bool = false, active: String?, remembered: String?) {
+            self.key = key
+            self.touched = touched
+            indicator = Status(live: kind != "Saved", status: status, finished: unattended)
+            self.title = title
+            let current = key == active, previous = key == remembered && !current
+            state = current ? "Current" : previous ? "Last used" : kind
+            detail = [topic, shortPath(folder, home: home)]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            searchText = [title, detail, state, provider, reason ?? "", indicator.title, topic ?? "", folder].joined(separator: " ")
+        }
+    }
+
+    // Search progress and activity callbacks can repeat the entire history.
+    // Reuse formatted rows, but always reapply filters and file references.
+    private struct Rows {
+        let open, saved: [(Session, String)]
+        let embedded: [(key: String, title: String, folder: String, provider: String, elsewhere: Bool)]
+        let metadata: [String: Session]
+        let finished: Set<String>
+        let active, remembered: String?
+        let home: String
+
+        func matches(_ other: Rows) -> Bool {
+            active == other.active && remembered == other.remembered && home == other.home &&
+                finished == other.finished && metadata == other.metadata &&
+                embedded.elementsEqual(other.embedded, by: ==) &&
+                open.elementsEqual(other.open, by: ==) && saved.elementsEqual(other.saved, by: ==)
+        }
+    }
+    private var lastRows: Rows?
+    var finished = Set<String>()
+    var embeddedMetadata = [String: Session]()
+    private let filter = NSSearchField(), table = Table(), create = NSButton()
+    private let status = NSTextField(wrappingLabelWithString: "")
+    private var items = [Item](), visible = [Item]()
+    private var searching = true, selecting = false
+    private var failure: String?, warning: String?
+    private var filingMessage: String?
+    private var filingTimer: Timer?
+
+    override func loadView() {
+        filters.onChange = { [weak self] in
+            self?.hasInteracted = true
+            self?.applyFilter(reorder: true)
+            self?.focus()
+        }
+        filter.placeholderString = "Search sessions, topics and files"
+        filter.setAccessibilityLabel("Filter sessions by name, provider, folder, topic or status")
+        filter.delegate = self
+        filter.sendsSearchStringImmediately = true
+        create.identifier = NSUserInterfaceItemIdentifier("new")
+        create.title = "New"
+        create.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
+        create.imagePosition = .imageLeading
+        create.bezelStyle = .rounded
+        create.keyEquivalent = "n"
+        create.keyEquivalentModifierMask = .command
+        create.toolTip = "New session in this workspace (⌘T or ⌘N)"
+        create.setAccessibilityLabel("New session in this workspace")
+        create.setContentCompressionResistancePriority(.required, for: .horizontal)
+        create.target = self
+        create.action = #selector(newSession)
+        filter.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let toolbar = NSStackView(views: [filter, filters.newProvider, create])
+        toolbar.alignment = .centerY
+        toolbar.spacing = 8
+
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("session")))
+        table.headerView = nil
+        table.style = .inset
+        table.backgroundColor = .clear
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.rowHeight = 44
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.action = #selector(clicked)
+        table.setAccessibilityLabel("Related sessions")
+        table.picker = self
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+
+        status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        status.textColor = .secondaryLabelColor
+        status.maximumNumberOfLines = 4
+        status.lineBreakMode = .byWordWrapping
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        if scope.selectedSegment < 0 { useRelatedScope() }
+        scope.controlSize = .small
+        let bar = NSStackView(views: [scope, filters.grouping, filters.providers, filters.ranges, filters.compact])
+        bar.spacing = 7
+        bar.alignment = .centerY
+        scope.target = self
+        scope.action = #selector(changeScope)
+        scope.setAccessibilityLabel("Session scope")
+        scope.setToolTip("Sessions related to this topic or artifact", forSegment: 0)
+        scope.setToolTip("Live and saved conversations across all topics", forSegment: 1)
+        view = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 480))
+        for subview in [toolbar, bar, scroll, status] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            toolbar.topAnchor.constraint(equalTo: view.topAnchor, constant: 10),
+            toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            status.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor),
+            status.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor),
+            bar.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 8),
+            bar.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor),
+            status.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 5),
+            scroll.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 4),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+    }
+
+    override func viewWillLayout() {
+        super.viewWillLayout()
+        filters.narrow = view.bounds.width < 630
+        filters.newProvider.isHidden = filters.settings.enabledProviders.count < 2 || view.bounds.width < 305
+        let title = view.bounds.width < 305 ? "" : "New"
+        if create.title != title { create.title = title }
+    }
+
+    func apply(_ settings: Settings) {
+        filters.apply(settings)
+        if isViewLoaded { applyFilter(); view.needsLayout = true }
+    }
+
+    func useRelatedScope() { scope.selectedSegment = 0 }
+    func useAllSessionsScope() { scope.selectedSegment = 1 }
+
+    @objc private func changeScope() {
+        hasInteracted = true
+        showError(nil)
+        onChangeScope?()
+        applyFilter(reorder: true)
+        focus()
+    }
+
+    func focus() { view.window?.makeFirstResponder(filter) }
+
+    func reset() {
+        filingMessage = nil
+        hasInteracted = false
+        filter.stringValue = ""
+        table.deselectAll(nil)
+        applyFilter(reorder: true)
+    }
+
+    func showError(_ message: String?) {
+        failure = message
+        updateStatus()
+    }
+
+    func showFilingResult(_ message: String) {
+        filingTimer?.invalidate()
+        filingMessage = message
+        updateStatus()
+        filingTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
+            self?.filingMessage = nil
+            self?.updateStatus()
+        }
+    }
+
+    func update(open: [(Session, String)], saved: [(Session, String)], active: String?, remembered: String?,
+                searching: Bool, selecting: Bool, warning: String? = nil,
+                embedded: [(key: String, title: String, folder: String, provider: String, elsewhere: Bool)] = []) {
+        self.warning = warning
+        self.searching = searching
+        self.selecting = selecting
+        if selecting { failure = nil }
+        table.setAccessibilityLabel(allSessions ? "All sessions" : "Related sessions")
+        filters.enabled = !selecting
+        scope.isEnabled = !selecting
+        create.isEnabled = !selecting
+        table.isEnabled = !selecting
+        filter.isEnabled = !selecting
+        // Reading ProcessInfo.environment for every row copies the environment
+        // thousands of times on the main thread during a history refresh.
+        let home = CCSPaths.home
+        let rows = Rows(open: open, saved: saved, embedded: embedded, metadata: embeddedMetadata,
+                        finished: finished, active: active, remembered: remembered, home: home)
+        if lastRows?.matches(rows) == true { applyFilter(); return }
+        lastRows = rows
+        var seen = Set<String>()
+        items.removeAll(keepingCapacity: true)
+        for row in embedded where seen.insert(row.key).inserted {
+            items.append(Item(key: row.key, title: row.title, folder: row.folder, home: home, provider: row.provider,
+                              kind: row.elsewhere ? "Other window" : "Running", touched: embeddedMetadata[row.key]?.mtime ?? 0, topic: embeddedMetadata[row.key]?.topic?.name, status: embeddedMetadata[row.key]?.status ?? "unknown", unattended: finished.contains(row.key), active: active, remembered: remembered))
+            items[items.count - 1].record = embeddedMetadata[row.key] ?? Session(id: String(row.key.split(separator: ":").last ?? ""), cwd: row.folder, title: row.title, provider: Provider(rawValue: row.provider.lowercased()) ?? .codex)
+        }
+        for (rows, kind) in [(open, "External"), (saved, "Saved")] {
+            for (session, reason) in rows where seen.insert(session.key).inserted {
+                items.append(Item(key: session.key, title: session.terminalTitle, folder: session.cwd, home: home,
+                                  provider: session.provider.title, kind: kind, touched: session.mtime, reason: reason, topic: session.topic?.name,
+                                  status: session.status, unattended: finished.contains(session.key), active: active, remembered: remembered))
+                items[items.count - 1].record = session
+            }
+        }
+        items.sort {
+            if $0.indicator.group != $1.indicator.group { return $0.indicator.group.rawValue < $1.indicator.group.rawValue }
+            if $0.touched != $1.touched { return $0.touched > $1.touched }
+            return $0.key < $1.key
+        }
+        applyFilter()
+    }
+
+    private func applyFilter(reorder: Bool = false) {
+        let text = query
+        let terms = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        let cutoff = filters.days == 0 || filters.topicScope ? 0 : Date().timeIntervalSince1970 - Double(filters.days) * 86400
+        var ordinary = [Item](), hits = [Item]()
+        let enabled = filters.settings.enabledProviders
+        for var item in items {
+            guard let record = item.record, filters.settings.providerFilter.includes(record.provider),
+                  enabled.contains(record.provider) else { continue }
+            let inRange = item.indicator.group != .saved || item.touched >= cutoff
+            let reference = text.isEmpty ? nil : references?(record, text).first
+            item.reference = reference.map { $0.action.label + " · " + URL(fileURLWithPath: $0.path).lastPathComponent }
+            if inRange && (terms.isEmpty || record.matches(text) || terms.allSatisfy({ item.searchText.localizedStandardContains($0) })) {
+                ordinary.append(item)
+            } else if reference != nil { hits.append(item) }
+        }
+        var matches = [Item]()
+        func addGroup(_ name: String, _ rows: [Item]) {
+            guard var heading = rows.first else { return }
+            heading.heading = name
+            matches.append(heading)
+            matches.append(contentsOf: rows)
+        }
+        if filters.recent { matches = ordinary }
+        else {
+            let folders = Dictionary(grouping: ordinary, by: { $0.record?.cwd ?? "" })
+            let order = folders.mapValues { $0.map(\.touched).max() ?? 0 }
+            let home = CCSPaths.home
+            for path in folders.keys.sorted(by: { order[$0] == order[$1] ? $0 < $1 : order[$0]! > order[$1]! }) {
+                addGroup(shortPath(path, home: home), folders[path] ?? [])
+            }
+        }
+        addGroup("Sessions referencing matching files · all dates", hits)
+        if visible != matches || reorder {
+            let oldRow = table.selectedRow
+            let selected = visible.indices.contains(oldRow) && visible[oldRow].selectable ? visible[oldRow].key : nil
+            let wasVisible = selected != nil && table.visibleRect.intersects(table.rect(ofRow: oldRow))
+            let initial = reorder || visible.isEmpty
+            visible = matches
+            table.reloadData()
+            // Return must not open another session if a refresh removed the selection.
+            if let index = visible.firstIndex(where: { $0.selectable && $0.key == selected }) ?? (initial ? visible.firstIndex(where: \.selectable) : nil) {
+                table.selectRowIndexes([index], byExtendingSelection: false)
+                if initial || (wasVisible && index != oldRow) { table.scrollRowToVisible(index) }
+            } else { table.deselectAll(nil) }
+        }
+        updateStatus()
+    }
+
+    private func updateStatus() {
+        let message: String
+        if selecting { message = "Opening session…" }
+        else if let failure { message = failure }
+        else if let filingMessage { message = filingMessage }
+        else if searching { message = allSessions ? "Loading sessions…" : "Looking for related sessions…" }
+        else if let warning { message = warning }
+        else if visible.isEmpty { message = items.isEmpty ? (allSessions ? "No sessions yet." : "No related sessions yet.") : "No matching sessions." }
+        else {
+            let count = visible.lazy.filter(\.selectable).count
+            message = "\(count) " + (count == 1 ? "session" : "sessions") + " · ↵ Open · ⌥⌘T Topic"
+        }
+        if status.stringValue != message {
+            status.stringValue = message
+            status.toolTip = message
+        }
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        hasInteracted = true
+        onQueryChange?()
+        applyFilter(reorder: true)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.moveDown(_:)): moveSelection(1)
+        case #selector(NSResponder.moveUp(_:)): moveSelection(-1)
+        case #selector(NSResponder.insertNewline(_:)): choose(table.selectedRow)
+        case #selector(NSResponder.cancelOperation(_:)): escape()
+        default: return false
+        }
+        return true
+    }
+
+    private func moveSelection(_ step: Int) {
+        hasInteracted = true
+        let indexes = visible.indices.filter { visible[$0].selectable }
+        guard !indexes.isEmpty else { return }
+        let current = indexes.firstIndex(of: table.selectedRow) ?? -1
+        let row = indexes[min(max(current + step, 0), indexes.count - 1)]
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+    }
+
+    func handle(_ event: NSEvent) -> Bool {
+        guard !selecting, let responder = view.window?.firstResponder,
+              responder === filter.currentEditor() || (responder as? NSView)?.isDescendant(of: view) == true else { return false }
+        if filters.handle(event) { return true }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let row = table.selectedRow
+        let selected = visible.indices.contains(row) && visible[row].selectable ? visible[row].record : nil
+        switch (flags, event.keyCode) {
+        case (.command, 3): focus(); filter.selectText(nil)
+        case (.command, 15): onRefresh?()
+        case ([.command, .option], 17): if let selected { manage(selected, row: row) }
+        case (.shift, 36), (.shift, 76): if let selected { onNewInFolder?(selected) }
+        case ([], 121): moveSelection(10)
+        case ([], 116): moveSelection(-10)
+        case ([], 115): moveSelection(-visible.count)
+        case ([], 119): moveSelection(visible.count)
+        case ([], 124) where responder === table || query.isEmpty:
+            if let selected { onFiles?(selected) }
+        default: return false
+        }
+        return true
+    }
+
+    private func manage(_ session: Session, row: Int) {
+        guard !selecting, row >= 0 else { return }
+        table.scrollRowToVisible(row)
+        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? Cell {
+            table.selectRowIndexes([row], byExtendingSelection: false)
+            onManageTopic?(session, cell.tagButton)
+        }
+    }
+
+    private func escape() {
+        if filter.stringValue.isEmpty { onCancel?() }
+        else { filter.stringValue = ""; onQueryChange?(); applyFilter(reorder: true); focus() }
+    }
+
+    @objc private func newSession() {
+        hasInteracted = true
+        if !selecting { onChoose?("new") }
+    }
+    @objc private func clicked() {
+        let row = table.clickedRow
+        guard visible.indices.contains(row), table.pressedKey == visible[row].key else { return }
+        choose(row)
+    }
+    private func choose(_ row: Int) {
+        hasInteracted = true
+        guard !selecting, visible.indices.contains(row), visible[row].selectable else { return }
+        onChoose?(visible[row].key)
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { visible.count }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { visible[row].selectable }
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { !visible[row].selectable }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { visible[row].selectable ? 44 : 26 }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if let heading = visible[row].heading {
+            let label = NSTextField(labelWithString: heading)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.toolTip = heading
+            return label
+        }
+        let cell = tableView.makeView(withIdentifier: Cell.id, owner: self) as? Cell ?? Cell()
+        let item = visible[row]
+        cell.title.stringValue = item.title
+        cell.detail.stringValue = [item.reference, item.detail].compactMap { $0 }.joined(separator: " · ")
+        cell.age.stringValue = item.touched > 0 ? ageString(item.touched) : ""
+        cell.tagButton.image = NSImage(systemSymbolName: item.record?.topic == nil ? "tag" : "tag.fill", accessibilityDescription: nil)
+        cell.tagButton.restingTint = item.record?.topic == nil ? .secondaryLabelColor : .controlAccentColor
+        cell.tagButton.toolTip = item.record?.topic.map { "Manage topic · " + $0.name + " (⌥⌘T)" } ?? "Assign topic (⌥⌘T)"
+        cell.tagButton.isEnabled = !selecting
+        cell.filesButton.isEnabled = !selecting
+        cell.manage = { [weak self, weak cell] in
+            guard let self, let cell, let record = item.record else { return }
+            self.manage(record, row: self.table.row(for: cell))
+        }
+        cell.files = { [weak self] in if let session = item.record { self?.onFiles?(session) } }
+        cell.state.stringValue = item.state
+        cell.symbol.image = NSImage(systemSymbolName: item.indicator.group == .saved ? "circle" : "circle.fill", accessibilityDescription: nil)
+        cell.symbol.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8, weight: .regular)
+        cell.symbol.contentTintColor = item.indicator.color
+        cell.toolTip = [item.title, item.detail, item.state, item.indicator.title].joined(separator: "\n")
+        cell.setAccessibilityLabel(item.searchText)
+        cell.press = { [weak self, weak cell] in
+            guard let self, let cell else { return }
+            self.choose(self.table.row(for: cell))
+        }
+        return cell
+    }
+
+    private final class Table: NSTableView {
+        weak var picker: ReportSessionPicker?
+        var pressedKey: String?
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            picker?.hasInteracted = true
+            let down = row(at: convert(event.locationInWindow, from: nil))
+            if let picker, picker.visible.indices.contains(down) { pressedKey = picker.visible[down].key }
+            defer { pressedKey = nil }
+            super.mouseDown(with: event)
+        }
+        override func scrollWheel(with event: NSEvent) {
+            picker?.hasInteracted = true
+            super.scrollWheel(with: event)
+        }
+        override func keyDown(with event: NSEvent) {
+            picker?.hasInteracted = true
+            switch event.keyCode {
+            case 36, 76: picker?.choose(selectedRow)
+            case 53: picker?.escape()
+            case 3 where event.modifierFlags.contains(.command): picker?.focus()
+            default: super.keyDown(with: event)
+            }
+        }
+    }
+
+    private final class Cell: NSTableCellView {
+        static let id = NSUserInterfaceItemIdentifier("ReportSession")
+        let title = NSTextField(labelWithString: ""), detail = NSTextField(labelWithString: "")
+        let state = NSTextField(labelWithString: ""), symbol = NSImageView()
+        let age = NSTextField(labelWithString: "")
+        let tagButton = PlainButton(), filesButton = PlainButton()
+        var press: (() -> Void)?, manage: (() -> Void)?, files: (() -> Void)?
+        @objc private func fileTopic() { manage?() }
+        @objc private func showFiles() { files?() }
+
+        init() {
+            super.init(frame: .zero)
+            identifier = Self.id
+            title.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+            detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            state.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+            detail.textColor = .secondaryLabelColor
+            state.textColor = .secondaryLabelColor
+            symbol.contentTintColor = .secondaryLabelColor
+            state.setContentCompressionResistancePriority(.required, for: .horizontal)
+            state.setContentHuggingPriority(.required, for: .horizontal)
+            title.lineBreakMode = .byTruncatingTail
+            detail.lineBreakMode = .byTruncatingMiddle
+            for label in [title, detail] { label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
+            age.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            age.textColor = .secondaryLabelColor
+            age.alignment = .right
+            for (button, icon, action, label) in [(tagButton, "tag", #selector(fileTopic), "Manage session topic (⌥⌘T)"),
+                                                   (filesButton, "folder", #selector(showFiles), "Browse session files")] {
+                button.imagePosition = .imageOnly
+                button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+                button.target = self; button.action = action
+                button.setAccessibilityLabel(label); button.toolTip = label
+                button.widthAnchor.constraint(equalToConstant: 25).isActive = true
+                button.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            }
+            for view in [symbol, title, detail, state, age, tagButton, filesButton] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(view)
+            }
+            NSLayoutConstraint.activate([
+                symbol.widthAnchor.constraint(equalToConstant: 17),
+                symbol.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                symbol.centerYAnchor.constraint(equalTo: centerYAnchor),
+                title.leadingAnchor.constraint(equalTo: symbol.trailingAnchor, constant: 8),
+                title.trailingAnchor.constraint(equalTo: state.leadingAnchor, constant: -8),
+                title.bottomAnchor.constraint(equalTo: centerYAnchor),
+                state.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
+                state.trailingAnchor.constraint(equalTo: filesButton.leadingAnchor, constant: -5),
+                age.trailingAnchor.constraint(equalTo: state.trailingAnchor),
+                age.firstBaselineAnchor.constraint(equalTo: detail.firstBaselineAnchor),
+                filesButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+                filesButton.trailingAnchor.constraint(equalTo: tagButton.leadingAnchor),
+                tagButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+                tagButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
+                detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+                detail.trailingAnchor.constraint(equalTo: age.leadingAnchor, constant: -6),
+                detail.topAnchor.constraint(equalTo: centerYAnchor, constant: 2)
+            ])
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func accessibilityPerformPress() -> Bool { press?(); return true }
+    }
+}

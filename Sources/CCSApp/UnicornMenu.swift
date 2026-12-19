@@ -1,7 +1,7 @@
 import AppKit
 
-/// Unicorn clicks put the content in the launcher's expanding panel. The
-/// keyboard switcher's menu-bar anchor still uses a native popover.
+/// The floating launcher expands into the card. Toolbar and menu-bar anchors
+/// present the same content in a native popover.
 final class UnicornMenu: NSObject, NSPopoverDelegate {
     final class Card: NSView {
         override func draw(_ dirtyRect: NSRect) {
@@ -36,6 +36,8 @@ final class UnicornMenu: NSObject, NSPopoverDelegate {
             host = launcher
             launcher.presentMenu(self)
         } else {
+            // A Space change can interrupt the floating card's fade-in.
+            contentViewController?.view.alphaValue = 1
             fallback.contentViewController = contentViewController
             fallback.contentSize = contentSize
             NSApp.activate(ignoringOtherApps: true)

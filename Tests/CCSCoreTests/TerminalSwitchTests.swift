@@ -32,6 +32,29 @@ final class TerminalSwitchTests: XCTestCase {
         XCTAssertEqual(focuses, 2)
     }
 
+    func testWorkspaceSelectionFocusesVerifiedNativeOwnerOrDeclinesAnAmbiguousClient() throws {
+        var title = "Topic", focuses = 0
+        let record: [String: Any] = ["id": "abc", "cwd": "/tmp/work", "updatedAt": 1, "name": "Topic", "preview": "", "status": ["type": "idle"]]
+        let client = MockCodexConnection { method, _ in
+            if method == "thread/read" { return ["thread": record] }
+            XCTAssertEqual(method, "thread/loaded/list")
+            return ["data": ["abc"]]
+        }
+        let service = SessionService(runner: { path, _, script, _ in
+            if path == "/bin/ps" { return CommandResult(out: "123 1 ttys001 codex") }
+            if path == "/usr/sbin/lsof" { return CommandResult(out: "n/tmp/work") }
+            if script == SessionService.switchTabsScript { return CommandResult(out: terminalInventory([("/dev/ttys001", title)])) }
+            XCTAssertEqual(script, SessionService.focusScript)
+            focuses += 1; return CommandResult(out: "ok")
+        }, codex: CodexProvider(connector: { client }), arguments: { _ in ["codex"] })
+        let session = try CodexProvider.session(record, authoritative: true)
+        XCTAssertNil(try service.workspaceResumeCommand(session, cancelled: { false }))
+        XCTAssertEqual(focuses, 1)
+        title = "Unknown"
+        XCTAssertThrowsError(try service.workspaceResumeCommand(session, cancelled: { false }))
+        XCTAssertEqual(focuses, 1)
+    }
+
     func testCachedPickerChecksLoadedIdentitiesAndRejectsNewAmbiguity() throws {
         var ids = ["abc"], focuses = 0, historyReads = 0
         func record(_ id: String) -> [String: Any] {

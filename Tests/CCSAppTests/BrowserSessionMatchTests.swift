@@ -45,6 +45,7 @@ final class BrowserSessionMatchTests: XCTestCase {
         let surface = try XCTUnwrap(unicorn.panel.contentView)
         let button = try XCTUnwrap(surface.subviews.compactMap { $0 as? NSButton }.first { $0.image != nil && !$0.isHidden })
         unicorn.setBrowserLookupIndicator(.noMatch)
+        let previous = try XCTUnwrap(unicorn.clearLookupBadge)
         XCTAssertEqual(button.toolTip, "No matching sessions")
         unicorn.setBrowserLookupIndicator(.thinking)
         let visible = surface.subviews.compactMap { $0 as? NSImageView }.filter { !$0.isHidden }
@@ -61,14 +62,11 @@ final class BrowserSessionMatchTests: XCTestCase {
             }
             unicorn.setBrowserLookupIndicator(.thinking)
         }
-        let settled = expectation(description: "brief no-match timeout")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { settled.fulfill() }
-        wait(for: [settled], timeout: 3)
+        XCTAssertTrue(previous.isCancelled)
+        previous.perform()
         XCTAssertEqual(button.toolTip, "Finding sessions for this page…")
         unicorn.setBrowserLookupIndicator(.noMatch)
-        let cleared = expectation(description: "badge clears")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { cleared.fulfill() }
-        wait(for: [cleared], timeout: 3)
+        try XCTUnwrap(unicorn.clearLookupBadge).perform()
         XCTAssertNotEqual(button.toolTip, "No matching sessions")
     }
 

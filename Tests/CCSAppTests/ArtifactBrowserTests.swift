@@ -4,10 +4,16 @@ import XCTest
 @testable import CCSApp
 
 final class ArtifactBrowserTests: XCTestCase {
-    private func settle() {
-        let done = expectation(description: "UI queue settled")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { done.fulfill() }
-        wait(for: [done], timeout: 2)
+    private func waitFor(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) throws {
+        struct Timeout: Error {}
+        let deadline = Date().addingTimeInterval(2)
+        while !condition() {
+            if Date() >= deadline {
+                XCTFail("Timed out waiting for browser results", file: file, line: line)
+                throw Timeout()
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
     }
     private func file(_ folder: String) -> SessionArtifact {
         SessionArtifact(url: URL(fileURLWithPath: folder + "/report.html"), relativePath: "report.html", modifiedAt: Date())
@@ -48,19 +54,22 @@ final class ArtifactBrowserTests: XCTestCase {
         browser.cancel()
     }
 
-    func testRapidSelectionCoalescesRequestsAndDiscardsStaleFiles() {
+    func testRapidSelectionCoalescesRequestsAndDiscardsStaleFiles() throws {
         _ = NSApplication.shared
         var requests = [(String, (ArtifactSnapshot) -> Void)]()
         let browser = ArtifactBrowser(loader: { requests.append(($0, $1)) })
         browser.show(folder: "/a"); browser.show(folder: "/b")
-        settle()
+        try waitFor { requests.count == 1 }
         XCTAssertEqual(requests.map(\.0), ["/b"])
-        browser.show(folder: "/c"); settle()
+        browser.show(folder: "/c")
+        try waitFor { requests.count == 2 }
         requests[0].1(ArtifactSnapshot(files: [file("/b")]))
         XCTAssertTrue(browser.files.isEmpty)
         requests[1].1(ArtifactSnapshot(files: [file("/c")]))
         XCTAssertEqual(browser.files.map(\.url.path), ["/c/report.html"])
-        browser.show(folder: "/d"); settle(); browser.cancel()
+        browser.show(folder: "/d")
+        try waitFor { requests.count == 3 }
+        browser.cancel()
         requests[2].1(ArtifactSnapshot(files: [file("/d")]))
         XCTAssertTrue(browser.files.isEmpty, "Hidden views discard in-flight results")
     }
@@ -77,7 +86,7 @@ final class ArtifactBrowserTests: XCTestCase {
         let popup = Popup(engine: Engine(environment: { [:] }), settings: Settings(),
                           loadHistory: { $0(.success(HistorySnapshot(sessions: sessions, issues: [:], installedProviders: [.claude]))) }, artifactBrowser: browser)
         popup.show(); defer { popup.hide(restoreFocus: false) }
-        settle()
+        try waitFor { browser.files.count == 2 }
         XCTAssertEqual(browser.folder, popup.selected?.cwd)
         if let directory = ProcessInfo.processInfo.environment["CCS_UI_ARTIFACT_DIR"] {
             try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
@@ -95,17 +104,20 @@ final class ArtifactBrowserTests: XCTestCase {
         let search = try XCTUnwrap(fields(popup.panel.contentView!).first)
         search.stringValue = "project"
         popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
-        settle()
+        try waitFor { browser.isGlobalSearch }
         XCTAssertTrue(browser.isGlobalSearch)
         XCTAssertTrue(browser.files.isEmpty)
-        popup.toggleFileScope(); settle()
+        popup.toggleFileScope()
+        try waitFor { browser.files.count == 2 }
         XCTAssertFalse(browser.isGlobalSearch)
         XCTAssertEqual(browser.files.first?.url.lastPathComponent, "report.html")
         let previous = popup.selected?.id
-        popup.move(1); settle()
+        popup.move(1)
+        try waitFor { browser.files.first?.url.deletingLastPathComponent().path == popup.selected?.cwd }
         XCTAssertEqual(search.stringValue, "project")
         XCTAssertFalse(browser.isGlobalSearch)
-        popup.reload(); settle()
+        popup.reload()
+        try waitFor { browser.files.count == 2 }
         XCTAssertFalse(browser.isGlobalSearch)
         XCTAssertNotEqual(popup.selected?.id, previous)
         XCTAssertEqual(browser.files.first?.url.deletingLastPathComponent().path, popup.selected?.cwd)
@@ -129,7 +141,7 @@ final class ArtifactBrowserTests: XCTestCase {
         XCTAssertFalse(popup.panel.isVisible)
     }
 
-    func testFailedOpenKeepsBrowserAndAllFilesAvailable() {
+    func testFailedOpenKeepsBrowserAndAllFilesAvailable() throws {
         _ = NSApplication.shared
         var opened = false
         let browser = ArtifactBrowser(visibleRowLimit: 3, loader: { _, done in
@@ -138,13 +150,46 @@ final class ArtifactBrowserTests: XCTestCase {
         browser.onOpened = { opened = true }
         let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = browser
-        browser.show(folder: "/project"); settle()
+        browser.show(folder: "/project")
+        try waitFor { browser.files.count == 5 }
         XCTAssertEqual(browser.files.count, 5)
         XCTAssertTrue(browser.focusFiles())
         browser.openSelected()
         XCTAssertFalse(opened)
         XCTAssertEqual(browser.files.count, 5)
     }
+    func testTopicFilesIncludeLinkedSessionFoldersWithoutScanningHomeOrUnrelatedSessions() throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let library = TopicLibrary(environment: ["HOME": home.path])
+        let topic = try library.create("Field notes")
+        var old = Session(id: "old", cwd: "/older", mtime: 1)
+        old.topic = topic
+        var shared = Session(id: "shared", cwd: CCSPaths.home, mtime: 2)
+        shared.topic = topic
+        let snapshot = HistorySnapshot(sessions: [old, shared, Session(id: "other", cwd: "/other", mtime: 3)],
+                                       issues: [:], installedProviders: [.claude], topicCatalog: try library.load())
+        var loaded = [String]()
+        let browser = ArtifactBrowser(loader: { folder, done in
+            loaded.append(folder)
+            done(ArtifactSnapshot(files: [self.file(folder)]))
+        })
+        let popup = Popup(engine: Engine(environment: { [:] }), settings: Settings(),
+            loadHistory: { $0(.success(snapshot)) }, artifactBrowser: browser)
+        popup.show()
+        defer { popup.hide(restoreFocus: false) }
+        popup.updateQuery("Field")
+        popup.activateSelected(fresh: false)
+        try waitFor { browser.files.count == 2 }
+        XCTAssertEqual(browser.folder, topic.folder)
+        XCTAssertEqual(loaded, [URL(fileURLWithPath: topic.folder).standardizedFileURL.path, "/older"])
+        XCTAssertEqual(browser.files.count, 2)
+        popup.updateQuery("/older/")
+        try waitFor { browser.files.count == 1 }
+        XCTAssertEqual(browser.files.map(\.url.path), ["/older/report.html"])
+    }
+
     func testGlobalPickerSearchIncludesOldFoldersRespectsProvidersAndOpensFiles() throws {
         _ = NSApplication.shared
         var loaded = [String](), opened = [String]()
@@ -158,11 +203,13 @@ final class ArtifactBrowserTests: XCTestCase {
         var preferences = Settings(); preferences.enabledProviders = [.claude, .codex]; preferences.providerFilter = .claude
         let popup = Popup(engine: Engine(environment: { [:] }), settings: preferences,
             loadHistory: { $0(.success(HistorySnapshot(sessions: sessions, issues: [:], installedProviders: [.claude, .codex]))) }, artifactBrowser: browser)
-        popup.show(); defer { popup.hide(restoreFocus: false) }; settle()
+        popup.show(); defer { popup.hide(restoreFocus: false) }
+        try waitFor { browser.files.count == 1 }
         func fields(_ view: NSView) -> [NSSearchField] { (view as? NSSearchField).map { [$0] } ?? view.subviews.flatMap(fields) }
         let search = try XCTUnwrap(fields(popup.panel.contentView!).first)
         loaded = []; search.stringValue = "report.html"
-        popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search)); settle()
+        popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        try waitFor { browser.files.count == 2 }
         XCTAssertTrue(browser.isGlobalSearch); XCTAssertNil(popup.selected)
         XCTAssertEqual(Set(browser.files.map(\.url.path)), ["/recent/report.html", "/old/report.html"])
         XCTAssertEqual(loaded.filter { $0 == "/old" }.count, 1); XCTAssertFalse(loaded.contains("/excluded"))
@@ -176,16 +223,18 @@ final class ArtifactBrowserTests: XCTestCase {
             try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
             for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
                 let view = popup.panel.contentView!; popup.panel.appearance = NSAppearance(named: appearance)
-                settle()
+                try waitFor { browser.files.count == 2 }
                 view.layoutSubtreeIfNeeded(); view.displayIfNeeded()
                 let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                 view.cacheDisplay(in: view.bounds, to: bitmap)
                 try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: directory).appendingPathComponent("global-artifact-search-" + name + ".png"))
             }
         }
-        search.stringValue = ""; popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search)); settle()
+        search.stringValue = ""; popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        try waitFor { !browser.isGlobalSearch && browser.folder == "/recent" }
         XCTAssertFalse(browser.isGlobalSearch); XCTAssertEqual(browser.folder, "/recent")
-        search.stringValue = "old report"; popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search)); settle()
+        search.stringValue = "old report"; popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
+        try waitFor { browser.files.count == 1 }
         XCTAssertEqual(browser.files.map(\.url.path), ["/old/report.html"])
         XCTAssertTrue(popup.handle(key(36, window: popup.panel)))
         XCTAssertEqual(opened, ["/old/report.html"]); XCTAssertFalse(popup.panel.isVisible)
@@ -215,10 +264,12 @@ final class ArtifactBrowserTests: XCTestCase {
             search.stringValue = q
             popup.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))
         }
-        query("quart"); settle(); settle()
+        query("quart")
+        try waitFor { reads.count == 3 && !browser.files.isEmpty }
         XCTAssertEqual(popup.selected?.key, current.key)
         popup.move(1); XCTAssertEqual(popup.selected?.key, author.key)
-        query("orts/QUART"); settle()
+        query("orts/QUART")
+        try waitFor { !browser.files.isEmpty && popup.selected?.key == author.key }
         XCTAssertEqual(popup.selected?.key, author.key)
         XCTAssertTrue(browser.isGlobalSearch)
         XCTAssertEqual(browser.files.map(\.url.path), [reference.path])
@@ -227,33 +278,40 @@ final class ArtifactBrowserTests: XCTestCase {
         XCTAssertEqual(opened, [reference.path])
     }
 
-    func testGlobalSearchDiscardsLateResultsAfterReturningToFolderOrClosing() {
+    func testGlobalSearchDiscardsLateResultsAfterReturningToFolderOrClosing() throws {
         _ = NSApplication.shared
         var requests = [(String, (ArtifactSnapshot) -> Void)]()
         let browser = ArtifactBrowser(loader: { requests.append(($0, $1)) })
-        browser.showSearch(query: "report", folders: ["/a", "/b"]); settle()
-        browser.show(folder: "/current"); settle()
-        requests[0].1(ArtifactSnapshot(files: [file("/a")])); settle()
+        browser.showSearch(query: "report", folders: ["/a", "/b"])
+        try waitFor { requests.count == 1 }
+        browser.show(folder: "/current")
+        try waitFor { requests.count == 2 }
+        requests[0].1(ArtifactSnapshot(files: [file("/a")]))
         XCTAssertEqual(requests.count, 2, "Cancelled global discovery must not continue to the next folder")
         requests[1].1(ArtifactSnapshot(files: [file("/current")]))
         XCTAssertEqual(browser.files.map(\.url.path), ["/current/report.html"])
-        browser.showSearch(query: "report", folders: ["/late"]); settle(); browser.cancel()
+        browser.showSearch(query: "report", folders: ["/late"])
+        try waitFor { requests.count == 3 }
+        browser.cancel()
         requests[2].1(ArtifactSnapshot(files: [file("/late")]))
         XCTAssertTrue(browser.files.isEmpty)
     }
-    func testProgressiveFileResultsStayUnderThePointerUntilTheQueryChanges() {
+    func testProgressiveFileResultsStayUnderThePointerUntilTheQueryChanges() throws {
         _ = NSApplication.shared
         var requests = [(String, (ArtifactSnapshot) -> Void)](), opened: URL?
         let browser = ArtifactBrowser(loader: { requests.append(($0, $1)) }, opener: { opened = $0.url; return true })
-        browser.showSearch(query: "report", folders: ["/a", "/b"]); settle()
+        browser.showSearch(query: "report", folders: ["/a", "/b"])
+        try waitFor { requests.count == 1 }
         let first = SessionArtifact(url: URL(fileURLWithPath: "/a/report.html"), relativePath: "report.html", modifiedAt: Date(timeIntervalSince1970: 1))
         let later = SessionArtifact(url: URL(fileURLWithPath: "/b/report.html"), relativePath: "report.html", modifiedAt: Date(timeIntervalSince1970: 2))
-        requests[0].1(ArtifactSnapshot(files: [first])); settle()
+        requests[0].1(ArtifactSnapshot(files: [first]))
+        try waitFor { requests.count == 2 }
         browser.noteInteraction()
         requests[1].1(ArtifactSnapshot(files: [later]))
         XCTAssertEqual(browser.files.map(\.url), [first.url, later.url], "A late newer result must not displace a row under the pointer")
         browser.openSelected(); XCTAssertEqual(opened, first.url)
-        browser.showSearch(query: "html", folders: ["/a", "/b"]); settle()
+        browser.showSearch(query: "html", folders: ["/a", "/b"])
+        try waitFor { browser.files.count == 2 }
         XCTAssertEqual(browser.files.map(\.url), [later.url, first.url], "A new query restores normal recency order")
     }
 }

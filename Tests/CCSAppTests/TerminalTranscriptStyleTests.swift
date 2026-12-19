@@ -1,0 +1,78 @@
+import AppKit
+import XCTest
+@testable import CCSApp
+
+final class TerminalTranscriptStyleTests: XCTestCase {
+    func testRolesAndOrdinaryOutput() {
+        for (text, role) in [(" › review this report", TerminalTranscriptRole.prompt),
+                             ("• I’ll check it.", .assistant), ("▸ Read notes.md", .tool),
+                             ("✔ You approved the command", .approval), ("• Completed in 2s", .completed),
+                             ("• Used computer · 2 actions", .tool), ("• Using computer · 1 action", .tool),
+                             ("• Updating integration checks (9m 06s • esc to interrupt)", .tool),
+                             ("• Worked for 1m 44s", .completed),
+                             ("• Interacted with terminal", .tool)] {
+            XCTAssertEqual(TerminalTranscriptRole.classify(text), role)
+        }
+        XCTAssertNil(TerminalTranscriptRole.classify("Embedded › in ordinary output"))
+    }
+
+    func testNeutralTranscriptUsesVisualAccentsWithoutChangingPTYContent() throws {
+        _ = NSApplication.shared
+        let pane = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 640, height: 245))
+        let window = NSWindow(contentRect: pane.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = "Conversation"
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.isReleasedWhenClosed = false; window.contentView = pane; window.orderFrontRegardless()
+        defer { pane.stop(); window.close() }
+        try pane.start(command: """
+            print -r -- '› Review the session switcher'
+            print -r -- '• I’ll check the current implementation.'
+            print -r -- '▸ Read workspace notes'
+            print -r -- '✔ You approved the command'
+            print -r -- '• Interacted with terminal'
+            print -r -- '• Completed in 2 seconds'
+            printf '▸ Original ANSI: \\033[31mred stays red\\033[0m\n'
+            printf '\\033[2m▸ Dim tool result from this session\\033[0m\n'
+            print -rn -- '› This prompt is longer than one terminal row, and its continuation should keep the same color while wrapping.'
+            exec /bin/cat
+            """, directory: "/tmp", environment: [:])
+        let view = try XCTUnwrap(pane.terminal)
+        let deadline = Date().addingTimeInterval(4)
+        while !view.visibleRowsText(0..<9).contains(where: { $0.contains("red stays red") }), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        let rows = try XCTUnwrap(view.terminalContentSnapshot(region: .viewport)).rows
+        XCTAssertEqual(rows[1].text, "• I’ll check the current implementation.")
+        XCTAssertTrue(TerminalTranscriptRole.accepts(rows[1].cells[0].attribute))
+        let red = try XCTUnwrap(rows[6].cells.last(where: { $0.text == "d" }))
+        XCTAssertFalse(TerminalTranscriptRole.accepts(red.attribute))
+        let overlay = try XCTUnwrap(pane.subviews.compactMap { $0 as? TerminalTranscriptOverlay }.first)
+        XCTAssertNil(overlay.hitTest(NSPoint(x: 10, y: 10)))
+        let marker = overlay.prompt
+        while (marker.isHidden || marker.frame.isEmpty), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        XCTAssertFalse(marker.isHidden)
+        XCTAssertGreaterThan(marker.frame.height, 0)
+        XCTAssertEqual(view.frame, pane.bounds)
+        XCTAssertEqual(marker.frame.minX, 0)
+        XCTAssertEqual(marker.paper.terminalHex, view.nativeBackgroundColor.terminalHex)
+        XCTAssertEqual(marker.frame.width, 2 * CGFloat(view.getWindowSize().ws_xpixel) / CGFloat(view.getWindowSize().ws_col) / window.backingScaleFactor, accuracy: 0.1)
+        XCTAssertEqual(marker.frame.maxY, overlay.frame.maxY - 8 * marker.frame.height, accuracy: 1)
+        XCTAssertNil(marker.hitTest(.zero))
+        XCTAssertTrue(rows[8].text.hasPrefix("› This prompt"))
+        XCTAssertTrue(rows[9].isWrapped)
+        if let path = ProcessInfo.processInfo.environment["CCS_TEST_TRANSCRIPT_CAPTURE"] {
+            captureWindow(window, to: path)
+            window.appearance = NSAppearance(named: .aqua)
+            let light = URL(fileURLWithPath: path).deletingPathExtension().path + "-light.png"
+            captureWindow(window, to: light)
+            // XCTest can initially capture a non-activating window before the
+            // application has a display-link tick. Capture the return to dark too.
+            window.appearance = NSAppearance(named: .darkAqua)
+            captureWindow(window, to: URL(fileURLWithPath: path).deletingPathExtension().path + "-dark.png")
+        }
+        pane.focus()
+        XCTAssertTrue(window.firstResponder === view)
+    }
+}

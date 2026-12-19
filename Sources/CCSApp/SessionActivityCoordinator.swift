@@ -12,6 +12,9 @@ final class SessionActivityCoordinator {
     private var tracker = SessionUpdateTracker()
     private let notices: SessionNotificationQueue
     private var timer: Timer?
+    // CLIs may announce the same turn through their provider and through OSC.
+    private var lastTerminalNotice = [String: (message: String, time: Date)]()
+    private var lastProviderNotice = [String: Date]()
     private lazy var monitor = SessionUpdateMonitor(load: { [weak self] done in
         guard let self else { return }
         self.load(self.settings.enabledProviders, done)
@@ -45,7 +48,10 @@ final class SessionActivityCoordinator {
     func configure(_ value: Settings) {
         let reset = settings.enabledProviders != value.enabledProviders || settings.terminalPopups != value.terminalPopups
         settings = value
-        if reset { tracker = SessionUpdateTracker(); notices.reset() }
+        if reset {
+            tracker = SessionUpdateTracker(); notices.reset()
+            lastTerminalNotice.removeAll(); lastProviderNotice.removeAll()
+        }
         monitor.configure(enabled: value.terminalPopups, reset: reset)
         if let snapshot = monitor.cached?.snapshot {
             notices.reconcile(snapshot, attention: value.notifyAttention, completion: value.notifyCompletion)
@@ -56,11 +62,23 @@ final class SessionActivityCoordinator {
         var disabled = settings; disabled.terminalPopups = false
         configure(disabled)
     }
-    func ingest(_ session: Session) {
+    func ingest(_ session: Session, embedded: TerminalSwitchTarget? = nil) {
         guard settings.terminalPopups, settings.enabledProviders.contains(session.provider) else { return }
         remember(session)
-        monitor.ingest(session)
+        monitor.ingest(session, embedded: embedded)
     }
+    func terminalNotice(_ target: TerminalSwitchTarget, message: String) {
+        guard settings.terminalPopups, settings.notifyAttention, let session = target.session,
+              settings.enabledProviders.contains(session.provider) else { return }
+        let stamp = now()
+        lastProviderNotice = lastProviderNotice.filter { stamp.timeIntervalSince($0.value) < 2 }
+        lastTerminalNotice = lastTerminalNotice.filter { stamp.timeIntervalSince($0.value.time) < 2 }
+        guard lastProviderNotice[target.key] == nil, lastTerminalNotice[target.key]?.message != message else { return }
+        lastTerminalNotice[target.key] = (message, stamp)
+        notices.enqueue([SessionUpdate(target: target, kind: .terminal(message))])
+    }
+
+    func syncEmbedded(_ keys: Set<String>) { monitor.syncEmbedded(keys) }
     func observe(_ key: String?) { notices.observe(key) }
     func refresh(force: Bool = false, completion: @escaping (SessionUpdateMonitor.ResultType) -> Void) {
         monitor.refresh(force: force, completion: completion)
@@ -74,7 +92,14 @@ final class SessionActivityCoordinator {
             settings.terminalPopups && ($0.kind == .attention ? settings.notifyAttention : settings.notifyCompletion)
         }
         notices.reconcile(snapshot, attention: settings.notifyAttention, completion: settings.notifyCompletion)
-        notices.enqueue(alerts)
+        let stamp = now()
+        lastProviderNotice = lastProviderNotice.filter { stamp.timeIntervalSince($0.value) < 2 }
+        let unique = alerts.filter { update in
+            lastProviderNotice[update.key] = stamp
+            if let last = lastTerminalNotice.removeValue(forKey: update.key), stamp.timeIntervalSince(last.time) < 2 { return false }
+            return true
+        }
+        notices.enqueue(unique)
         onSnapshot?(snapshot, tracker.finished)
     }
     private func updatePresentation() {

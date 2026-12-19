@@ -30,7 +30,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
     let search = NSSearchField()
     private let message = NSTextField(labelWithString: "Checking active sessions…")
     private let heading = NSTextField(labelWithString: "Active sessions")
-    private let refreshButton = NSButton()
+    private let refreshButton = PlainButton()
     private var allTargets = [TerminalSwitchTarget](), targets = [TerminalSwitchTarget](), available = Set<String>(), finished = Set<String>()
     private var pending: TerminalActivitySnapshot?
     private let drafts: VisibleDrafts
@@ -46,6 +46,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
     var isSwitching: Bool { releaseTimer != nil }
     var highlighted: TerminalSwitchTarget? { targets.indices.contains(table.selectedRow) ? targets[table.selectedRow] : nil }
     private var interacted = false
+    private var openFirstWhenLoaded = false
     private var statusText = ""
     private var maximumListHeight: CGFloat = 408
     private var headingWidth: NSLayoutConstraint!
@@ -90,10 +91,11 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
         table.setAccessibilityLabel("Active sessions, attention and unread completions first, then drafts, working, ready, and unavailable")
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         listHeight = scroll.heightAnchor.constraint(equalToConstant: 0); listHeight.isActive = true
-        let browse = NSButton(title: "All sessions…", target: self, action: #selector(browse))
-        browse.isBordered = false; browse.contentTintColor = .linkColor; browse.font = .systemFont(ofSize: 11)
+        let browse = PlainButton(title: "All sessions…", target: self, action: #selector(browse))
+        browse.restingTint = .linkColor; browse.font = .systemFont(ofSize: 11)
+        browse.toolTip = "Open the session picker"
         refreshButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: "Refresh sessions")
-        refreshButton.isBordered = false; refreshButton.target = self; refreshButton.action = #selector(refreshList)
+        refreshButton.target = self; refreshButton.action = #selector(refreshList)
         refreshButton.toolTip = "Refresh sessions and their order"
         refreshButton.widthAnchor.constraint(equalToConstant: 22).isActive = true
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -126,13 +128,22 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
         else { table.reloadData(); heading.stringValue = "Active sessions" }
         statusText = cached == nil ? "Checking active sessions…" : "Recent sessions · updating…"
         updateMessage()
-        refreshButton.contentTintColor = .secondaryLabelColor
         resize()
         popover.showFromUnicorn(anchor)
         popover.contentViewController?.view.window?.makeFirstResponder(search)
         return generation
     }
-    func noteInteraction() { interacted = true }
+    func noteInteraction() { interacted = true; openFirstWhenLoaded = false }
+    func openFirst() {
+        guard isShown else { return }
+        if let row = targets.firstIndex(where: { available.contains($0.key) }) {
+            openRow(row)
+        } else if latest == nil {
+            openFirstWhenLoaded = true
+        } else {
+            close()
+        }
+    }
     func supply(_ snapshot: TerminalActivitySnapshot, finished: Set<String>, generation: Int) {
         guard isShown, self.generation == generation else { return }
         self.finished = finished
@@ -140,6 +151,10 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
         drafts.check(snapshot.context.targets)
         keysByTTY = snapshot.context.keysByTTY
         updateList(snapshot)
+        if openFirstWhenLoaded {
+            openFirstWhenLoaded = false
+            openFirst()
+        }
     }
     private func sorted(_ snapshot: TerminalActivitySnapshot) -> [TerminalSwitchTarget] {
         SessionActivity.sorted(snapshot.context.targets, finished: finished, drafts: drafts.keys)
@@ -161,7 +176,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
             statusText = snapshot.unavailableProviders.map(\.title).joined(separator: ", ") + " status unavailable; some sessions may be missing."
         }
         updateMessage()
-        refreshButton.contentTintColor = pending == nil ? .secondaryLabelColor : .controlAccentColor
+        refreshButton.restingTint = pending == nil ? .secondaryLabelColor : .controlAccentColor
         resolveSwitch()
     }
     private func replaceList(_ sorted: [TerminalSwitchTarget]) {
@@ -210,13 +225,14 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
     func fail(_ error: Error, generation: Int) {
         guard isShown, self.generation == generation else { return }
+        openFirstWhenLoaded = false
         if keysByTTY == nil { endSwitch() }
         statusText = allTargets.isEmpty ? "Couldn’t load sessions. Try refresh." : "Couldn’t refresh · showing recent sessions"
         updateMessage()
         message.toolTip = error.localizedDescription
     }
     func close() { endSwitch(); popover.close() }
-    private func menuClosed() { drafts.clear(); endSwitch(); generation += 1; onClose?() }
+    private func menuClosed() { openFirstWhenLoaded = false; drafts.clear(); endSwitch(); generation += 1; onClose?() }
 
     func beginSwitch(step: Int, fromSelection: Bool = false, previous: NSRunningApplication? = nil,
                      optionHeld: @escaping () -> Bool = { NSEvent.modifierFlags.contains(.option) }) {

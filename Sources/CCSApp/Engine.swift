@@ -3,7 +3,7 @@ import CCSCore
 import Foundation
 
 struct HistorySnapshot {
-    let sessions: [Session]
+    var sessions: [Session]
     let issues: [Provider: String]
     let installedProviders: [Provider]
     var terminalTargets: [String: TerminalSwitchTarget]? = nil
@@ -24,12 +24,13 @@ final class Engine {
     private let switchOrigin = Lane("switch-origin", qos: .userInitiated)
     private let reports = Lane("report-history", qos: .utility)
     private let activity = Lane("activity", qos: .utility)
+    var embeddedTargets: () -> [TerminalSwitchTarget] = { [] }
     private var activitySessions = [Session]()
     // Main-thread snapshots; provider connections remain confined to their lane.
     private var originGeneration = 0
     private var originRequest: DispatchWorkItem?
     private var historySessions = [Session]()
-    private var historyCompletions = [(Result<HistorySnapshot, Error>) -> Void]()
+    private var historyCompletions = [Bool: [(Result<HistorySnapshot, Error>) -> Void]]()
     private let makeService: ([String: String]) -> SessionService
     private let bootstrap = DispatchQueue(label: "io.github.alexamber.ccs.environment")
     private var environment = [String: String]()
@@ -42,26 +43,52 @@ final class Engine {
     }
 
     func loadHistory(completion: @escaping (Result<HistorySnapshot, Error>) -> Void) {
-        historyCompletions.append(completion)
-        guard historyCompletions.count == 1 else { return }
+        loadHistory(includingTerminals: true, completion: completion)
+    }
+
+    /// Report sessions attach through the provider. Viewing files should
+    /// never require enumerating another application's tabs.
+    func loadReportHistory(completion: @escaping (Result<HistorySnapshot, Error>) -> Void) {
+        loadHistory(includingTerminals: false, completion: completion)
+    }
+
+    private func loadHistory(includingTerminals: Bool, completion: @escaping (Result<HistorySnapshot, Error>) -> Void) {
+        historyCompletions[includingTerminals, default: []].append(completion)
+        guard historyCompletions[includingTerminals]?.count == 1 else { return }
         perform(background: true, { service, env in
             let enabled = Settings.load().resolvingProviders(environment: env).enabledProviders
             let sessions = try service.collect(days: 0, provider: .all, enabledProviders: enabled)
-            let context = try? service.terminalSwitchContext(sessions: sessions, includeUnconfirmedCodex: false)
+            let context = includingTerminals ? try? service.terminalSwitchContext(sessions: sessions, includeUnconfirmedCodex: false) : nil
             return HistorySnapshot(sessions: sessions, issues: service.issues,
                                    installedProviders: enabled.filter { $0.isInstalled(environment: env) },
                                    terminalTargets: context.map { Dictionary(uniqueKeysWithValues: $0.targets.map { ($0.key, $0) }) },
                                    terminalInventoryComplete: context?.isComplete == true, topicCatalog: try? service.topicLibrary.load())
         }) { result in
-            let callbacks = self.historyCompletions; self.historyCompletions = []
-            callbacks.forEach { $0(result) }
+            let callbacks = self.historyCompletions.removeValue(forKey: includingTerminals) ?? []
+            let merged = result.map { history -> HistorySnapshot in
+                guard includingTerminals else { return history }
+                let embedded = self.embeddedTargets().filter { target in
+                    target.session.map { history.installedProviders.contains($0.provider) } == true
+                }
+                guard !embedded.isEmpty else { return history }
+                let context = TerminalSwitchContext(targets: Array(history.terminalTargets?.values ?? [:].values),
+                                                    currentKey: nil, isComplete: history.terminalInventoryComplete)
+                    .includingEmbedded(embedded, metadata: history.sessions)
+                let keys = Set(history.sessions.map(\.key))
+                return HistorySnapshot(sessions: history.sessions + embedded.compactMap(\.session).filter { !keys.contains($0.key) },
+                    issues: history.issues, installedProviders: history.installedProviders,
+                    terminalTargets: Dictionary(uniqueKeysWithValues: context.targets.map { ($0.key, $0) }),
+                    terminalInventoryComplete: context.isComplete, topicCatalog: history.topicCatalog)
+            }
+            callbacks.forEach { $0(merged) }
         }
     }
 
     func loadTerminalActivity(enabledProviders: [Provider], completion: @escaping (Result<TerminalActivitySnapshot, Error>) -> Void) {
         let known = historySessions + activitySessions.filter { session in !historySessions.contains { $0.key == session.key } }
+        let embedded = embeddedTargets()
         perform(on: activity, { service, _ in
-            try service.terminalActivity(known: known, enabledProviders: enabledProviders)
+            try service.terminalActivity(known: known, enabledProviders: enabledProviders, embedded: embedded)
         }) { result in
             guard case .success(let snapshot) = result else { completion(result); return }
             let previous = Dictionary(self.activitySessions.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })

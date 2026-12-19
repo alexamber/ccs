@@ -28,6 +28,13 @@ final class SessionNotificationQueue {
     init(now: @escaping () -> Date = Date.init) { self.now = now }
     func enqueue(_ updates: [SessionUpdate]) {
         for update in updates {
+            if case .terminal = update.kind {
+                pending.removeAll { item in
+                    if case .terminal = item.kind { return item.key == update.key }
+                    return false
+                }
+                unread[update.key]?.removeAll { if case .terminal = $0.kind { return true }; return false }
+            }
             pending.append(update)
             unread[update.key] = (unread[update.key] ?? []).filter { $0.kind != update.kind } + [update]
             if viewedKey == update.key { viewedSince = now(); acknowledgedView = false }
@@ -49,6 +56,7 @@ final class SessionNotificationQueue {
         func keep(_ update: SessionUpdate) -> Bool {
             if update.kind == .finished { return completion }
             guard attention else { return false }
+            if case .terminal = update.kind { return true }
             guard let status = states[update.key], SessionActivity(status: status) != .unknown else { return true }
             return SessionActivity(status: status) == .attention &&
                 SessionActivity.attentionReason(status) == SessionActivity.attentionReason(update.target.session?.status)

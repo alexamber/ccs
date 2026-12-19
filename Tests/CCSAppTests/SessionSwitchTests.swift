@@ -10,11 +10,6 @@ final class SessionSwitchTests: XCTestCase {
                                  tab: TerminalTabSnapshot(output: "/dev/ttys00\(index)\n0\n0\n900\n600\n\(value.1)")!)
         }
     }
-    private func settle() {
-        let done = expectation(description: "release processed")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { done.fulfill() }
-        wait(for: [done], timeout: 2)
-    }
     private var menu: SessionOverview!
     private var bubble: TerminalSessionPopup!
     override func setUp() {
@@ -36,7 +31,8 @@ final class SessionSwitchTests: XCTestCase {
     func testReleaseCommitsOnceInMenuOrderWithWrapAndReverse() {
         let rows = targets()
         var held = true, committed = [String]()
-        menu.onSelect = { committed.append($0.key); XCTAssertEqual($1.count, 3) }
+        let selection = expectation(description: "Selected once on Option release")
+        menu.onSelect = { committed.append($0.key); XCTAssertEqual($1.count, 3); selection.fulfill() }
         let generation = menu.show(anchor: bubble.panel.contentView!, cached: snapshot(Array(rows.reversed())))
         menu.beginSwitch(step: 1, optionHeld: { held })
         XCTAssertNil(menu.highlighted)
@@ -49,21 +45,24 @@ final class SessionSwitchTests: XCTestCase {
         menu.supplyOrigin(tty: nil, generation: generation)
         menu.supply(snapshot(rows), finished: [], generation: generation)
         XCTAssertEqual(menu.highlighted?.key, rows[2].key)
-        held = false; settle()
+        held = false
+        wait(for: [selection], timeout: 2)
         XCTAssertEqual(committed, [rows[2].key]); XCTAssertFalse(menu.isShown)
     }
 
     func testQuickReverseWhileLoadingPreservesAllKeystrokes() {
         let rows = targets()
         var committed = [String]()
-        menu.onSelect = { target, _ in committed.append(target.key) }
+        let selection = expectation(description: "Selected after loading")
+        menu.onSelect = { target, _ in committed.append(target.key); selection.fulfill() }
         let generation = menu.show(anchor: bubble.panel.contentView!)
         menu.beginSwitch(step: -1, optionHeld: { false })
         menu.cycle(-1)
         menu.supplyOrigin(tty: rows[0].tab.tty, generation: generation)
-        settle(); XCTAssertTrue(committed.isEmpty)
+        menu.commitSwitch()
+        XCTAssertTrue(committed.isEmpty)
         menu.supply(snapshot(rows), finished: [], generation: generation)
-        settle()
+        wait(for: [selection], timeout: 2)
         XCTAssertEqual(committed, [rows[1].key])
     }
 
@@ -91,27 +90,32 @@ final class SessionSwitchTests: XCTestCase {
     func testStaleOriginCannotSelectInReopenedMenu() {
         let rows = targets()
         var committed = [String]()
-        menu.onSelect = { target, _ in committed.append(target.key) }
+        let selection = expectation(description: "Selected using current origin")
+        menu.onSelect = { target, _ in committed.append(target.key); selection.fulfill() }
         let old = menu.show(anchor: bubble.panel.contentView!, cached: snapshot(rows))
         menu.beginSwitch(step: 1, optionHeld: { false })
         menu.close()
         let current = menu.show(anchor: bubble.panel.contentView!, cached: snapshot(rows))
         menu.beginSwitch(step: 1, optionHeld: { false })
         menu.supplyOrigin(tty: rows[2].tab.tty, generation: old)
-        settle(); XCTAssertTrue(committed.isEmpty)
+        menu.commitSwitch()
+        XCTAssertTrue(committed.isEmpty)
         menu.supplyOrigin(tty: rows[1].tab.tty, generation: current)
-        settle(); XCTAssertEqual(committed, [rows[2].key])
+        wait(for: [selection], timeout: 2)
+        XCTAssertEqual(committed, [rows[2].key])
     }
 
     func testUnconfirmedTabCanCommitWithoutConversation() {
         let target = TerminalSwitchTarget(session: nil, tab: targets()[0].tab, processID: 123)
-        var committed = false
+        let committed = expectation(description: "Unconfirmed tab selected on Option release")
         menu.onSelect = { choice, sessions in
-            XCTAssertEqual(choice.key, target.key); XCTAssertTrue(sessions.isEmpty); committed = true
+            XCTAssertEqual(choice.key, target.key)
+            XCTAssertTrue(sessions.isEmpty)
+            committed.fulfill()
         }
         let generation = menu.show(anchor: bubble.panel.contentView!, cached: snapshot([target]))
         menu.beginSwitch(step: -1, optionHeld: { false })
         menu.supplyOrigin(tty: nil, generation: generation)
-        settle(); XCTAssertTrue(committed)
+        wait(for: [committed], timeout: 2)
     }
 }

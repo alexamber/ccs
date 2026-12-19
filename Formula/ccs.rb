@@ -5,7 +5,7 @@ class Ccs < Formula
   head "https://github.com/alexamber/ccs.git", branch: "main"
 
   depends_on macos: :sonoma
-  depends_on xcode: ["15.0", :build]
+  depends_on xcode: ["26.0", :build]
 
   def install
     ENV["CCS_BUILD_ARCHS"] = Hardware::CPU.arm? ? "arm64" : "x86_64"

@@ -1,0 +1,217 @@
+import AppKit
+import CCSCore
+import XCTest
+@testable import CCSApp
+
+final class ReportSessionPickerTests: XCTestCase {
+    private let current = Session(id: "1", cwd: "/projects/design", mtime: 20, title: "Overview", provider: .codex)
+    private let previous = Session(id: "1", cwd: "/projects/metrics", mtime: 30, title: "Overview")
+    private let other = Session(id: "2", cwd: "/projects/plan", mtime: 10, title: "Plan")
+
+    private struct Panel {
+        let picker = ReportSessionPicker()
+        let table: NSTableView, filter: NSSearchField, create: NSButton
+        let status: NSTextField
+
+        init() throws {
+            _ = NSApplication.shared
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            let views = descendants(picker.view)
+            table = try XCTUnwrap(views.compactMap { $0 as? NSTableView }.first)
+            filter = try XCTUnwrap(views.compactMap { $0 as? NSSearchField }.first)
+            create = try XCTUnwrap(views.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "new" })
+            status = try XCTUnwrap(picker.view.subviews.compactMap { $0 as? NSTextField }.first)
+            picker.view.setFrameSize(NSSize(width: 320, height: 240))
+            picker.view.layoutSubtreeIfNeeded()
+        }
+
+        func type(_ text: String) {
+            filter.stringValue = text
+            picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: filter))
+        }
+
+        func command(_ selector: Selector) {
+            XCTAssertTrue(picker.control(filter, textView: NSTextView(), doCommandBy: selector))
+        }
+
+        func cell(_ row: Int) throws -> NSView {
+            picker.view.layoutSubtreeIfNeeded()
+            return try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+        }
+    }
+
+    func testPickerFiltersAndFolderHeadersDoNotHideLiveSessionsOrOpenHeaders() throws {
+        let panel = try Panel()
+        var settings = Settings()
+        settings.defaultDays = 1
+        panel.picker.apply(settings)
+        let controls = panel.picker.filters
+        var choices = [String]()
+        panel.picker.onChoose = { choices.append($0) }
+        panel.picker.update(open: [(current, "")], saved: [(previous, ""), (other, "")],
+                            active: current.key, remembered: nil, searching: false, selecting: false)
+        XCTAssertEqual(panel.table.numberOfRows, 1)
+        controls.ranges.selectItem(at: try XCTUnwrap(dateWindows.firstIndex(of: 0)))
+        XCTAssertTrue(controls.ranges.sendAction(controls.ranges.action, to: controls.ranges.target))
+        XCTAssertEqual(panel.table.numberOfRows, 3)
+        controls.providers.selectedSegment = 2
+        XCTAssertTrue(controls.providers.sendAction(controls.providers.action, to: controls.providers.target))
+        XCTAssertEqual(panel.table.numberOfRows, 1)
+        controls.grouping.selectedSegment = 1
+        XCTAssertTrue(controls.grouping.sendAction(controls.grouping.action, to: controls.grouping.target))
+        XCTAssertEqual(panel.table.numberOfRows, 2)
+        XCTAssertFalse(panel.picker.tableView(panel.table, shouldSelectRow: 0))
+        XCTAssertEqual(panel.table.selectedRow, 1)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(choices, [current.key])
+        settings.defaultDays = 3
+        panel.picker.apply(settings)
+        panel.picker.references = { session, _ in
+            session.key == self.previous.key ? [ReportReference(path: "/tmp/example.pdf", action: .created)] : []
+        }
+        panel.type("example.pdf")
+        XCTAssertEqual(panel.table.numberOfRows, 2)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(choices.last, previous.key)
+    }
+
+    func testCurrentAndLastUsedLabelsDoNotOverrideActivityOrderAndOpenByProviderQualifiedKey() throws {
+        let panel = try Panel()
+        var choices = [String]()
+        panel.picker.onChoose = { choices.append($0) }
+        panel.picker.update(open: [(other, "Same folder"), (current, "Created")], saved: [(previous, "Read")],
+                            active: current.key, remembered: previous.key, searching: false, selecting: false)
+        XCTAssertEqual(panel.table.numberOfRows, 3)
+        XCTAssertEqual(panel.table.selectedRow, 0)
+        let first = try panel.cell(0), last = try panel.cell(2)
+        XCTAssertTrue(first.accessibilityLabel()?.contains("Current") == true)
+        XCTAssertTrue(first.accessibilityLabel()?.contains("Codex") == true)
+        XCTAssertTrue(last.accessibilityLabel()?.contains("Last used") == true)
+        XCTAssertTrue(last.accessibilityLabel()?.contains("/projects/metrics") == true)
+        XCTAssertTrue(last.accessibilityPerformPress())
+        XCTAssertEqual(choices, [previous.key])
+        panel.type("design   CODEX  created")
+        XCTAssertEqual(panel.table.numberOfRows, 1)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(choices, [previous.key, current.key])
+    }
+
+    func testSearchBatchesKeepSelectedIdentityAfterReorderingAndReturnNeverOpensAReplacement() throws {
+        let panel = try Panel()
+        var choices = [String]()
+        panel.picker.onChoose = { choices.append($0) }
+        panel.picker.update(open: [(current, "Same folder")], saved: [(previous, "Read")],
+                            active: nil, remembered: nil, searching: true, selecting: false)
+        panel.command(#selector(NSResponder.moveDown(_:)))
+        panel.picker.update(open: [(other, "Edited"), (current, "Created")], saved: [(previous, "Read")],
+                            active: nil, remembered: nil, searching: true, selecting: false)
+        XCTAssertEqual(panel.table.selectedRow, 2)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(choices, [previous.key])
+        panel.picker.update(open: [(other, "Edited"), (current, "Created")], saved: [],
+                            active: other.key, remembered: nil, searching: false, selecting: false)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(choices, [previous.key])
+        panel.picker.reset()
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(choices, [previous.key, current.key])
+    }
+
+    func testEscapeClearsThenCancelsAndOnlyExplicitCreateOpensANewSession() throws {
+        let panel = try Panel()
+        var choices = [String](), cancelled = false
+        panel.picker.onChoose = { choices.append($0) }
+        panel.picker.onCancel = { cancelled = true }
+        panel.picker.update(open: [], saved: [(previous, "Read")], active: nil, remembered: nil,
+                            searching: false, selecting: false)
+        panel.type("no matches")
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertTrue(choices.isEmpty)
+        XCTAssertEqual(panel.status.stringValue, "No matching sessions.")
+        panel.command(#selector(NSResponder.cancelOperation(_:)))
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(panel.filter.stringValue, "")
+        XCTAssertEqual(panel.table.numberOfRows, 1)
+        panel.command(#selector(NSResponder.cancelOperation(_:)))
+        XCTAssertTrue(cancelled)
+        panel.create.performClick(nil)
+        XCTAssertEqual(choices, ["new"])
+        panel.picker.update(open: [], saved: [(previous, "Read")], active: nil, remembered: nil,
+                            searching: false, selecting: true)
+        XCTAssertFalse(panel.create.isEnabled)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(choices, ["new"])
+    }
+
+    func testHistoryFailureSurvivesReferenceBatchesUntilSuccessfulRefresh() throws {
+        let panel = try Panel()
+        let failure = "This conversation is open in Claude. Enter /bg there, then select it here to continue."
+        panel.picker.showError(failure)
+        panel.picker.update(open: [], saved: [], active: nil, remembered: nil, searching: true, selecting: false)
+        panel.picker.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(panel.status.stringValue, failure)
+        XCTAssertGreaterThan(panel.status.bounds.height, 20)
+        panel.picker.showError(nil)
+        XCTAssertNotEqual(panel.status.stringValue, failure)
+    }
+
+    func testEmbeddedSessionsTakePrecedenceOverExternalAndSavedRows() throws {
+        let panel = try Panel()
+        panel.picker.update(open: [(current, "Created"), (previous, "Read")],
+                            saved: [(current, "Read"), (previous, "Read"), (other, "Same folder")],
+                            active: nil, remembered: nil, searching: false, selecting: false,
+                            embedded: [(current.key, "Running session", current.cwd, current.provider.title, true)])
+        XCTAssertEqual(panel.table.numberOfRows, 3)
+        XCTAssertTrue(try panel.cell(1).accessibilityLabel()?.contains("Other window") == true)
+        XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("External") == true)
+        XCTAssertTrue(try panel.cell(2).accessibilityLabel()?.contains("Saved") == true)
+        panel.type("other window")
+        var key: String?
+        panel.picker.onChoose = { key = $0 }
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(key, current.key)
+    }
+
+    func testActivityColorsAndTouchOrderIncludeInactiveConversations() throws {
+        let panel = try Panel()
+        panel.picker.useAllSessionsScope()
+        var pending = current
+        pending.status = "waiting_input"
+        var done = previous
+        done.status = "idle"
+        let saved = Session(id: "s", cwd: "/old", mtime: 900, title: "Inactive")
+        var working = other
+        working.status = "active"
+        var ready = Session(id: "idle", cwd: "/old", mtime: 9, title: "Free")
+        ready.status = "idle"
+        let unknown = Session(id: "unknown", cwd: "/new", mtime: 8, title: "Starting")
+        panel.picker.finished = [done.key, saved.key, working.key]
+        panel.picker.update(open: [(working, ""), (pending, ""), (done, ""), (ready, ""), (unknown, "")], saved: [(saved, "")],
+                            active: other.key, remembered: saved.key, searching: false, selecting: false)
+        XCTAssertEqual(panel.table.accessibilityLabel(), "All sessions")
+        let cases: [(String, NSColor)] = [("Finished while away", .systemPurple), ("Needs attention", .systemPurple),
+                                            ("Working", .systemYellow), ("Ready", .systemGreen),
+                                            ("Status unavailable", .secondaryLabelColor), ("Saved session", .systemGray)]
+        for (row, item) in cases.enumerated() {
+            let cell = try panel.cell(row)
+            XCTAssertTrue(cell.accessibilityLabel()?.contains(item.0) == true)
+            XCTAssertEqual(cell.subviews.compactMap { $0 as? NSImageView }.first?.contentTintColor, item.1)
+        }
+    }
+
+    func testInteractingBeforeHistoryArrivesSuppressesAutomaticPairingUntilReset() throws {
+        let panel = try Panel()
+        panel.picker.focus()
+        XCTAssertFalse(panel.picker.hasInteracted)
+        panel.command(#selector(NSResponder.moveDown(_:)))
+        XCTAssertTrue(panel.picker.hasInteracted)
+        panel.picker.reset()
+        panel.type("design")
+        panel.picker.update(open: [(current, "Created")], saved: [],
+                            active: nil, remembered: current.key, searching: false, selecting: false)
+        XCTAssertTrue(panel.picker.hasInteracted)
+        panel.picker.reset()
+        XCTAssertFalse(panel.picker.hasInteracted)
+        XCTAssertEqual(panel.create.keyEquivalentModifierMask, .command)
+    }
+}

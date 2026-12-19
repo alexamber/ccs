@@ -4,6 +4,36 @@ import CCSCore
 @testable import CCSApp
 
 final class InteractionTests: XCTestCase {
+    func testBorderlessButtonFeedbackPreservesSelectionAndLayout() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 120, height: 40),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let button = PlainButton(title: "Topic", target: nil, action: nil)
+        button.frame = window.contentLayoutRect
+        window.contentView?.addSubview(button)
+        let size = button.intrinsicContentSize
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 1, userData: nil))
+        }
+        XCTAssertFalse(button.isBordered)
+        XCTAssertEqual(button.contentTintColor, .secondaryLabelColor)
+        button.mouseEntered(with: try event(.mouseEntered))
+        XCTAssertEqual(button.contentTintColor, .labelColor)
+        button.highlight(true)
+        XCTAssertLessThan(button.alphaValue, 1)
+        button.highlight(false)
+        XCTAssertEqual(button.alphaValue, 1)
+        button.restingTint = .controlAccentColor
+        XCTAssertNotEqual(button.contentTintColor, .controlAccentColor)
+        XCTAssertEqual(button.intrinsicContentSize, size)
+        button.mouseExited(with: try event(.mouseExited))
+        XCTAssertEqual(button.contentTintColor, .controlAccentColor)
+        button.isEnabled = false
+        button.mouseEntered(with: try event(.mouseEntered))
+        XCTAssertEqual(button.contentTintColor, .controlAccentColor)
+    }
+
     private func target(_ session: Session) -> TerminalSwitchTarget {
         TerminalSwitchTarget(session: session, tab: TerminalTabSnapshot(output: "/dev/ttys001\n0\n0\n800\n600")!)
     }

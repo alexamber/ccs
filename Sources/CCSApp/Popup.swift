@@ -10,6 +10,8 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private var evidence = [String: [ReportReference]]()
     var settings: Settings
     var onSettings: (() -> Void)?
+    var onFocus: ((Session) -> Bool)?
+    var onOpenWorkspace: ((WorkspaceLaunch, NSScreen?) -> Void)?
     var onSave: ((Settings) throws -> Void)?
     private let search = NSSearchField(), table = NSTableView(), scroll = NSScrollView()
     private let scopeButton = NSButton()
@@ -25,7 +27,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private var feedback = ""
     private var undoAction: (session: Session, choice: PickerTopics.Choice)?
     private var noticeTimer: Timer?
-    private let undo = NSButton(title: "Undo", target: nil, action: nil)
+    private let undo = PlainButton(title: "Undo", target: nil, action: nil)
     private let newButton = NSButton(title: "New session", target: nil, action: nil)
     private var suggested: SessionTopic?
     private var suggestionRequest: Operation?
@@ -43,11 +45,12 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private let providers = NSSegmentedControl(labels: ProviderFilter.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
     private let ranges = NSPopUpButton()
     private let newProvider = NSPopUpButton()
-    private let shortcuts = NSButton(title: "Shortcuts", target: nil, action: nil)
+    private let shortcuts = PlainButton(title: "Shortcuts", target: nil, action: nil)
     private var shortcutsPopover: NSPopover?
     private let count = NSTextField(labelWithString: ""), message = NSTextField(labelWithString: "")
     private let empty = NSTextField(labelWithString: "Loading sessions…")
-    private var sessions = [Session](), rows = [SessionRow](), timer: Timer?, monitor: Any?
+    private(set) var sessions = [Session]()
+    private var rows = [SessionRow](), timer: Timer?, monitor: Any?
     private var generation = 0, loading = false, asking = false
     private var reloading = false
     private var rowStatus = [String: Bool]()
@@ -63,6 +66,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let affected = IndexSet(rows.indices.filter { rows[$0].session.map { changed.contains($0.key) } == true })
         table.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
     }
+    func target(for key: String) -> TerminalSwitchTarget? { terminalTargets?[key] }
     private var terminalTargets: [String: TerminalSwitchTarget]?
     private var terminalStatusCurrent = false
     private var terminalInventoryComplete = false
@@ -106,7 +110,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         search.delegate = self; search.sendsSearchStringImmediately = true
         search.setAccessibilityLabel("Search sessions, topics and artifact filenames")
         fileScope.target = self; fileScope.action = #selector(toggleFileScope)
-        fileScope.controlSize = .small; fileScope.isHidden = true; fileScope.isBordered = false
+        fileScope.controlSize = .small; fileScope.isHidden = true
         fileScope.image = NSImage(systemSymbolName: "arrow.left.arrow.right", accessibilityDescription: "Switch file scope")
         fileScope.imagePosition = .imageOnly
         search.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -118,7 +122,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let searchRow = NSStackView(views: [scopeButton, search, createButton]); searchRow.alignment = .centerY
         stack.addArrangedSubview(searchRow); searchRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         let bar = NSStackView(); bar.spacing = 8
-        ranges.addItems(withTitles: dateWindows.map { $0 == 0 ? "All dates" : $0 == 1 ? "Last day" : "Last " + String($0) + " days" })
+        ranges.addItems(withTitles: dateWindows.map(sessionDateTitle))
         ranges.controlSize = .small; ranges.font = .systemFont(ofSize: 11)
         ranges.target = self; ranges.action = #selector(changeRange); ranges.selectItem(at: dateWindows.firstIndex(of: days) ?? 2)
         ranges.setAccessibilityLabel("Date range")
@@ -197,7 +201,8 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let footer = NSStackView(); footer.spacing = 8
         message.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         footer.addArrangedSubview(message)
-        undo.isBordered = false; undo.contentTintColor = .controlAccentColor
+        undo.restingTint = .controlAccentColor
+        undo.toolTip = "Undo topic assignment"
         undo.target = self; undo.action = #selector(undoLastFiling); undo.isHidden = true
         footer.addArrangedSubview(undo)
         newProvider.controlSize = .small; newProvider.font = .systemFont(ofSize: 11)
@@ -207,12 +212,11 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         bar.addArrangedSubview(newProvider)
         configureNewProvider()
         shortcuts.target = self; shortcuts.action = #selector(showShortcuts)
-        shortcuts.isBordered = false; shortcuts.font = .systemFont(ofSize: 10)
-        shortcuts.contentTintColor = .secondaryLabelColor
+        shortcuts.font = .systemFont(ofSize: 10)
         shortcuts.toolTip = "All keyboard shortcuts (⌘/)"; shortcuts.setAccessibilityLabel("Keyboard shortcuts")
         let footerSpace = NSView(); footerSpace.setContentHuggingPriority(.defaultLow, for: .horizontal)
         footer.addArrangedSubview(footerSpace); footer.addArrangedSubview(shortcuts)
-        let gear = NSButton(image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")!, target: self, action: #selector(settingsClicked)); gear.isBordered = false; gear.toolTip = "Settings (⌘,)"
+        let gear = PlainButton(image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")!, target: self, action: #selector(settingsClicked)); gear.toolTip = "Settings (⌘,)"
         footer.addArrangedSubview(gear)
         let footerDivider = NSBox(); footerDivider.boxType = .separator
         stack.addArrangedSubview(footerDivider); footerDivider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -242,7 +246,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         }
     }
     deinit { if let monitor { NSEvent.removeMonitor(monitor) }; timer?.invalidate() }
-    func apply(_ settings: Settings) {
+    func apply(_ settings: Settings, refreshHistory: Bool = true) {
         let sourcesChanged = self.settings.enabledProviders != settings.enabledProviders || self.settings.topicsDirectory != settings.topicsDirectory
         if sourcesChanged { endFiling(); generation += 1; terminalTargets = nil; terminalStatusCurrent = false }
         if self.settings.defaultDays != settings.defaultDays { days = settings.defaultDays }
@@ -255,7 +259,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         configureNewProvider()
         shortcutsPopover?.close()
         if panel.isVisible { reload() }
-        if sourcesChanged { refresh() }
+        if sourcesChanged && refreshHistory { refresh() }
     }
     private func updateCompactTopics() {
         let topics = topicCatalog?.topics ?? []
@@ -458,8 +462,14 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             fileScope.isHidden = selected?.cwd == nil || selected?.cwd == topic.folder
             fileScope.toolTip = explicitFolder ? "Show topic files" : "Show session files"
             if explicitFolder, let session = selected { artifactBrowser.show(folder: session.cwd, refresh: refresh) }
-            else if topicScope != nil && !query.isEmpty { artifactBrowser.showSearch(query: query, folders: [topic.folder], topic: topic.name) }
-            else { artifactBrowser.show(folder: topic.folder, refresh: refresh) }
+            else {
+                let folders = topic.artifactFolders(sessions: sessions)
+                if folders.count == 1 && query.isEmpty { artifactBrowser.show(folder: topic.folder, refresh: refresh) }
+                else {
+                    if refresh { artifactBrowser.invalidateSearch() }
+                    artifactBrowser.showSearch(query: query, folders: folders, topic: topic.name)
+                }
+            }
             return
         }
         fileScope.isHidden = query.isEmpty || selected == nil
@@ -492,6 +502,10 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let navigatingSessions = responder === table || inSearch
         let plainArrow = event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
         if let preview {
+            if let reader = preview.textReader {
+                if command, event.keyCode == 3 { reader.findOnPage(); return true }
+                if reader.finding, (responder as? NSTextView)?.isFieldEditor == true { return false }
+            }
             if event.keyCode == 53 || event.keyCode == 49 { closePreview(); return true }
             if event.keyCode == 123 || event.keyCode == 124 {
                 preview.move(event.keyCode == 123 ? -1 : 1); return true
@@ -646,27 +660,40 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         if let topic = selectedTopic { openTopic(topic); return }
         if fresh, topicScope != nil { startTopic(); return }
         guard let s = selected else { return }
+        if !fresh, onFocus?(s) == true { hide(restoreFocus: false); return }
+        if openInternally(fresh ? .new(.fresh(s)) : .resume(s)) { return }
         confirmActivation(s, fresh: fresh, inPicker: true) { [weak self] fresh in self?.activate(s, fresh: fresh) }
     }
-    func resumeFromReport(_ session: Session) {
-        confirmActivation(session, fresh: false, inPicker: false) { [weak self] fresh in
+    private func openInternally(_ request: WorkspaceLaunch) -> Bool {
+        guard settings.defaultTerminalID == nil, let onOpenWorkspace else { return false }
+        let screen = panel.isVisible ? panel.screen : NSScreen.main
+        hide(restoreFocus: false)
+        onOpenWorkspace(request, screen)
+        return true
+    }
+    func resumeFromReport(_ session: Session, completion: ((Bool) -> Void)? = nil) {
+        confirmActivation(session, fresh: false, inPicker: false, offerFresh: completion == nil, onCancel: { completion?(false) }) { [weak self] fresh in
             self?.engine.perform({ service, _ in try service.activate(session, fresh: fresh) }) {
-                if case .failure(let error) = $0 { showError(error) }
+                if case .failure(let error) = $0 { showError(error); completion?(false) }
+                else { completion?(!fresh) }
             }
         }
     }
-    private func confirmActivation(_ s: Session, fresh: Bool, inPicker: Bool, activate: @escaping (Bool) -> Void) {
+    private func confirmActivation(_ s: Session, fresh: Bool, inPicker: Bool, offerFresh: Bool = true, onCancel: (() -> Void)? = nil, activate: @escaping (Bool) -> Void) {
         if s.isLarge && !fresh {
             asking = true
             let alert = NSAlert(); alert.messageText = "Resume a large session?"
-            alert.informativeText = "\(s.turns) prompts\(s.cost.map { " · $\(formattedCost($0)) recorded" } ?? ""). Resuming includes the saved conversation in future prompts. A clean session starts empty in \(shortPath(s.cwd))."
-            alert.addButton(withTitle: "Resume"); alert.addButton(withTitle: "Start clean here"); alert.addButton(withTitle: "Cancel")
+            alert.informativeText = "\(s.turns) prompts\(s.cost.map { " · $\(formattedCost($0)) recorded" } ?? ""). Resuming includes the saved conversation in future prompts."
+            if offerFresh { alert.informativeText += " A clean session starts empty in \(shortPath(s.cwd))." }
+            alert.addButton(withTitle: "Resume")
+            if offerFresh { alert.addButton(withTitle: "Start clean here") }
+            alert.addButton(withTitle: "Cancel")
             alert.buttons.last?.keyEquivalent = "\u{1b}"
             let respond: (NSApplication.ModalResponse) -> Void = { [weak self] response in
                 guard let self else { return }; self.asking = false
                 if response == .alertFirstButtonReturn { activate(false) }
-                else if response == .alertSecondButtonReturn { activate(true) }
-                else if inPicker { self.panel.makeFirstResponder(self.search) }
+                else if offerFresh && response == .alertSecondButtonReturn { activate(true) }
+                else { onCancel?(); if inPicker { self.panel.makeFirstResponder(self.search) } }
             }
             if inPicker { alert.beginSheetModal(for: panel, completionHandler: respond) }
             else { NSApp.activate(ignoringOtherApps: true); respond(alert.runModal()) }
@@ -684,7 +711,9 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         if topicScope != nil { startTopic() } else { newSession() }
     }
     func newSession() {
-        guard !asking, !launching else { return }; launching = true; hide()
+        guard !asking, !launching else { return }
+        if openInternally(.new(.dated(settings.newProvider))) { return }
+        launching = true; hide()
         let preferences = settings
         let cli = AppInstallation.cli.path
         engine.perform({ service, env in try NewSessions(service: service, settings: preferences, environment: env).start(cliPath: cli) }) { [weak self] result in
@@ -771,6 +800,7 @@ extension Popup {
     @objc private func startTopic() {
         guard let topic = topicScope else { return }
         let provider = settings.newProvider
+        if openInternally(.new(.topic(topic, provider))) { return }
         hide()
         engine.perform({ service, _ in try service.startTopic(topic, provider: provider) }) {
             if case .failure(let error) = $0 { showError(error) }
@@ -841,13 +871,7 @@ extension Popup {
         guard !filingBusy, choice != .all else { return }
         filingBusy = true; endFiling(); clearNotice(); updateFooter()
         engine.perform({ service, _ in
-            switch choice {
-            case .all: break
-            case .remove: try service.undoDisplayedFiling(session)
-            case .create(let name): try service.fileFromPicker(session, in: name)
-            case .topic(let topic, _): try service.fileFromPicker(session, in: topic.folder)
-            }
-            return try service.topicLibrary.load()
+            try service.applyTopicChoice(choice, to: session)
         }) { [weak self] result in
             guard let self else { return }; self.filingBusy = false
             switch result {
@@ -860,8 +884,8 @@ extension Popup {
                         if let former = session.topic, updated.topic == nil {
                             self.undoAction = (updated, .topic(former, detail: ""))
                         }
-                    } else if let topic = updated.topic {
-                        self.feedback = "Filed in " + topic.name
+                    } else if updated.topic != nil {
+                        self.feedback = catalog.filingSummary(for: session)
                         self.undoAction = (updated, .remove("Undo filing"))
                     }
                     self.noticeTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in

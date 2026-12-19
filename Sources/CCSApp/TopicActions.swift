@@ -124,6 +124,16 @@ final class TopicActions: NSButton {
 }
 
 extension SessionService {
+    func applyTopicChoice(_ choice: PickerTopics.Choice, to session: Session) throws -> TopicCatalog {
+        switch choice {
+        case .all: break
+        case .remove: try undoDisplayedFiling(session)
+        case .create(let name): try fileFromPicker(session, in: name)
+        case .topic(let topic, _): try fileFromPicker(session, in: topic.folder)
+        }
+        return try topicLibrary.load()
+    }
+
     func fileFromPicker(_ session: Session, in name: String) throws {
         let current = try filingSession(key: session.key)
         guard current.topic == session.topic else { throw CCSError.message("This session’s topic changed. Choose it again.") }

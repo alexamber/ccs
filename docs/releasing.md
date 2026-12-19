@@ -21,6 +21,20 @@ Development outputs carry `-development` in their filenames and default to ad-ho
 signatures. Setting `CCS_SIGN_IDENTITY` signs them with that identity but does not
 notarize them. Do not present them as notarized public releases.
 
+After an ad-hoc development build, run
+`CCS_SIGN_IDENTITY=- python3 scripts/check-update.py` to check a local update,
+the already-current result and rejection of an altered archive. The test
+uses disposable copies. Repeat with the release identity and signed bundle
+for the hardened runtime check before publication.
+
+## Workspace checks for 2.0
+
+- For timeline changes use `bash scripts/dev.sh timeline`. Use `rerun` for an unchanged binary. Use `bash scripts/dev.sh workspace` for terminal, focus, history, file review and navigation changes. `bash scripts/dev.sh app` builds a host-only debug app for UI iteration.
+- Before packaging, run `swift test -c release` on an unlocked desktop. Set `CCS_TEST_REPORT_CODEX` to an absolute Codex CLI path to include the offline integration fixture. Run the [scroll and refresh benchmarks](workspace-performance.md) separately from other CPU-intensive builds. Run the opt-in Spaces tests separately as described below.
+- Test an upgrade from 1.7.1 with Automatic and with Apple Terminal selected. Check that picker launches use the expected destination and that existing tabs remain discoverable. Close one session with ⌘W and a different window with ⇧⌘W. Quit and reopen. Only the latter should restore. Verify ⇧⌘T recovers the first.
+- Resize a short and a long conversation. Check the last status line, typing after scroll, timeline jumps and return to live output. Repeat with `CCS_DISABLE_METAL=1` for the fallback renderer. Select a source passage, add a comment, jump back from the list and check the next prompt in a disposable session.
+- A full package starts in a fresh bundle. Check both architecture slices, the bundled CLI version, SwiftTerm and Sparkle licenses, DMG integrity and archive hashes. Exercise an Intel Mac before declaring Intel runtime compatibility verified. Keep the public cask and download link on the last published version until the signed artifacts are available.
+
 ## Signing prerequisites
 
 1. Sign into the paid Apple Developer team in Xcode Settings → Accounts.
@@ -181,6 +195,25 @@ Claude/Codex versions and build number. Avoid testing with unsaved work at risk.
     Clicking a notice focuses that session. Mute both alert types: statuses still
     update, notices clear, and unmuting does not replay old events. Test both
     providers; existing Claude clients may need to reload their hook configuration.
+
+11. **Embedded report workspace.** Open a local HTML report. Verify a single
+    movable, resizable CCS window contains the report and its session chooser.
+    Start or select a conversation, type into the embedded terminal, drag the
+    divider, change artifacts, and take the window full screen. Verify the input
+    draft and terminal process survive switching away and reopening the report
+    while CCS is running. Check a saved session, a live shared-server Codex
+    thread, and a background Claude session. An interactive Claude session in
+    another terminal should offer the handoff instruction. Check that opening and
+    closing the workspace does not reposition external terminal windows.
+    On a Mac with two ordinary desktops, run
+    `CCS_TEST_REPORT_SPACES=1 swift test --filter ReportSpacesTests`.
+    The desktop shortcut test needs permission for the runner to post keyboard events.
+    To exercise a real Codex client, set `CCS_TEST_REPORT_CODEX` to the absolute
+    path of the Codex executable and run `swift test --filter ReportCodexIntegrationTests`.
+    This starts a temporary local server with an offline test provider.
+    Exercise both **Codex transcript** choices. In **Fold commands**, check
+    scrolling and saved messages in the inline reader. In **Scrollback**,
+    check direct jumps to retained rows and prompt alignment after a resize.
 
 Cases 3, 5 and 6 are particularly important: unit tests do not prove live provider
 identity, macOS Space behavior, or real privacy-permission recovery.

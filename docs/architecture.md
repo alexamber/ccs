@@ -6,7 +6,7 @@ defines the build in `Package.swift`; macOS 14 is the minimum supported version.
 | Component | Responsibility |
 | --- | --- |
 | `Sources/CCSCore` | Session indexing, live status, Terminal activation, dated folders, settings, app discovery and CLI installation |
-| `Sources/CCSApp` | AppKit picker, compact Settings, menu bar, global shortcut and transient UI dismissal |
+| `Sources/CCSApp` | AppKit workspace, SwiftTerm terminals, file previews, picker, Settings, menu bar and shortcuts |
 | `Sources/CCSCLI` | Argument parsing, text/JSON commands and terminal picker |
 | `Sources/CTerminal` | Small ncurses bridge for terminal input and drawing |
 | `macOS` | Bundle metadata, Apple-events entitlement and icon generator |
@@ -21,7 +21,9 @@ and history refreshes. Each queue owns its RPC connection; UI callbacks return t
 the main queue. Abandoned-folder cleanup runs in a separate CLI helper. The CLI calls the same core directly. Both use the same settings
 and metadata cache; neither executable depends on Hammerspoon or Python.
 
-The picker preloads history at startup and retains its latest snapshot in memory.
+A normal workspace launch defers picker history until it is needed. Login and
+provider-specific launches can start a refresh immediately. The picker retains
+its latest snapshot in memory.
 Reopening immediately displays searchable rows while refreshing in the background;
 closing the picker does not discard an in-flight result. Provider changes invalidate
 older requests. No periodic history refresh runs while hidden, and activation still checks
@@ -33,7 +35,37 @@ live state prevents Claude resume. Existing Terminal tabs are matched by process
 commands are passed as quoted arguments to AppleScript rather than interpolated
 into AppleScript source.
 
-Both executables route terminal operations through `TerminalRegistry`. To support
+## Embedded sessions
+
+`ReportDeskRegistry` coordinates windows. `ReportSessionStore` owns the running
+clients and reserves provider and session IDs during launch. Closing a window
+detaches the view. Closing the terminal stops its client and records the session
+in recently closed history. `WorkspaceSessionHistory` stores identifiers and
+focus order across launches. Drafts and pending review comments stay in memory.
+
+`ReportEmbeddedTerminal` owns a SwiftTerm PTY. The first window attachment
+attempts Metal rendering and falls back to Core Graphics. During scrolling,
+SwiftTerm draws the native text while CCS defers transcript styling. At a live
+inline prompt, CCS aligns the final occupied row with the footer without changing
+the PTY dimensions. Embedded Codex starts in its alternate screen by default
+so it can group running commands and fold completed activity. Codex handles
+scroll events in that mode. The Scrollback setting selects inline mode instead.
+Both choices apply only to new or resumed internal clients.
+
+The strip and timeline list share an index of terminal rows
+and saved turns. The reader incrementally processes complete transcript lines
+while navigation is visible. Selecting a turn scrolls the terminal or opens
+the inline reader for messages without retained rows, including all saved
+turns in the alternate screen. Only expanding the list changes the
+terminal width. See [measurements](workspace-performance.md).
+
+`WorkspaceBrowser` switches between topics, artifacts and the directory tree.
+The file viewer reads large text in pages. Each running session owns its review
+notes. Only checked notes enter the next eligible prompt, via bracketed paste.
+
+## External terminals
+
+Both executables route external terminal operations through `TerminalRegistry`. To support
 another macOS terminal, implement `TerminalAdapter` and register it in
 `TerminalRegistry.system`. Launch Services discovers installed registered apps by
 bundle ID. Registration order determines the automatic launch preference. An
@@ -72,8 +104,8 @@ There is at most one tab read and one metadata lookup in flight; generation chec
 discard results after a tab/app switch or settings change. A nonactivating
 panel stays as a compact persistent unicorn. Hovering it for 120 ms reveals the
 name without keyboard focus or file discovery; leaving collapses it immediately.
-Clicking expands a searchable file selector and
-allows keyboard focus; resigning key collapses it. All phases retain the same
+Clicking shows active sessions. Right-clicking an identified Terminal session
+opens its searchable file selector. Losing keyboard focus collapses it. All phases retain the same
 saved draggable anchor (initially near the upper-right of the display). A nonblocking 180 ms AppKit animation interpolates
 the frame and corner radius; interrupted transitions begin from the current frame.
 The unicorn mark remains visible throughout. The expanded selector fits up to five

@@ -12,6 +12,52 @@ final class SessionOverviewTests: XCTestCase {
     private func snapshot(_ targets: [TerminalSwitchTarget]) -> TerminalActivitySnapshot {
         TerminalActivitySnapshot(context: TerminalSwitchContext(targets: targets, currentKey: nil))
     }
+    func testDoubleClickOpensTopRankedSessionAfterLauncherExpands() throws {
+        _ = NSApplication.shared
+        let popup = TerminalSessionPopup(), menu = SessionOverview()
+        popup.configureFloating(enabled: true, allSpaces: true)
+        defer { menu.close(); popup.hide() }
+        let data = snapshot([target("new", time: 20), target("attention", status: "waiting", time: 2)])
+        var opened = [String]()
+        menu.onSelect = { target, _ in opened.append(target.key) }
+        popup.onShowSessions = { _ = menu.show(anchor: $0, cached: data) }
+        popup.onQuickFocus = { menu.openFirst() }
+        let panel = popup.panel
+        let point = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
+        for count in 1...2 {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: panel.convertPoint(fromScreen: point),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: count, clickCount: count, pressure: 1))
+                NSApp.sendEvent(event)
+            }
+            if count == 1 {
+                XCTAssertTrue(menu.isShown)
+                XCTAssertTrue(opened.isEmpty)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            }
+        }
+        XCTAssertEqual(opened, ["codex:attention"])
+        XCTAssertFalse(menu.isShown)
+    }
+
+    func testQuickFocusWaitsForFirstLoadAndCancelsOnDismissal() {
+        _ = NSApplication.shared
+        let popup = TerminalSessionPopup(), menu = SessionOverview()
+        popup.configureFloating(enabled: true, allSpaces: true)
+        defer { menu.close(); popup.hide() }
+        var opened = [String]()
+        menu.onSelect = { target, _ in opened.append(target.key) }
+        let generation = menu.show(anchor: popup.panel.contentView!)
+        menu.openFirst()
+        menu.supply(snapshot([target("active")]), finished: [], generation: generation)
+        XCTAssertEqual(opened, ["codex:active"])
+        let cancelled = menu.show(anchor: popup.panel.contentView!)
+        menu.openFirst()
+        menu.close()
+        menu.supply(snapshot([target("late")]), finished: [], generation: cancelled)
+        XCTAssertEqual(opened, ["codex:active"])
+    }
     func testRecentSnapshotIsImmediateAndQuickReopensDoNotRepeatTheRead() {
         var clock = Date(), completions = [(SessionUpdateMonitor.ResultType) -> Void](), receipts = 0
         let monitor = SessionUpdateMonitor(load: { completions.append($0) }, receive: { _ in receipts += 1 }, now: { clock })

@@ -4,7 +4,7 @@ import Foundation
 struct AppleTerminalAdapter: TerminalAdapter {
     static let id = "com.apple.Terminal"
     let bundleID = id
-    let name = "Terminal"
+    let name = "Apple Terminal"
     let runner: CommandRunner
 
     func frontTab() -> TerminalTabSnapshot? {
@@ -101,7 +101,7 @@ struct AppleTerminalAdapter: TerminalAdapter {
       set w to front window
       set device to tty of selected tab of w
       set edges to bounds of w
-      return device & linefeed & (item 1 of edges as text) & linefeed & (item 2 of edges as text) & linefeed & (item 3 of edges as text) & linefeed & (item 4 of edges as text) & linefeed & (custom title of selected tab of w)
+      return "window:" & (id of w as text) & linefeed & device & linefeed & (item 1 of edges as text) & linefeed & (item 2 of edges as text) & linefeed & (item 3 of edges as text) & linefeed & (item 4 of edges as text) & linefeed & (custom title of selected tab of w)
     end tell
     """
     public static let selectedTTYScript = """
@@ -193,8 +193,14 @@ struct AppleTerminalAdapter: TerminalAdapter {
 
 extension TerminalTabSnapshot {
     public init?(output: String, windowID: Int32? = nil) {
-        self.windowID = windowID
-        let lines = output.split(maxSplits: 5, whereSeparator: \.isNewline).map(String.init)
+        var body = output[...]
+        if body.hasPrefix("window:") {
+            guard let newline = body.firstIndex(of: "\n"),
+                  let id = Int32(body[..<newline].dropFirst(7)) else { return nil }
+            self.windowID = id
+            body = body[body.index(after: newline)...]
+        } else { self.windowID = windowID }
+        let lines = body.split(maxSplits: 5, whereSeparator: \.isNewline).map(String.init)
         guard lines.count >= 5, lines[0].hasPrefix("/dev/tty") else { return nil }
         let edges = lines[1...4].compactMap(Double.init)
         guard edges.count == 4, edges.allSatisfy(\.isFinite),

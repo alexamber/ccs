@@ -1,0 +1,235 @@
+import AppKit
+import Quartz
+import XCTest
+import CCSCore
+@testable import CCSApp
+
+final class TextArtifactPreviewTests: XCTestCase {
+    func testBoundariesAndReplacement() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        defer { try? FileManager.default.removeItem(at: path) }
+        for encoding in [String.Encoding.utf8, .utf16LittleEndian, .utf16BigEndian] {
+            let count = TextArtifactPage.capacity / (encoding == .utf8 ? 1 : 2) - 1
+            let value = String(repeating: "x", count: count) + "📎end"
+            var data = Data()
+            if encoding == .utf16LittleEndian { data.append(contentsOf: [0xff, 0xfe]) }
+            if encoding == .utf16BigEndian { data.append(contentsOf: [0xfe, 0xff]) }
+            data.append(try XCTUnwrap(value.data(using: encoding)))
+            try data.write(to: path)
+            let first = try TextArtifactPage.read(path, page: 0), last = try TextArtifactPage.read(path, page: .max)
+            XCTAssertEqual(first.text + last.text, value)
+            XCTAssertEqual(last.index, 1)
+        }
+        try Data().write(to: path)
+        XCTAssertEqual(try TextArtifactPage.read(path, page: .max).text, "")
+        try FileManager.default.removeItem(at: path)
+        try FileManager.default.createSymbolicLink(atPath: path.path, withDestinationPath: "/dev/zero")
+        XCTAssertThrowsError(try TextArtifactPage.read(path, page: 0))
+    }
+
+    func testMarkdownIsStyledSelectableAndSearchable() throws {
+        _ = NSApplication.shared
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MD")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = "# Heading\nA **strong** word and some `code`."
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        let content = ArtifactDocumentPreview()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = content; window.orderBack(nil)
+        defer { window.close() }
+        content.show(url)
+        let reader = try XCTUnwrap(content.reader)
+        let scroll = try XCTUnwrap(reader.subviews.compactMap { $0 as? NSScrollView }.first)
+        let view = try XCTUnwrap(scroll.documentView as? NSTextView)
+        let deadline = Date().addingTimeInterval(4)
+        while view.string.isEmpty && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(view.string, "Heading\nA strong word and some code.")
+        XCTAssertFalse(view.isEditable)
+        XCTAssertTrue(view.isSelectable)
+        let storage = try XCTUnwrap(view.textStorage)
+        let heading = try XCTUnwrap(storage.attribute(.font, at: 2, effectiveRange: nil) as? NSFont)
+        let body = try XCTUnwrap(storage.attribute(.font, at: 10, effectiveRange: nil) as? NSFont)
+        XCTAssertGreaterThan(heading.pointSize, body.pointSize)
+        let format = try XCTUnwrap(reader.subviews.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews).compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews).compactMap { $0 as? NSSegmentedControl }.first)
+        format.selectedSegment = 1
+        XCTAssertTrue(format.sendAction(format.action!, to: format.target))
+        while view.string != source && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(view.string, source)
+        reader.findOnPage()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        XCTAssertTrue(reader.finding)
+        XCTAssertTrue(ArtifactDocumentPreview.supportedExtensions.isSuperset(of: ["md", "txt", "json", "log", "csv", "pdf"]))
+    }
+
+    func testMarkdownBlocksAndTopicLinks() throws {
+        let base = URL(fileURLWithPath: "/tmp/example", isDirectory: true)
+        let source = """
+        # Decisions
+
+        1. Read [brief](notes/BRIEF.md)
+        2. Compare **options**
+
+        ```swift
+        let plan = 2
+        ```
+        """
+        let rendered = try MarkdownArtifact.render(source, base: base)
+        XCTAssertTrue(rendered.string.hasPrefix("Decisions\n1. Read brief\n2. Compare options"))
+        XCTAssertTrue(rendered.string.contains("let plan = 2"))
+        XCTAssertFalse(rendered.string.contains("```"))
+        let text = rendered.string as NSString
+        let link = rendered.attribute(.link, at: text.range(of: "brief").location, effectiveRange: nil) as? URL
+        XCTAssertEqual(link?.path, "/tmp/example/notes/BRIEF.md")
+    }
+
+    func testLargeMarkdownKeepsCodeRowsTablesAndWordSeparatorsAcrossWindows() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let nominal = 64 * 1024
+        let lead = String(repeating: "Notes.\n\n", count: (nominal - 448) / 8)
+        let tail = String(repeating: "More notes.\n\n", count: 22_000)
+        for block in ["```swift\n" + String(repeating: "let value = 12\n", count: 600) + "```\n",
+                      "| Item | Count |\n| --- | --- |\n" + String(repeating: "| Value | 12 |\n", count: 600),
+                      String(repeating: "next word ", count: 700) + "\n"] {
+            try (lead + block + "\n" + tail).write(to: file, atomically: true, encoding: .utf8)
+            let source = try TextArtifactPage.Source(file, singleSmallDocument: true)
+            let a = try source.renderMarkdown(source.read(0), base: nil)
+            let b = try source.renderMarkdown(source.read(1), base: nil)
+            let joined = a.string + b.string
+            if block.hasPrefix("```") {
+                XCTAssertEqual(joined.components(separatedBy: "let value = 12").count - 1, 600)
+                XCTAssertFalse(joined.contains("12let"))
+                let font = try XCTUnwrap(b.attribute(.font, at: 1, effectiveRange: nil) as? NSFont)
+                XCTAssertTrue(font.fontDescriptor.symbolicTraits.contains(.monoSpace))
+            } else if block.hasPrefix("|") {
+                XCTAssertEqual(joined.components(separatedBy: "Value").count - 1, 600)
+                let style = try XCTUnwrap(b.attribute(.paragraphStyle, at: 1, effectiveRange: nil) as? NSParagraphStyle)
+                XCTAssertTrue(style.textBlocks.contains { $0 is NSTextTableBlock })
+            } else {
+                XCTAssertFalse(joined.contains("wordnext"))
+                XCTAssertEqual(joined.components(separatedBy: "next word").count - 1, 700)
+            }
+        }
+    }
+
+    func testContinuousScrollAndWholeFileFindAcrossBufferBoundaries() throws {
+        _ = NSApplication.shared
+        let capacity = TextArtifactPage.capacity
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var bytes = Data(String(repeating: "line of searchable text\n", count: 8000).utf8)
+        let query = "UNIQUE match"
+        bytes.replaceSubrange((capacity * 6 - 4)..<(capacity * 6 - 4 + query.utf8.count), with: query.utf8)
+        try bytes.write(to: file)
+        let reader = TextArtifactPreview()
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.contentView = reader; panel.orderBack(nil)
+        defer { panel.close() }
+        func wait(_ condition: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(6)
+            while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+            return condition()
+        }
+        let scroll = try XCTUnwrap(reader.subviews.compactMap { $0 as? NSScrollView }.first)
+        let body = try XCTUnwrap(scroll.documentView as? NSTextView)
+        reader.show(file)
+        XCTAssertTrue(wait { body.string.utf8.count == 2 * capacity })
+        let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -180, wheel2: 0, wheel3: 0).flatMap { NSEvent(cgEvent: $0) })
+        let firstY = body.visibleRect.minY
+        scroll.scrollWheel(with: event)
+        XCTAssertTrue(wait { body.visibleRect.minY > firstY })
+        body.scrollToEndOfDocument(nil)
+        XCTAssertTrue(wait { body.string.utf8.count == 3 * capacity })
+        XCTAssertFalse(body.string.contains(query))
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        reader.findOnPage()
+        let field = try XCTUnwrap(descendants(reader).compactMap { $0 as? NSSearchField }.first)
+        field.stringValue = query.lowercased()
+        reader.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        func selected() -> String { (body.string as NSString).substring(with: body.selectedRange()) }
+        XCTAssertTrue(wait { selected() == query })
+        XCTAssertLessThanOrEqual(body.string.utf8.count, 3 * capacity)
+        reader.find(previous: true)
+        XCTAssertTrue(wait { selected() == query })
+        let longQuery = String(decoding: bytes[(capacity * 6 - 4)..<(capacity * 8 + 4)], as: UTF8.self)
+        field.stringValue = longQuery
+        reader.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        XCTAssertTrue(wait { selected().hasPrefix(query) && selected().utf16.count > query.count })
+        field.stringValue = "absentword"
+        reader.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        XCTAssertTrue(wait { descendants(reader).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No matches" } })
+    }
+
+    func testOneGiBPreviewAndRapidSwitch() throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let big = folder.appendingPathComponent("Long.TXT"), small = folder.appendingPathComponent("Other.txt")
+        try Data(repeating: 65, count: TextArtifactPage.capacity + 4).write(to: big)
+        let handle = try FileHandle(forWritingTo: big)
+        let size: UInt64 = 1024 * 1024 * 1024
+        try handle.seek(toOffset: size - 4)
+        try handle.write(contentsOf: Data("TAIL".utf8))
+        try handle.close()
+        try Data("Different artifact".utf8).write(to: small)
+        let files = [big, small].map { SessionArtifact(url: $0, relativePath: $0.lastPathComponent, modifiedAt: Date()) }
+        let start = ProcessInfo.processInfo.systemUptime
+        let preview = FilePreview(files: files, index: 0)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = preview
+        window.orderBack(nil)
+        defer { window.close() }
+        func views(_ parent: NSView) -> [NSView] { [parent] + parent.subviews.flatMap(views) }
+        let text = try XCTUnwrap(views(preview).compactMap { $0 as? NSTextView }.first)
+        func wait(_ condition: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(4)
+            while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            return condition()
+        }
+        XCTAssertTrue(wait { text.string.hasPrefix("AAAA") })
+        XCTAssertLessThanOrEqual(text.string.utf8.count, 3 * TextArtifactPage.capacity)
+        XCTAssertFalse(views(preview).contains { $0 is QLPreviewView })
+        let elapsed = ProcessInfo.processInfo.systemUptime - start
+        let bigReader = try XCTUnwrap(preview.textReader)
+        bigReader.findOnPage()
+        let field = try XCTUnwrap(views(bigReader).compactMap { $0 as? NSSearchField }.first)
+        field.stringValue = "tail"
+        bigReader.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        XCTAssertTrue(wait { (text.string as NSString).substring(with: text.selectedRange()) == "TAIL" })
+        let end = try XCTUnwrap(views(preview).compactMap { $0 as? NSScroller }.first { $0.accessibilityLabel() == "Document position" })
+        end.doubleValue = 1
+        XCTAssertTrue(end.sendAction(end.action!, to: end.target))
+        XCTAssertTrue(wait { text.string.hasSuffix("TAIL") })
+        XCTAssertLessThanOrEqual(text.string.utf8.count, 3 * TextArtifactPage.capacity)
+        print("1 GiB TXT first page including window creation: \(String(format: "%.3f", elapsed)) s; displayed \(text.string.utf8.count) bytes")
+        preview.move(1); preview.move(-1); preview.move(1)
+        let selected = try XCTUnwrap(views(preview).compactMap { $0 as? NSTextView }.first)
+        XCTAssertTrue(wait { selected.string == "Different artifact" })
+
+        let env = ["HOME": folder.path, "PATH": folder.path]
+        let desk = ReportDesk(engine: Engine(environment: { env }, makeService: { e in
+            SessionService(runner: { _, _, _, _ in CommandResult(code: 1) }, codex: CodexProvider(environment: e), environment: e)
+        }))
+        let workspaceStart = ProcessInfo.processInfo.systemUptime
+        XCTAssertTrue(desk.open(big, nearby: [small]))
+        let deskWindow = try XCTUnwrap(NSApp.windows.first { $0.title == big.lastPathComponent })
+        defer { deskWindow.close() }
+        let root = try XCTUnwrap(deskWindow.contentView)
+        let pageView = try XCTUnwrap(views(root).compactMap { $0 as? TextArtifactPreview }.first)
+        let body = try XCTUnwrap(views(pageView).compactMap { $0 as? NSTextView }.first)
+        XCTAssertTrue(wait { body.string.hasPrefix("AAAA") })
+        XCTAssertLessThanOrEqual(body.string.utf8.count, 3 * TextArtifactPage.capacity)
+        XCTAssertFalse(views(root).contains { $0 is QLPreviewView })
+        print("1 GiB TXT workspace first page: \(String(format: "%.3f", ProcessInfo.processInfo.systemUptime - workspaceStart)) s")
+        desk.toggleArtifact()
+        XCTAssertFalse(desk.artifactVisible)
+        XCTAssertTrue(desk.open(small, nearby: [big]))
+        let switched = try XCTUnwrap(views(root).compactMap { $0 as? TextArtifactPreview }.first)
+        let newBody = try XCTUnwrap(views(switched).compactMap { $0 as? NSTextView }.first)
+        XCTAssertTrue(wait { newBody.string == "Different artifact" })
+    }
+}

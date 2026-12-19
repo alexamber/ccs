@@ -90,6 +90,7 @@ final class TopicTests: XCTestCase {
             guard case .joined = try service.joinTopic(topic, session: session) else { return XCTFail("Expected immediate filing") }
             let catalog = try TopicLibrary(environment: env).load()
             XCTAssertEqual(catalog.applying(to: session).cwd, destination.path)
+            XCTAssertEqual(catalog.filingSummary(for: session), "Moved folder to " + topic.name)
             XCTAssertEqual(catalog.topic(for: session), topic)
             XCTAssertEqual(WorkspaceIdentity(destination.path), original)
             XCTAssertNil(WorkspaceIdentity(quick.path))
@@ -108,6 +109,7 @@ final class TopicTests: XCTestCase {
         live = #"[{"sessionId":"test","status":"busy"}]"#
         guard case .waiting = try service.joinTopic(topic, session: session) else { return XCTFail("Should wait") }
         XCTAssertEqual(try service.topicLibrary.load().pendingKeys, [session.key])
+        XCTAssertEqual(try service.topicLibrary.load().filingSummary(for: session), "Waiting for the current Claude turn.")
         XCTAssertNotNil(WorkspaceIdentity(quick.path))
         let destination = URL(fileURLWithPath: topic.folder).appendingPathComponent(quick.lastPathComponent)
         try FileManager.default.moveItem(at: quick, to: destination)
@@ -127,6 +129,7 @@ final class TopicTests: XCTestCase {
         XCTAssertEqual(catalog.applying(to: session).cwd, session.cwd)
         XCTAssertEqual(catalog.topic(for: session), topic)
         XCTAssertNil(catalog.topic(for: Session(id: "other", cwd: session.cwd)))
+        XCTAssertEqual(catalog.filingSummary(for: session), "Linked to " + topic.name + " · Folder unchanged")
         XCTAssertNotNil(WorkspaceIdentity(quick.path))
     }
 

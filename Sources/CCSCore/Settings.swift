@@ -29,12 +29,33 @@ public enum UnicornSize: String, CaseIterable, Codable {
     }
 }
 
+public enum TerminalPromptStyle: String, CaseIterable {
+    case plain, colors, uni
+}
+
+package enum CodexTranscript: String, CaseIterable {
+    case folded, scrollback
+}
+
 public struct Settings: Codable, Equatable {
     public var defaultDays = 7
     public var folders = false
     public var topicsDirectory: String?
     public var newDirectory = "~/ccs-sessions"
+    /// An explicit external adapter overrides the native picker's internal terminal.
+    /// The standalone CLI always uses an external adapter (first installed if nil).
     public var defaultTerminalID: String?
+    public var terminalBackground: String?
+    private var storedCodexTranscript: String?
+    package var codexTranscript: CodexTranscript {
+        get { storedCodexTranscript.flatMap(CodexTranscript.init(rawValue:)) ?? .folded }
+        set { storedCodexTranscript = newValue.rawValue }
+    }
+    private var storedTerminalPrompt: String?
+    public var terminalPrompt: TerminalPromptStyle {
+        get { storedTerminalPrompt.flatMap(TerminalPromptStyle.init(rawValue:)) ?? .uni }
+        set { storedTerminalPrompt = newValue.rawValue }
+    }
     public var cleanup = true
     public var hotkeyCode: UInt32 = 49 // Space
     public var hotkeyModifiers: UInt32 = 2048 // Carbon optionKey
@@ -51,10 +72,12 @@ public struct Settings: Codable, Equatable {
     private var storedNotificationSound: Bool?
     private var storedNotificationWiggle: Bool?
     private enum CodingKeys: String, CodingKey {
-        case topicsDirectory, defaultTerminalID, defaultDays, folders, newDirectory, cleanup, hotkeyCode, hotkeyModifiers, hotkeyLabel
+        case topicsDirectory, defaultTerminalID, terminalBackground, defaultDays, folders, newDirectory, cleanup, hotkeyCode, hotkeyModifiers, hotkeyLabel
         case storedNewProvider = "newProvider", storedProviderFilter = "providerFilter"
         case storedEnabledProviders = "enabledProviders"
         case storedTerminalPopups = "terminalPopups"
+        case storedCodexTranscript = "codexTranscript"
+        case storedTerminalPrompt = "terminalPrompt"
         case storedUnicornSize = "unicornSize"
         case storedUnicornAllSpaces = "unicornAllSpaces", storedNotifyAttention = "notifyAttention"
         case storedNotifyCompletion = "notifyCompletion", storedNotificationBubble = "notificationBubble"

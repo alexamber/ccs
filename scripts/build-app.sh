@@ -14,18 +14,36 @@ if [ "$mode" = --release ]; then
     : "${CCS_NOTARY_PROFILE:?Set CCS_NOTARY_PROFILE to a notarytool keychain profile}"
     case "$identity" in 'Developer ID Application:'*) ;; *) printf 'Release signing requires a Developer ID Application identity.\n' >&2; exit 1 ;; esac
 fi
-args=(--configuration release --scratch-path "$PWD/.build" --cache-path "$PWD/.build/cache" --config-path "$PWD/.build/config" --security-path "$PWD/.build/security")
-for arch in ${CCS_BUILD_ARCHS:-arm64 x86_64}; do
-    case "$arch" in arm64|x86_64) ;; *) printf 'Unsupported architecture: %s\n' "$arch" >&2; exit 2 ;; esac
-    args+=(--arch "$arch")
-done
-swift build "${args[@]}" --product CCSApp
-swift build "${args[@]}" --product ccs
+if [ "$mode" = --development ] && [ "$app_only" = --app-only ] && [ "${CCS_DEV_QUICK:-}" = 1 ]; then
+    # Reuse the host-architecture debug products compiled by swift test.
+    args=(--configuration debug)
+    swift build "${args[@]}"
+else
+    args=(--configuration release --scratch-path "$PWD/.build" --cache-path "$PWD/.build/cache" --config-path "$PWD/.build/config" --security-path "$PWD/.build/security")
+    for arch in ${CCS_BUILD_ARCHS:-arm64 x86_64}; do
+        case "$arch" in arm64|x86_64) ;; *) printf 'Unsupported architecture: %s\n' "$arch" >&2; exit 2 ;; esac
+        args+=(--arch "$arch")
+    done
+    swift build "${args[@]}"
+fi
 bin=$(swift build "${args[@]}" --show-bin-path)
 sparkle="$PWD/.build/artifacts/sparkle/Sparkle"
 app="$PWD/build/CCS.app"
 if [ "$mode" = --development ] && [ "$app_only" = --app-only ]; then
     app="${CCS_DEVELOPMENT_APP_PATH:-$app}"
+elif [ -z "$app_only" ]; then
+    # Stage full builds in an empty bundle. Re-signing over a previous release
+    # can carry old resources or a stapled notarization ticket into the DMG.
+    mkdir -p build
+    stage=$(mktemp -d "$PWD/build/dmg-stage.XXXXXX")
+    cleanup_stage() {
+        if [ -e "$stage/previous.app" ] && [ ! -e "$PWD/build/CCS.app" ]; then
+            mv "$stage/previous.app" "$PWD/build/CCS.app" || return 1
+        fi
+        rm -rf "$stage"
+    }
+    trap cleanup_stage EXIT
+    app="$stage/CCS.app"
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks" "$PWD/dist" "$PWD/.build/module-cache"
 install -m 755 "$bin/CCSApp" "$app/Contents/MacOS/CCSApp"
@@ -34,6 +52,7 @@ framework="$app/Contents/Frameworks/Sparkle.framework"
 rm -rf "$framework"
 ditto "$sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$framework"
 cp "$sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE"
+install -m 644 "$PWD/.build/checkouts/SwiftTerm/LICENSE" "$app/Contents/Resources/SwiftTerm-LICENSE"
 # SwiftPM embeds its local product directory as a runtime search path. Packaged
 # executables should resolve frameworks only from the bundle and macOS.
 for executable in "$app/Contents/MacOS/"*; do
@@ -68,9 +87,13 @@ if [ -n "${CCS_DONATION_URL:-}" ]; then
     case "$CCS_DONATION_URL" in https://*) ;; *) printf 'CCS_DONATION_URL must use HTTPS.\n' >&2; exit 2 ;; esac
     /usr/bin/plutil -insert CCSDonationURL -string "$CCS_DONATION_URL" "$app/Contents/Info.plist"
 fi
-xcrun swiftc -module-cache-path "$PWD/.build/module-cache" macOS/Icon.swift -o build/ccs-icon-generator
-build/ccs-icon-generator build/CCS.iconset Sources/CCSApp/Resources/Unicorn.png
-iconutil -c icns build/CCS.iconset -o "$app/Contents/Resources/CCS.icns"
+icon="$app/Contents/Resources/CCS.icns"
+if [ "$mode" != --development ] || [ "$app_only" != --app-only ] || [ "${CCS_DEV_QUICK:-}" != 1 ] ||
+   [ ! -s "$icon" ] || [ macOS/Icon.swift -nt "$icon" ] || [ Sources/CCSApp/Resources/Unicorn.png -nt "$icon" ]; then
+    xcrun swiftc -module-cache-path "$PWD/.build/module-cache" macOS/Icon.swift -o build/ccs-icon-generator
+    build/ccs-icon-generator build/CCS.iconset Sources/CCSApp/Resources/Unicorn.png
+    iconutil -c icns build/CCS.iconset -o "$icon"
+fi
 sign=(--force --sign "$identity")
 if [ "$identity" != - ]; then sign+=(--options runtime); fi
 if [ "$identity" != - ]; then sign+=(--timestamp); fi
@@ -84,6 +107,10 @@ codesign "${sign[@]}" --entitlements macOS/CCS.entitlements "$app/Contents/MacOS
 codesign "${sign[@]}" --entitlements macOS/CCS.entitlements "$app"
 codesign --verify --deep --strict "$app"
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
+if [ "$("$app/Contents/MacOS/ccs" --version)" != "ccs $version" ]; then
+    printf 'Bundled CLI version does not match the app.\n' >&2
+    exit 1
+fi
 if [ "$mode" = --release ]; then
     ditto -c -k --keepParent "$app" build/CCS-notarization.zip
     xcrun notarytool submit build/CCS-notarization.zip --keychain-profile "$CCS_NOTARY_PROFILE" --wait
@@ -94,16 +121,15 @@ else
     suffix="-development"
 fi
 if [ "$app_only" = --app-only ]; then printf 'Built app: %s\n' "$app"; exit 0; fi
-stage=$(mktemp -d "$PWD/build/dmg-stage.XXXXXX")
-trap 'rm -rf "$stage"' EXIT
-ditto "$app" "$stage/CCS.app"
 ln -s /Applications "$stage/Applications"
 cat > "$stage/Read Me.txt" <<'TEXT'
 Drag CCS.app into Applications, then open it.
 CCS lives in the menu bar. Option-Space opens the session picker.
 Press Option-Space again to start a new session in a dated folder.
 To install the terminal picker, choose Install Command-Line Tool from CCS's menu.
-Claude Code or Codex, and Terminal.app, are required. No Python or Hammerspoon is needed.
+Install Claude Code or Codex before starting a session.
+New sessions open inside CCS. Choose Apple Terminal in Settings > Picker to switch.
+CCS reopens saved conversations after you quit. Unsent input and comments are discarded.
 TEXT
 artifact="$PWD/dist/CCS-$version-macos-universal$suffix"
 hdiutil create -volname CCS -srcfolder "$stage" -ov -format UDZO "$artifact.dmg"
@@ -127,5 +153,9 @@ if [ "$mode" = --release ]; then
     files+=(appcast.xml)
 fi
 (cd dist; shasum -a 256 "${files[@]}" > "$artifact_name.sha256")
+# Replace the local build only after all packaging checks have passed.
+if [ -e "$PWD/build/CCS.app" ]; then mv "$PWD/build/CCS.app" "$stage/previous.app"; fi
+mv "$app" "$PWD/build/CCS.app"
+app="$PWD/build/CCS.app"
 printf 'Built app: %s\nDMG: %s.dmg\nZIP: %s.zip\n' "$app" "$artifact" "$artifact"
 if [ "$mode" = --development ]; then printf 'Development build: ad-hoc signed, not notarized for public distribution.\n'; fi

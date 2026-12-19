@@ -30,7 +30,7 @@ extension SessionService {
         try openTerminal("cd \(shellQuote(topic.folder)) && \(command)", title: topic.name)
     }
 
-    static func claudeTopicLaunch(cli: String) -> String {
+    package static func claudeTopicLaunch(cli: String) -> String {
         let hook = ["type": "command", "command": shellQuote(cli) + " topic prompt-hook"]
         let settings = ["hooks": ["UserPromptSubmit": [["hooks": [hook]]]]]
         guard let data = try? JSONSerialization.data(withJSONObject: settings) else { return "claude" }

@@ -117,8 +117,8 @@ final class SessionCell: NSTableCellView {
         sub.font = .systemFont(ofSize: 11); sub.textColor = .secondaryLabelColor; sub.lineBreakMode = references.isEmpty ? .byTruncatingTail : .byTruncatingMiddle
         let subtitle = NSStackView(views: [badge]); subtitle.spacing = 5
         if let topic = s.topic {
-            let link = NSButton(title: topic.name, target: self, action: #selector(openTopic))
-            link.isBordered = false; link.font = .systemFont(ofSize: 11, weight: .medium); link.contentTintColor = .controlAccentColor
+            let link = PlainButton(title: topic.name, target: self, action: #selector(openTopic))
+            link.font = .systemFont(ofSize: 11, weight: .medium); link.restingTint = .controlAccentColor
             link.cell?.lineBreakMode = .byTruncatingTail; link.toolTip = "Open " + topic.name
             link.setAccessibilityLabel("Open topic " + topic.name)
             subtitle.addArrangedSubview(link)
@@ -128,8 +128,8 @@ final class SessionCell: NSTableCellView {
         let stats = NSTextField(labelWithString: s.turns > 0 || (s.cost ?? 0) > 0 ? s.statistics : "")
         stats.font = .monospacedDigitSystemFont(ofSize: 11, weight: s.isLarge ? .semibold : .regular); stats.textColor = s.isLarge ? .systemPurple : .secondaryLabelColor
         let age = NSTextField(labelWithString: ageString(s.mtime)); age.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular); age.textColor = .secondaryLabelColor; age.alignment = .right
-        let action = NSButton(image: NSImage(systemSymbolName: s.topic == nil ? "tag" : "tag.fill", accessibilityDescription: nil)!, target: self, action: #selector(manageTopic(_:)))
-        action.isBordered = false; action.contentTintColor = s.topic == nil ? .secondaryLabelColor : .controlAccentColor
+        let action = PlainButton(image: NSImage(systemSymbolName: s.topic == nil ? "tag" : "tag.fill", accessibilityDescription: nil)!, target: self, action: #selector(manageTopic(_:)))
+        action.restingTint = s.topic == nil ? .secondaryLabelColor : .controlAccentColor
         action.toolTip = s.topic.map { "Manage topic · " + $0.name } ?? "File in topic (⌘T)"
         action.setAccessibilityLabel((action.toolTip ?? "") + " · " + s.displayTitle)
         action.isHidden = !topicActions

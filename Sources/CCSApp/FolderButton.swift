@@ -1,7 +1,7 @@
 import AppKit
 
 /// An explicit user action; setting the path never reads or scans the folder.
-final class FolderButton: NSButton {
+final class FolderButton: PlainButton {
     private let opener: (URL) -> Bool
     private(set) var folder: String?
     var onOpened: (() -> Void)?
@@ -14,7 +14,6 @@ final class FolderButton: NSButton {
         self.opener = opener
         super.init(frame: .zero)
         image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Open folder in Finder")
-        isBordered = false; contentTintColor = .secondaryLabelColor
         target = self; action = #selector(openFolder)
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 20).isActive = true

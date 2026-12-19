@@ -1,6 +1,17 @@
 import Foundation
 import CCSCore
 
+extension SessionTopic {
+    func artifactFolders(sessions: [Session]) -> [String] {
+        var seen = Set([folder, CCSPaths.home])
+        var roots = [folder]
+        for session in sessions where session.topic == self && session.cwd.hasPrefix("/") {
+            if seen.insert(session.cwd).inserted { roots.append(session.cwd) }
+        }
+        return roots
+    }
+}
+
 struct ArtifactSearchSnapshot {
     let files: [SessionArtifact]
     let searched: Int
@@ -25,9 +36,9 @@ final class ArtifactSearch {
     init(fileLimit: Int = 10_000, load: @escaping Loader = ArtifactService.shared.load) {
         self.fileLimit = fileLimit; self.load = load
     }
-    func search(_ query: String, folders values: [String]) {
+    func search(_ query: String, folders values: [String], allowEmpty: Bool = false) {
         let nextTerms = query.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !nextTerms.isEmpty else { cancel(); return }
+        guard allowEmpty || !nextTerms.isEmpty else { cancel(); return }
         var seen = Set<String>()
         let nextFolders = values.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
             .filter { seen.insert($0).inserted }

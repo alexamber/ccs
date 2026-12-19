@@ -4,17 +4,16 @@ import CCSCore
 final class ArtifactService {
     static let shared = ArtifactService()
     private let queue = DispatchQueue(label: "io.github.alexamber.ccs.artifacts", qos: .userInitiated)
-    private var index: ArtifactIndex?
+    private lazy var index = ArtifactIndex()
     private var cache = [String: (Date, ArtifactSnapshot)]()
 
     func load(folder: String, completion: @escaping (ArtifactSnapshot) -> Void) {
         queue.async {
-            if self.index == nil { self.index = ArtifactIndex() }
             let key = URL(fileURLWithPath: folder).standardizedFileURL.path
             let snapshot: ArtifactSnapshot
             if let cached = self.cache[key], Date().timeIntervalSince(cached.0) < 5 { snapshot = cached.1 }
             else {
-                snapshot = self.index!.scan(folder: folder)
+                snapshot = self.index.scan(folder: folder)
                 if self.cache.count >= 32, let oldest = self.cache.min(by: { $0.value.0 < $1.value.0 })?.key { self.cache.removeValue(forKey: oldest) }
                 self.cache[key] = (Date(), snapshot)
             }
@@ -26,8 +25,12 @@ final class ArtifactService {
         guard let values = try? file.url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               values.isRegularFile == true, values.isSymbolicLink != true,
               NSWorkspace.shared.open(file.url) else { return false }
-        queue.async { self.index?.recordOpen(file); self.cache.removeAll() }
+        recordOpen(file)
         return true
+    }
+
+    func recordOpen(_ file: SessionArtifact) {
+        queue.async { self.index.recordOpen(file); self.cache.removeAll() }
     }
 }
 
@@ -71,9 +74,10 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
     private let status = ArtifactLabel(wrappingLabelWithString: "Select a session to see its files.")
     private let filter = NSSearchField()
     private let sharedSearch: Bool
+    var onOpenReport: ((SessionArtifact, [SessionArtifact]) -> Bool)?
     var onPreview: ((SessionArtifact) -> Void)?
     var filesFocused: Bool { window?.firstResponder === table }
-    let scopeButton = NSButton()
+    let scopeButton = PlainButton()
     func redrawSelection() { table.needsDisplay = true; table.selectedRowIndexes.forEach { table.rowView(atRow: $0, makeIfNecessary: false)?.needsDisplay = true } }
     private let searchHint = ArtifactLabel(labelWithString: "Filenames and paths · all session dates")
     private let searcher: ArtifactSearch
@@ -198,7 +202,8 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         request += 1; pending?.cancel(); searcher.onUpdate = nil
         searchQuery = query; searchFolders = Set(folders); isGlobalSearch = true
         interacted = false
-        folder = nil; folderButton.setFolder(nil); folderButton.isHidden = true
+        folder = topic == nil ? nil : folders.first
+        folderButton.setFolder(folder); folderButton.isHidden = folder == nil
         heading.stringValue = topic.map { "Files in " + $0 } ?? "Matching files"; location.toolTip = topic ?? "Searches folders from all dates for the selected providers."
         filter.stringValue = ""; filter.isHidden = true; searchHint.isHidden = sharedSearch || topic != nil
         table.setAccessibilityLabel("Matching files across session folders")
@@ -211,7 +216,7 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
                 guard let self, revision == self.request, self.isGlobalSearch else { return }
                 self.receiveSearch(result)
             }
-            self.searcher.search(query, folders: folders)
+            self.searcher.search(query, folders: folders, allowEmpty: topic != nil)
         }
         allFiles = []; applyFilter(); location.stringValue = ""
         pending = work; DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
@@ -261,7 +266,9 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         open(files[row])
     }
     func open(_ file: SessionArtifact) {
-        if opener(file) { onOpened?() }
+        if onOpenReport?(file, files) == true {
+            ArtifactService.shared.recordOpen(file); onOpened?()
+        } else if opener(file) { onOpened?() }
         else { status.isHidden = false; status.stringValue = "Couldn’t open this file. It may have moved." }
     }
     @objc private func previewClicked(_ sender: NSButton) {
@@ -292,8 +299,8 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         for view in [icon, text] { view.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview(view) }
         let trailing: NSLayoutXAxisAnchor
         if onPreview != nil {
-            let button = NSButton(image: NSImage(systemSymbolName: "eye", accessibilityDescription: nil)!, target: self, action: #selector(previewClicked(_:)))
-            button.isBordered = false; button.contentTintColor = .secondaryLabelColor; button.toolTip = "Quick Look (Space)"
+            let button = PlainButton(image: NSImage(systemSymbolName: "eye", accessibilityDescription: nil)!, target: self, action: #selector(previewClicked(_:)))
+            button.toolTip = "Quick Look (Space)"
             button.setAccessibilityLabel("Preview " + file.name)
             cell.addSubview(button); button.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -3),

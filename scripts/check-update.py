@@ -23,6 +23,11 @@ def rehearse(work, feed, base_url):
     source = root / ".build/checkouts/Sparkle/sparkle-cli"
     tools = root / ".build/artifacts/sparkle/Sparkle/bin"
     identity = os.environ["CCS_SIGN_IDENTITY"]
+    # Match the bundle's development or Developer ID signing mode. Ad-hoc
+    # frameworks have no Team ID for hardened runtime library validation.
+    sign = ["codesign", "--force", "--sign", identity]
+    if identity != "-":
+        sign.extend(["--options", "runtime"])
     client = work / "sparkle-cli"
     client_info = work / "client.plist"
     client_info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier="io.github.alexamber.ccs.update-test",
@@ -32,7 +37,7 @@ def rehearse(work, feed, base_url):
         "-F", framework_dir, "-framework", "Sparkle", "-framework", "Cocoa",
         "-Xlinker", "-rpath", "-Xlinker", framework_dir, "-Wl,-sectcreate,__TEXT,__info_plist," + str(client_info),
         *sorted(source.glob("*.m")), "-o", client)
-    run("codesign", "--force", "--sign", identity, "--options", "runtime", client)
+    run(*sign, client)
 
     # Sparkle accepts an Ed25519 seed on stdin. Keep this throwaway key in memory.
     keys = run("xcrun", "swift", "-e",
@@ -52,8 +57,7 @@ def rehearse(work, feed, base_url):
         settings.update(CFBundleIdentifier=identifier, CFBundleVersion=version,
                         SUPublicEDKey=public.decode(), SUFeedURL=base_url + "appcast.xml")
         (bundle / info).write_bytes(plistlib.dumps(settings))
-        run("codesign", "--force", "--sign", identity, "--options", "runtime",
-            "--entitlements", root / "macOS/CCS.entitlements", bundle)
+        run(*sign, "--entitlements", root / "macOS/CCS.entitlements", bundle)
 
     archive = feed / "CCS.zip"
     run("ditto", "-c", "-k", "--keepParent", candidate, archive)

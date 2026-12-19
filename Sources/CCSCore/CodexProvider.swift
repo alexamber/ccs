@@ -23,7 +23,7 @@ public final class CodexProvider {
         self.environment = environment.merging(["CODEX_HOME": home.path]) { _, value in value }
         enabled = true; self.connector = connector
     }
-    static func dataDirectory(_ env: [String: String]) -> URL {
+    package static func dataDirectory(_ env: [String: String]) -> URL {
         let userHome = env["HOME"] ?? CCSPaths.home
         var path = env["CODEX_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? userHome + "/.codex"
         if path == "~" { path = userHome }
@@ -105,7 +105,7 @@ public final class CodexProvider {
             return paths
         } catch { invalidate(); throw error }
     }
-    func current(_ id: String) throws -> Session {
+    package func current(_ id: String) throws -> Session {
         do {
             let client = try client()
             let result = try client.request("thread/read", ["threadId": id, "includeTurns": false])
@@ -144,8 +144,12 @@ public final class CodexProvider {
     func supplyTopic(_ topic: SessionTopic, to id: String) throws {
         let connection = try client(allowMetadata: false)
         guard connection.isShared else { throw CCSError.message("Cannot reach the live Codex session.") }
+        try injectContext("CCS topic context supplied on filing or resume.\n" + (try topic.context()), into: id, using: connection)
+    }
+
+    private func injectContext(_ text: String, into id: String, using connection: CodexConnection) throws {
         let item: [String: Any] = ["type": "message", "role": "user", "content": [
-            ["type": "input_text", "text": "CCS topic context supplied on filing or resume.\n" + (try topic.context())]
+            ["type": "input_text", "text": text]
         ]]
         _ = try connection.request("thread/inject_items", ["threadId": id, "items": [item]])
     }
@@ -219,12 +223,48 @@ public final class CodexProvider {
         }
         return sessions
     }
+    /// Prepare a named conversation on the shared server before opening its TUI.
+    /// Injecting local context does not submit a model turn.
+    package func newEmbeddedSession(directory: String, context: String, transcript: CodexTranscript = .folded) throws -> (key: String?, command: String) {
+        guard let shared = try? client(allowMetadata: false), shared.isShared, let socket = socketPath else {
+            // A standalone Codex CLI chooses its own thread ID after launch.
+            return (nil, embeddedLaunchCommand(transcript))
+        }
+        let created = try shared.request("thread/start", ["cwd": directory])
+        guard let thread = created["thread"] as? [String: Any], let id = thread["id"] as? String, !id.isEmpty else {
+            throw CCSError.message("Codex did not return a conversation ID.")
+        }
+        do {
+            try injectContext(context, into: id, using: shared)
+        } catch {
+            // Only discard the untouched thread created by this request.
+            _ = try? shared.request("thread/archive", ["threadId": id])
+            throw error
+        }
+        return ("codex:" + id, embeddedAttachCommand(id: id, socket: socket, transcript: transcript))
+    }
+
     public var launchCommand: String { "env CODEX_HOME=" + shellQuote(home.path) + " codex" }
     public var cleanupEnvironment: String { "env CODEX_HOME=" + shellQuote(home.path) }
-    func resumeCommand(_ session: Session) -> String {
+    private func embeddedLaunchCommand(_ transcript: CodexTranscript) -> String {
+        // Codex needs a redrawable screen to group running commands. Inline
+        // sessions instead keep their history in SwiftTerm's scrollback.
+        let mode = transcript == .folded
+            ? "-c tui.alternate_screen=always -c tui.collapse_turn_details=true"
+            : "--no-alt-screen"
+        // SwiftTerm brackets real pastes. Don't delay ordinary keystrokes.
+        return launchCommand + " " + mode + " -c disable_paste_burst=true"
+    }
+
+    func embeddedAttachCommand(id: String, socket: String, transcript: CodexTranscript) -> String {
+        embeddedLaunchCommand(transcript) + " --remote " + shellQuote("unix://" + socket) + " resume " + shellQuote(id)
+    }
+
+    func resumeCommand(_ session: Session, transcript: CodexTranscript? = nil) -> String {
+        let launch = transcript.map(embeddedLaunchCommand) ?? launchCommand
         let remote = socketPath.map { " --remote " + shellQuote("unix://" + $0) } ?? ""
         let access = session.topic.map { " --add-dir " + shellQuote($0.folder) } ?? ""
-        return "\(launchCommand)\(remote)\(access) --cd \(shellQuote(session.cwd)) resume \(shellQuote(session.id))"
+        return "\(launch)\(remote)\(access) --cd \(shellQuote(session.cwd)) resume \(shellQuote(session.id))"
     }
     private func list(_ client: CodexConnection, archived: Bool, allSources: Bool) throws -> [[String: Any]] {
         let sources = allSources ? ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"] : ["cli", "vscode", "appServer", "unknown"]
@@ -255,6 +295,9 @@ public final class CodexProvider {
         let opening = String(cleanText(preview).prefix(4000))
         let title = cleanText(record["name"]).nonempty ?? String(opening.prefix(300))
         var session = Session(id: id, cwd: cwd, mtime: stamp.doubleValue, title: title, prompts: opening, provider: .codex)
+        if let path = record["path"] as? String, path.hasPrefix("/"), path.hasSuffix("-" + id + ".jsonl") {
+            session.transcriptURL = URL(fileURLWithPath: path)
+        }
         if authoritative {
             switch type {
             case "idle": session.status = "idle"

@@ -27,6 +27,12 @@ final class Preferences: NSObject {
     private let cliIcon = NSImageView(), cliTitle = NSTextField(labelWithString: ""), cliDetail = NSTextField(labelWithString: "")
     private let cliAction = NSButton(title: "", target: nil, action: nil)
     private let topicsFolder = NSButton(title: "", target: nil, action: nil)
+    private let terminalBackground = TerminalColorWell()
+    private let codexTranscript = NSSegmentedControl(labels: ["Fold commands", "Scrollback"],
+                                                     trackingMode: .selectOne, target: nil, action: nil)
+    private let terminalPrompt = NSSegmentedControl(labels: ["Plain", "Colors", "Uni"],
+                                                     trackingMode: .selectOne, target: nil, action: nil)
+    private let resetBackground = NSButton(title: "Reset", target: nil, action: nil)
     private var environment = ProcessInfo.processInfo.environment
     private var installedCLI: URL?, commandOnPath = false
     private var popover: NSPopover?
@@ -39,7 +45,7 @@ final class Preferences: NSObject {
     init(settings: Settings, engine: Engine, terminals: TerminalRegistry = .system()) {
         self.terminals = terminals
         self.settings = settings; self.engine = engine
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 744), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 772), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
         window.title = "CCS Settings"; window.isReleasedWhenClosed = false; window.center()
         shortcut.controlSize = .small; shortcut.font = .systemFont(ofSize: 12)
@@ -52,7 +58,8 @@ final class Preferences: NSObject {
             do { try self.onSave?(self.settings); self.shortcut.savedTitle = label }
             catch { self.settings = old; self.shortcut.title = old.hotkeyLabel; showError(error, window: self.window) }
         }
-        terminalChoice.setAccessibilityLabel("Default terminal for new sessions")
+        terminalChoice.setAccessibilityLabel("Default terminal for picker sessions")
+        terminalChoice.toolTip = "Open new and saved sessions here. Running sessions stay in their current terminal."
         terminalChoice.controlSize = .small
         terminalChoice.target = self; terminalChoice.action = #selector(changeTerminal)
         days.addItems(withTitles: ["1 day", "3 days", "7 days", "30 days", "All"])
@@ -97,8 +104,8 @@ final class Preferences: NSObject {
         folder.font = .monospacedSystemFont(ofSize: 11, weight: .regular); folder.lineBreakMode = .byTruncatingMiddle
         folderHint.font = .systemFont(ofSize: 10); folderHint.textColor = .secondaryLabelColor; folderHint.isHidden = true
         let folderText = NSStackView(views: [folder, folderHint]); folderText.orientation = .vertical; folderText.alignment = .leading; folderText.spacing = 1
-        let cleanupHelp = NSButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "About folder cleanup")!, target: self, action: #selector(cleanupHelp))
-        cleanupHelp.isBordered = false; cleanupHelp.contentTintColor = .secondaryLabelColor
+        let cleanupHelp = PlainButton(image: NSImage(systemSymbolName: "info.circle", accessibilityDescription: "About folder cleanup")!, target: self, action: #selector(cleanupHelp))
+        cleanupHelp.toolTip = "About empty folder cleanup"
         cleanupHelp.widthAnchor.constraint(equalToConstant: 16).isActive = true
         let cleanupLabel = NSStackView(views: [label("Clean up empty folders"), cleanupHelp]); cleanupLabel.spacing = 5
         let defaults = NSStackView(views: [grouping, days]); defaults.spacing = 8
@@ -110,7 +117,30 @@ final class Preferences: NSObject {
         topicsFolder.setAccessibilityLabel("Choose topics folder")
         topicsFolder.cell?.lineBreakMode = .byTruncatingMiddle
         topicsFolder.widthAnchor.constraint(lessThanOrEqualToConstant: 270).isActive = true
-        let sessions = section("Sessions", rows: [row(folderText, choose, minimumHeight: 28), row(label("Topics folder"), topicsFolder), row(cleanupLabel, cleanup)])
+        terminalBackground.colorWellStyle = .expanded
+        terminalBackground.supportsAlpha = false
+        terminalBackground.controlSize = .small
+        terminalBackground.isContinuous = false
+        terminalBackground.setAccessibilityLabel("Internal terminal background")
+        terminalBackground.target = self
+        terminalBackground.action = #selector(changeBackground)
+        resetBackground.controlSize = .small
+        resetBackground.setAccessibilityLabel("Reset internal terminal background")
+        resetBackground.target = self
+        resetBackground.action = #selector(changeBackground)
+        let background = NSStackView(views: [resetBackground, terminalBackground])
+        terminalPrompt.setAccessibilityLabel("Internal terminal prompt")
+        terminalPrompt.controlSize = .small
+        terminalPrompt.target = self
+        terminalPrompt.action = #selector(changePrompt)
+        codexTranscript.setAccessibilityLabel("Codex transcript in the internal terminal")
+        codexTranscript.toolTip = "On the next launch, let Codex group commands or keep each command in terminal scrollback."
+        codexTranscript.controlSize = .small
+        codexTranscript.target = self
+        codexTranscript.action = #selector(changeTranscript)
+        let sessions = section("Sessions", rows: [row(folderText, choose, minimumHeight: 28), row(label("Topics folder"), topicsFolder),
+            row(cleanupLabel, cleanup), row(label("Internal terminal background"), background),
+            row(label("Input prompt"), terminalPrompt), row(label("Codex transcript"), codexTranscript)])
         let appearance = NSStackView(views: [iconSize, terminalPopups]); appearance.spacing = 12
         let unicorn = section("Floating unicorn", rows: [row(label("Show unicorn"), appearance), row(label("Show on every desktop"), allSpaces),
             row(label("Needs attention"), notifyAttention), row(label("Finished working"), notifyCompletion),
@@ -124,9 +154,10 @@ final class Preferences: NSObject {
         cliAction.controlSize = .small; cliAction.bezelStyle = .rounded; cliAction.target = self; cliAction.action = #selector(cliClicked)
         let terminal = section("Command-line tool", rows: [row(cliLeading, cliAction, minimumHeight: 32)])
         let version = label("CCS " + Product.version); version.font = .systemFont(ofSize: 10); version.textColor = .tertiaryLabelColor
-        let help = NSButton(title: "Help", target: self, action: #selector(openHelp)); help.isBordered = false; help.font = .systemFont(ofSize: 11); help.contentTintColor = .linkColor
+        let help = PlainButton(title: "Help", target: self, action: #selector(openHelp)); help.font = .systemFont(ofSize: 11); help.restingTint = .linkColor
+        help.toolTip = "Open CCS help"
         let footer = row(version, help, minimumHeight: 16)
-        let stack = NSStackView(views: [picker, sessions, unicorn, terminal, footer]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
+        let stack = NSStackView(views: [picker, sessions, unicorn, terminal, footer]); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false; window.contentView!.addSubview(stack)
         for child in stack.arrangedSubviews { child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor, constant: 16), stack.trailingAnchor.constraint(equalTo: window.contentView!.trailingAnchor, constant: -16), stack.topAnchor.constraint(equalTo: window.contentView!.topAnchor, constant: 14), stack.bottomAnchor.constraint(lessThanOrEqualTo: window.contentView!.bottomAnchor, constant: -10)])
@@ -145,7 +176,7 @@ final class Preferences: NSObject {
     }
     private func section(_ title: String, rows: [NSView]) -> NSView {
         let heading = label(title); heading.font = .systemFont(ofSize: 11, weight: .semibold); heading.textColor = .secondaryLabelColor
-        let card = SettingsCard(), contents = NSStackView(); contents.orientation = .vertical; contents.alignment = .leading; contents.spacing = 4
+        let card = SettingsCard(), contents = NSStackView(); contents.orientation = .vertical; contents.alignment = .leading; contents.spacing = 2
         for (index, row) in rows.enumerated() {
             if index > 0 { let line = NSBox(); line.boxType = .separator; contents.addArrangedSubview(line); line.widthAnchor.constraint(equalTo: contents.widthAnchor).isActive = true }
             contents.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: contents.widthAnchor).isActive = true
@@ -161,12 +192,13 @@ final class Preferences: NSObject {
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
     func apply(_ value: Settings) {
+        let backgroundChanged = settings.terminalBackground != value.terminalBackground
         let shortcutChanged = settings.hotkeyCode != value.hotkeyCode || settings.hotkeyModifiers != value.hotkeyModifiers
         settings = value
         if shortcutChanged { shortcut.cancelRecording() }
         if !shortcut.recording { shortcut.title = value.hotkeyLabel; shortcut.savedTitle = value.hotkeyLabel }
         terminalChoice.removeAllItems()
-        terminalChoice.addItem(withTitle: "Automatic")
+        terminalChoice.addItem(withTitle: "CCS (internal)")
         for adapter in terminals.installed {
             terminalChoice.addItem(withTitle: adapter.name)
             terminalChoice.lastItem?.representedObject = adapter.bundleID
@@ -192,6 +224,13 @@ final class Preferences: NSObject {
             toggle.toolTip = !toggle.isEnabled ? "Enable another provider before turning this one off" : provider.isInstalled(environment: environment) ? "Show \(provider.title) sessions" : "\(provider.title) command is not on your shell PATH; install it to open sessions"
         }
         cleanup.state = value.cleanup ? .on : .off
+        let custom = NSColor(terminalHex: value.terminalBackground)
+        if !terminalBackground.isActive || backgroundChanged {
+            terminalBackground.color = custom ?? ReportEmbeddedTerminal.defaultBackground
+        }
+        resetBackground.isEnabled = custom != nil
+        codexTranscript.selectedSegment = CodexTranscript.allCases.firstIndex(of: value.codexTranscript)!
+        terminalPrompt.selectedSegment = TerminalPromptStyle.allCases.firstIndex(of: value.terminalPrompt)!
         terminalPopups.state = value.terminalPopups ? .on : .off
         iconSize.selectedSegment = UnicornSize.allCases.firstIndex(of: value.unicornSize)!
         iconSize.isEnabled = value.terminalPopups
@@ -204,6 +243,28 @@ final class Preferences: NSObject {
         for control in [allSpaces, notifyAttention, notifyCompletion] { control.isEnabled = value.terminalPopups }
         for control in [notificationBubble, notificationWiggle, notificationSound] { control.isEnabled = value.terminalPopups && (value.notifyAttention || value.notifyCompletion) }
         refreshFolder()
+    }
+    @objc private func changeTranscript() {
+        var value = settings
+        value.codexTranscript = CodexTranscript.allCases[codexTranscript.selectedSegment]
+        do { try onSave?(value) }
+        catch { apply(settings); showError(error, window: window) }
+    }
+    @objc private func changePrompt() {
+        var value = settings
+        value.terminalPrompt = TerminalPromptStyle.allCases[terminalPrompt.selectedSegment]
+        do { try onSave?(value) }
+        catch { apply(settings); showError(error, window: window) }
+    }
+    @objc private func changeBackground(_ sender: NSControl) {
+        var value = settings
+        let selected = sender === resetBackground ? nil : terminalBackground.color.terminalHex
+        if settings.terminalBackground == nil,
+           selected == ReportEmbeddedTerminal.defaultBackground.terminalHex { return }
+        value.terminalBackground = selected
+        guard value != settings else { return }
+        do { try onSave?(value) }
+        catch { terminalBackground.deactivate(); apply(settings); showError(error, window: window) }
     }
     @objc private func changeTerminal() {
         let old = settings
@@ -326,6 +387,52 @@ final class Preferences: NSObject {
         popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxY)
     }
     @objc private func openHelp() { NSWorkspace.shared.open(Product.website) }
+}
+
+private final class TerminalColorWell: NSColorWell {
+    private let footer = NSView(frame: NSRect(x: 0, y: 0, width: 252, height: 40))
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        footer.autoresizingMask = [.width]
+        let note = NSTextField(labelWithString: "Changes save automatically")
+        note.font = .systemFont(ofSize: 11)
+        note.textColor = .secondaryLabelColor
+        let done = NSButton(title: "Done", target: self, action: #selector(finishPicking))
+        done.bezelStyle = .rounded
+        for control in [note, done] {
+            control.translatesAutoresizingMaskIntoConstraints = false
+            footer.addSubview(control)
+        }
+        NSLayoutConstraint.activate([
+            note.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 12),
+            note.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            note.trailingAnchor.constraint(lessThanOrEqualTo: done.leadingAnchor, constant: -8),
+            done.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12),
+            done.centerYAnchor.constraint(equalTo: footer.centerYAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func activate(_ exclusive: Bool) {
+        super.activate(exclusive)
+        if isActive { NSColorPanel.shared.accessoryView = footer }
+    }
+
+    override func deactivate() {
+        if NSColorPanel.shared.accessoryView === footer { NSColorPanel.shared.accessoryView = nil }
+        super.deactivate()
+    }
+
+    @objc private func finishPicking() {
+        let panel = NSColorPanel.shared
+        guard panel.makeFirstResponder(nil) else { return }
+        // The panel can update the swatch before sending the well's action.
+        color = panel.color
+        sendAction(action, to: target)
+        panel.performClose(nil)
+    }
 }
 
 private final class SettingsCard: NSView {
