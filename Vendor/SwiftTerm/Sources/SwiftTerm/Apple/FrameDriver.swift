@@ -238,7 +238,21 @@ private final class MacFrameDisplayLinkBackend: FrameDisplayLinkBackend {
             target: target,
             selector: #selector(FrameDisplayLinkTarget.displayLinkFired(_:)))
         link.isPaused = true
+        updateCadence(for: view.window)
         link.add(to: .main, forMode: .common)
+    }
+
+    // Request the high cadence on the link that actually draws the terminal.
+    // The usual idle and visibility policies still pause this link.
+    func updateCadence(for window: NSWindow?) {
+        guard let window, window.styleMask.contains(.fullScreen),
+              let screen = window.screen, screen.maximumFramesPerSecond > 60,
+              screen.minimumRefreshInterval < screen.maximumRefreshInterval else {
+            link.preferredFrameRateRange = .default
+            return
+        }
+        let rate = Float(min(120, screen.maximumFramesPerSecond))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
     }
 
     func start() {
@@ -396,11 +410,11 @@ final class FrameDriver {
         }
         if events.contains(.dirty) {
             dirty = true
-            if resumeOnMainIfNeeded() {
+            if resumeOnMainIfNeeded(), !events.contains(.immediate) {
                 tickAfterResumeIfDue()
             }
         }
-        if events.contains(.immediate) {
+        if events.contains(.immediate), !visibilitySuspended {
             sourceDidTick(isImmediate: true)
         }
         if events.contains(.displayLink) {
@@ -724,6 +738,9 @@ final class FrameDriver {
     private func installVisibilityObservers(for window: NSWindow) {
         let center = NotificationCenter.default
         let windowNames: [Notification.Name] = [
+            NSWindow.didEnterFullScreenNotification,
+            NSWindow.didExitFullScreenNotification,
+            NSWindow.didChangeScreenNotification,
             NSWindow.didChangeOcclusionStateNotification,
             NSWindow.didMiniaturizeNotification,
             NSWindow.didDeminiaturizeNotification,
@@ -735,6 +752,10 @@ final class FrameDriver {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    if #available(macOS 14.0, *), let self,
+                       let backend = self.displayLinkBackend as? MacFrameDisplayLinkBackend {
+                        backend.updateCadence(for: self.boundWindow)
+                    }
                     self?.updateVisibilityOnMain()
                 }
             })

@@ -250,14 +250,25 @@ final class WorkspacePerformanceTests: XCTestCase {
         try desk.sessions.start(item, command: "exec /bin/cat", environment: env)
         desk.focusEmbedded(item)
         let client = try XCTUnwrap(item.terminal.terminal)
-        let times = OSAllocatedUnfairLock(initialState: (echo: 0.0, frame: 0.0))
+        let measureDisplay = ProcessInfo.processInfo.environment["CCS_BENCHMARK"] == "1" && client.isUsingMetalRenderer
+        let times = OSAllocatedUnfairLock(initialState: (echo: 0.0, frame: 0.0, displayed: 0.0))
+        if measureDisplay {
+            MetalTerminalRenderer.presentationObserver.withLock { observer in
+                observer = { began, displayed in
+                    times.withLock {
+                        if $0.echo > 0, began >= $0.echo, displayed > 0, $0.displayed == 0 { $0.displayed = displayed }
+                    }
+                }
+            }
+        }
         item.terminal.observeOutput {
-            times.withLock { $0 = (CACurrentMediaTime(), 0) }
+            times.withLock { $0 = (CACurrentMediaTime(), 0, 0) }
         }
         type(of: client).onFramePresented = {
             times.withLock { if $0.echo > 0 && $0.frame == 0 { $0.frame = CACurrentMediaTime() } }
         }
         defer {
+            MetalTerminalRenderer.presentationObserver.withLock { $0 = nil }
             type(of: client).onFramePresented = nil
             desk.sessions.close(item)
         }
@@ -278,20 +289,28 @@ final class WorkspacePerformanceTests: XCTestCase {
                     "visible \(window.occlusionState.contains(.visible)), app active \(NSApp.isActive), " +
                     "hidden \(client.isHiddenOrHasHiddenAncestor), suspended \(suspended), bounds \(client.visibleRect)"
             }
-            var key = [Double](), echo = [Double](), frame = [Double]()
-            for _ in 0..<32 {
-                pump(0.045)
+            var key = [Double](), echo = [Double](), frame = [Double](), displayed = [Double]()
+            var firstDisplay: Double?
+            for index in 0..<32 {
+                pump(measureDisplay && index == 0 ? 3 : 0.045)
                 try waitForWindow()
                 let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7))
-                times.withLock { $0 = (0, 0) }
+                times.withLock { $0 = (0, 0, 0) }
                 let start = CACurrentMediaTime()
                 try dispatchKey(event)
                 key.append((CACurrentMediaTime() - start) * 1000)
                 while times.withLock({ $0.frame }) == 0 && CACurrentMediaTime() - start < 1 { pump(0.001) }
+                if measureDisplay {
+                    while times.withLock({ $0.displayed }) == 0 && CACurrentMediaTime() - start < 0.25 { pump(0.001) }
+                }
                 let stamp = times.withLock { $0 }
                 guard stamp.echo >= start else { return XCTFail("Missing echo: \(stamp) at \(start)") }
+                if stamp.displayed >= stamp.echo {
+                    displayed.append((stamp.displayed - start) * 1000)
+                    if index == 0 { firstDisplay = displayed.last }
+                }
                 echo.append((stamp.echo - start) * 1000)
                 if stamp.frame >= stamp.echo { frame.append((stamp.frame - start) * 1000) }
                 else {
@@ -305,6 +324,11 @@ final class WorkspacePerformanceTests: XCTestCase {
             print("Terminal fullscreen", full, "points", client.bounds.size, "metal", client.isUsingMetalRenderer,
                   "p95 ms dispatch/echo/frame", key.sorted()[30], echo.sorted()[30], frame.sorted().dropFirst(frame.count * 95 / 100).first ?? -1,
                   "frames", frame.count)
+            if measureDisplay {
+                print("Metal presentation fullscreen", full, "count", displayed.count, "ms first/p50/p95/max",
+                      firstDisplay ?? -1, displayed.sorted().dropFirst(displayed.count / 2).first ?? -1,
+                      displayed.sorted().dropFirst(displayed.count * 95 / 100).first ?? -1, displayed.max() ?? -1)
+            }
             if full, let path = ProcessInfo.processInfo.environment["CCS_TEST_FALLBACK_CAPTURE"] {
                 captureWindow(window, to: path)
             }

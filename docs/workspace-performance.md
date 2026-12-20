@@ -1,5 +1,35 @@
 # Workspace performance review
 
+## Full-screen input in 2.0.0 build 30
+
+The 16-inch M4 Pro still showed delayed typing on both renderers. In the supplied profile the main thread was free while Metal waited for a drawable. Animating a separate window masked the symptom. That experiment could change both refresh cadence and composition, so it leaves the cause open.
+
+The terminal now requests up to 120 Hz on its own frame driver on adaptive full-screen displays. That driver still pauses on idle and occlusion. ⌘K requests the faster cadence while navigating the list. CCS adds no auxiliary window or synthetic animation.
+
+* Resetting an already visible cursor skips a redundant repaint. The first complete output batch after input can request a frame immediately. A synchronized redraw spanning multiple reads keeps that request until the update ends.
+* The Metal worker waits for a drawable before taking the terminal snapshot. Typing and scrolling can continue during the wait and affect the first frame after it. The blocked-drawable test checks that snapshot with a real PTY.
+
+### Measuring delivery
+
+Run this opt-in check in an unlocked desktop session. Leave the test window in front throughout. Turn off any refresh helper or other continuous animation before measuring.
+
+```sh
+CCS_TEST_REPORT_SPACES=1 CCS_BENCHMARK=1 swift test -c release --filter WorkspacePerformanceTests.testWorkspaceInFullScreen
+```
+
+The test uses 32 local echo keystrokes in each mode, including the first after three seconds of idle. It reports dispatch, parsed echo, GPU completion and the first reported Metal presentation for a draw that began after the echo. Presentation is a proxy for seeing the glyph. The test does not inspect screen pixels. Check the sample count alongside p95. Missing timestamps are excluded, and a missing first-key sample is printed as `-1`. Discard runs where the Space or foreground app changed unexpectedly. Session-list times measure AppKit event processing only.
+
+One paired release-mode run on the 14-inch M1 Pro running macOS 27.0.1 used the same built-in adaptive display, a local echo process and 5,000 synthetic sessions. Both versions recorded all 32 presentation timestamps in each mode. The test was in front at each one-second focus check.
+
+| Full-screen measurement | Before | Build 30 changes |
+| --- | ---: | ---: |
+| First key after idle to presentation | 42.1 ms | 26.5 ms |
+| Median key to presentation | 28.2 ms | 26.5 ms |
+| Key to presentation p95 | 36.5 ms | 28.2 ms |
+| Session-list wheel handling p95 | 4.4 ms | 4.3 ms |
+
+Windowed presentation p95 was 37.0 ms before and 27.3 ms in the preview. The changes help both modes in this sample. The wheel timings are similar. This comparison cannot establish whether the intermittent stalls on the 16-inch M4 Pro have stopped.
+
 ## Full-screen input in 2.0.0 build 29
 
 The follow-up profile from the 16-inch M4 Pro attributed much of build 28’s main-thread work during Claude output to Core Graphics. The reported comparison with the build 27 lock fix showed only 3–10 frame-buffer wait samples per nine seconds during steady full-screen Metal use. That changes the tradeoff behind build 28. A transition stall alone is a poor reason to move the rest of the session onto the main thread.

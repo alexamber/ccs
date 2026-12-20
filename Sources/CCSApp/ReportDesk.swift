@@ -6,8 +6,8 @@ private final class ReportWindow: NSWindow {
     var shortcut: ((NSEvent) -> Bool)?
     var onScroll: ((NSPoint, NSEvent) -> Bool)?
     var onPointerMove: ((NSPoint) -> Void)?
-    // Both the terminal and the native session list need prompt presentation
-    // on adaptive displays. Ask for the faster cadence only during interaction.
+    // SwiftTerm drives its own frames. Only the native list needs a separate
+    // refresh request while the user is moving through its rows.
     private var interactionLink: CADisplayLink?
     private var activeUntil: CFTimeInterval = 0
 
@@ -19,20 +19,22 @@ private final class ReportWindow: NSWindow {
         let rate = Float(min(120, screen.maximumFramesPerSecond))
         let link = displayLink(target: self, selector: #selector(refreshTick(_:)))
         link.isPaused = true
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: rate, preferred: rate)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
         link.add(to: .main, forMode: .common)
         interactionLink = link
     }
 
     @objc private func refreshTick(_ link: CADisplayLink) {
-        if CACurrentMediaTime() >= activeUntil { link.isPaused = true }
+        if !isKeyWindow || CACurrentMediaTime() >= activeUntil { link.isPaused = true }
+    }
+
+    func noteListInteraction() {
+        guard let link = interactionLink, isKeyWindow else { return }
+        activeUntil = CACurrentMediaTime() + 0.25
+        if link.isPaused { link.isPaused = false }
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if let link = interactionLink, event.type == .keyDown || event.type == .scrollWheel || event.type == .leftMouseDragged {
-            activeUntil = CACurrentMediaTime() + 0.25
-            if link.isPaused { link.isPaused = false }
-        }
         if isKeyWindow, event.type == .mouseMoved || event.type == .leftMouseDown {
             onPointerMove?(event.locationInWindow)
         } else if event.type == .scrollWheel, event.scrollingDeltaY != 0 {
@@ -342,6 +344,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         window.onScroll = { [weak self] point, event in
             guard let self else { return false }
             if self.showingPicker && self.picker.view.bounds.contains(self.picker.view.convert(point, from: nil)) {
+                self.window.noteListInteraction()
                 self.picker.noteWheel(at: point)
                 return false
             }
@@ -371,7 +374,10 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                     self.refreshMarkers()
                     self.updateFooter()
                 }
-                if self.showingPicker && !self.browser.hasFocus && self.picker.handle(event) { return nil }
+                if self.showingPicker && !self.browser.hasFocus && self.picker.handle(event) {
+                    self.window.noteListInteraction()
+                    return nil
+                }
                 return event
             }
             let point = event.locationInWindow

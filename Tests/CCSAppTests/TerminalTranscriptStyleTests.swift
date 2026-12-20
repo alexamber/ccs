@@ -58,6 +58,16 @@ final class TerminalTranscriptStyleTests: XCTestCase {
         view.feed(text: "\u{1b}[6;1H ❯ typing")
         overlay.refresh()
         XCTAssertFalse(marker.isHidden)
+
+        // Codex can repaint an old soft wrap as the start of the composer.
+        // Its absolute cursor moves and erase-line commands do not unwrap it.
+        let fullLine = String(repeating: "x", count: Int(view.getWindowSize().ws_col))
+        view.feed(text: "\u{1b}[H\(fullLine)› quoted text")
+        overlay.refresh()
+        XCTAssertTrue(marker.isHidden, "A genuine continuation is still output")
+        view.feed(text: "\u{1b}[H\u{1b}[2K\u{1b}[2;1H\u{1b}[2K› draft")
+        pane.promptStyle = .uni
+        XCTAssertFalse(marker.isHidden, "A repainted composer still owns its arrow")
     }
 
     func testUniFillsTheLineWithoutStretchingAtDifferentBackingScales() throws {

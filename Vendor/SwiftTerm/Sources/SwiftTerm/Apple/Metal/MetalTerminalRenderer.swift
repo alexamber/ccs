@@ -985,8 +985,13 @@ final class MetalRedrawState: Sendable {
         }
     }
 
-    func resetCursorBlink() {
-        state.withLock { $0.cursorBlinkOn = true }
+    @discardableResult
+    func resetCursorBlink() -> Bool {
+        state.withLock {
+            let changed = !$0.cursorBlinkOn
+            $0.cursorBlinkOn = true
+            return changed
+        }
     }
 
     func toggleCursorBlink() {
@@ -1062,15 +1067,19 @@ final class MetalCursorBlinkController {
     /// frequently than the interval, the cursor never reaches its hidden phase.
     func resetAfterInput() {
         guard redrawState.cursorBlinkWanted else { return }
-        timer?.invalidate()
-        timer = nil
-        redrawState.resetCursorBlink()
-        redrawState.requestRedraw()
-        apply(shouldBlink: true)
+        // Avoid queuing the previous screen ahead of the actual PTY echo.
+        if redrawState.resetCursorBlink() { redrawState.requestRedraw() }
+        if let timer {
+            timer.fireDate = Date(timeIntervalSinceNow: interval)
+        } else {
+            apply(shouldBlink: true)
+        }
     }
 }
 
 final class MetalTerminalRenderer {
+    // Benchmark hook. GPU completion can precede display by several refreshes.
+    static let presentationObserver = Locked<(@Sendable (CFTimeInterval, CFTimeInterval) -> Void)?>(nil)
 #if canImport(os)
     private static let profileLog = OSLog(subsystem: "org.tirania.SwiftTerm", category: "MetalProfile")
     private static let profileEnabled = ProcessInfo.processInfo.environment["SWIFTTERM_PROFILE"] == "1"
@@ -1372,8 +1381,8 @@ final class MetalTerminalRenderer {
 
     // The render loop serializes draws. Skip the drawable wait entirely if the
     // last GPU command still owns the frame resources. render() rechecks them.
-    func pendingSurface() -> (any MetalRenderSurface)? {
-        guard hasPreparedSnapshot, let renderSurface else { return nil }
+    func availableSurface() -> (any MetalRenderSurface)? {
+        guard let renderSurface else { return nil }
         guard frameSemaphore.wait(timeout: .now()) == .success else {
             markPendingRedraw()
             return nil
@@ -1392,10 +1401,11 @@ final class MetalTerminalRenderer {
 
     /// Renders one frame into the current target.
     ///
-    /// A main-actor MTKView adapter supplies `frame`. The detached layer path
-    /// acquires one from `renderSurface`. In both cases snapshot preparation,
-    /// including terminal-lock work, finishes before drawable acquisition.
+    /// The display worker supplies a drawable acquired before the snapshot.
+    /// Synchronous draws may already have a snapshot prepared by the caller.
     func render(frame suppliedFrame: MetalDrawableFrame? = nil) {
+        let observe = Self.presentationObserver.withLock { $0 }
+        let frameStart = observe == nil ? 0 : CACurrentMediaTime()
         // Same event as the Core Graphics draw: only one renderer is active at
         // a time, and the report names which. Needed to compare the two paths
         // and to grade io-gaps.md G1.
@@ -1520,9 +1530,7 @@ final class MetalTerminalRenderer {
         let redrawState = redrawState
         commandBuffer.addCompletedHandler { _ in
             frameSemaphore.signal()
-            // Fires on a Metal thread the moment the frame is done, which is
-            // the closest thing to "the glyph is on screen" available without
-            // a display-link correlation.
+            // GPU completion, including frames that never reach the display.
             TerminalView.onFramePresented?()
             if redrawState.consumePendingRedraw() {
                 redrawState.requestRedraw()
@@ -1658,6 +1666,9 @@ final class MetalTerminalRenderer {
             lastRenderedTexture = drawable.texture
         }
         bufferPool.commit(commandBuffer: commandBuffer)
+        if let observe {
+            drawable.addPresentedHandler { observe(frameStart, $0.presentedTime) }
+        }
         if drawableFrame.presentsWithTransaction {
             // CAMetalLayer.presentsWithTransaction: commit, wait until
             // scheduled, then present, so the drawable joins the current
@@ -1691,6 +1702,12 @@ final class MetalTerminalRenderer {
 
     private func markPendingRedraw() {
         redrawState.markPendingRedraw()
+        // The GPU may have signalled and checked for pending work between
+        // our failed try-wait and the mark. Don't strand the last keystroke.
+        if frameSemaphore.wait(timeout: .now()) == .success {
+            frameSemaphore.signal()
+            if redrawState.consumePendingRedraw() { redrawState.requestRedraw() }
+        }
     }
 
     /// Waits for the last committed frame before a host removes or rebinds

@@ -174,21 +174,31 @@ final class TerminalTranscriptOverlay: NSView {
     private static func promptPosition(_ snapshot: TerminalContentSnapshot) -> (cursor: Int, row: Int, column: Int)? {
         guard var index = snapshot.rows.firstIndex(where: { $0.absoluteRow == snapshot.cursorRow }) else { return nil }
         let cursor = index
-        while index > 0 && snapshot.rows[index].isWrapped { index -= 1 }
-        // Codex explicitly positions draft lines on the same shaded background.
-        // An unshaded Claude composer is bounded by a horizontal rule.
-        guard let paper = snapshot.rows[index].cells.first?.attribute.bg else { return nil }
-        let start = index
-        var fallback: (Int, Int, Int)?
         func isRule(_ index: Int) -> Bool {
             guard snapshot.rows.indices.contains(index) else { return false }
             let border = snapshot.rows[index].text.trimmingCharacters(in: .whitespaces)
             return border.hasPrefix("──") || border.hasPrefix("━━")
         }
+        func continuesPreviousLine(_ index: Int) -> Bool {
+            guard snapshot.rows[index].isWrapped else { return false }
+            guard index > 0 else { return true }
+            // Erasing and repainting a row preserves SwiftTerm's reflow flag.
+            // A blank pad or a rule above the composer ends the old paragraph.
+            let previous = snapshot.rows[index - 1].cells
+            guard let first = previous.first(where: { !$0.isBlank && $0.text != " " }) else { return false }
+            return (first.text != "─" && first.text != "━") || !isRule(index - 1)
+        }
+        while index > 0 && continuesPreviousLine(index) { index -= 1 }
+        // Codex explicitly positions draft lines on the same shaded background.
+        // An unshaded Claude composer is bounded by a horizontal rule.
+        guard let paper = snapshot.rows[index].cells.first?.attribute.bg else { return nil }
+        let start = index
+        var fallback: (Int, Int, Int)?
         while true {
             let row = snapshot.rows[index]
             if let column = row.cells.firstIndex(where: { !$0.isBlank && $0.text != " " }) {
-                if !row.isWrapped, TerminalTranscriptRole.classify(row.cells[column].text) == .prompt {
+                let continuation = continuesPreviousLine(index)
+                if !continuation, TerminalTranscriptRole.classify(row.cells[column].text) == .prompt {
                     if column == 0 && (index == start || paper != .defaultColor) { return (cursor, index, column) }
                     if isRule(index - 1) { return (cursor, index, column) }
                     // A continuation can itself start with a quoted chevron.
@@ -197,7 +207,7 @@ final class TerminalTranscriptOverlay: NSView {
                 }
                 // Provider continuation lines are indented. A flush-left
                 // message or separator ends the search for the composer.
-                if column == 0 && !row.isWrapped { break }
+                if column == 0 && !continuation { break }
             }
             guard index > 0, snapshot.rows[index - 1].cells.first?.attribute.bg == paper else { break }
             if index == start, paper == .defaultColor, !snapshot.inputState.bracketedPasteMode,

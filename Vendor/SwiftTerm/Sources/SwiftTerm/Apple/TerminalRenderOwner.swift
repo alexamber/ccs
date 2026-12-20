@@ -530,18 +530,32 @@ final class TerminalRenderOwner: Sendable {
         }
     }
 
-    /// Prepares and draws one detached-surface frame. Only the checked main
-    /// effects value leaves the render owner.
-    func renderPublishedFrame () -> MainFrameEffects? {
-        guard let request = mailbox.takeRequest() else { return nil }
-        guard let prepared = prepareFrame(request) else { return nil }
 #if canImport(MetalKit)
-        if prepared.needsMetalDisplay && metalNeedsExternalDraw {
-            renderMetal()
+    /// The worker's frameLock keeps the surface installed. Wait for a buffer
+    /// before sampling the grid so input and scrolling during a long wait
+    /// reach this frame. Neither input lock is held during acquisition.
+    func renderPublishedFrame(
+        acquire: (any MetalRenderSurface) -> MetalDrawableFrame? = { $0.acquireDrawableFrame() }
+    ) -> MainFrameEffects? {
+        guard let surface = withRenderState({ $0.renderer?.availableSurface() }) else { return nil }
+        let interval = Profiling.begin(.metalDrawable)
+        let frame = acquire(surface)
+        interval.end()
+        guard let request = mailbox.takeRequest(), let prepared = prepareFrame(request) else { return nil }
+        if prepared.needsMetalDisplay {
+            withRenderState { state in
+                guard let renderer = state.renderer else { return }
+                if let frame {
+                    renderer.render(frame: frame)
+                } else {
+                    renderer.discardPreparedSnapshot()
+                    renderer.requestRedraw?()
+                }
+            }
         }
-#endif
         return prepared.mainEffects
     }
+#endif
 
     /// `afterTakingRequest` runs between the moment the frame takes its
     /// inputs and the moment it takes the terminal lock. Tests use it to put
@@ -1027,8 +1041,7 @@ final class TerminalRenderOwner: Sendable {
             context: context)
     }
 
-    func renderMetal (frame: MetalDrawableFrame? = nil,
-                      acquire: (any MetalRenderSurface) -> MetalDrawableFrame? = { $0.acquireDrawableFrame() }) {
+    func renderMetal (frame: MetalDrawableFrame? = nil) {
         if let frame {
             withRenderState { $0.renderer?.render(frame: frame) }
             return
@@ -1037,12 +1050,13 @@ final class TerminalRenderOwner: Sendable {
         // layer can wait many refreshes for a drawable. Keep both the terminal
         // and render-state locks free for the entire wait.
         let pending = withRenderState { state -> (any MetalRenderSurface, ObjectIdentifier, UInt64)? in
-            guard let renderer = state.renderer, let surface = renderer.pendingSurface() else { return nil }
+            guard let renderer = state.renderer, renderer.hasPreparedSnapshot,
+                  let surface = renderer.availableSurface() else { return nil }
             return (surface, ObjectIdentifier(renderer), renderer.snapshotGeneration)
         }
         guard let (surface, identity, generation) = pending else { return }
         let interval = Profiling.begin(.metalDrawable)
-        let drawable = acquire(surface)
+        let drawable = surface.acquireDrawableFrame()
         interval.end()
         withRenderState { state in
             guard let renderer = state.renderer, ObjectIdentifier(renderer) == identity,

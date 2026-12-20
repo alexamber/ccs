@@ -20,6 +20,24 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
         try body(pane, client)
     }
 
+    func testInputOnlyRepaintsBlinkingCursorWhenHidden() {
+        MainActor.assumeIsolated {
+            let state = MetalRedrawState()
+            let draws = Locked(0)
+            state.configure { draws.withLock { $0 += 1 } }
+            let blink = MetalCursorBlinkController(redrawState: state)
+            defer { blink.shutdown() }
+            _ = state.setCursorBlinkWanted(true)
+            blink.apply(shouldBlink: true)
+            blink.resetAfterInput()
+            XCTAssertEqual(draws.withLock { $0 }, 0)
+            state.toggleCursorBlink()
+            blink.resetAfterInput()
+            XCTAssertTrue(state.cursorBlinkOn)
+            XCTAssertEqual(draws.withLock { $0 }, 1)
+        }
+    }
+
     func testInputDuringBlockedDrawableAcquisition() throws {
         try withEchoTerminal { pane, client in
             try XCTSkipUnless(client.isUsingMetalRenderer && client.isUsingRenderLoop)
@@ -31,18 +49,22 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
             let done = DispatchSemaphore(value: 0)
             client.withRenderLoopSuspended {
                 XCTAssertTrue(owner.waitForMetalIdle())
-                XCTAssertTrue(MainActor.assumeIsolated { client.refreshSnapshotForMetal() })
+                MainActor.assumeIsolated {
+                    if let state = client.captureFrameViewState() { owner.mailbox.publish(state) }
+                }
                 DispatchQueue.global().async {
-                    owner.renderMetal(acquire: { _ in
+                    _ = owner.renderPublishedFrame { _ in
                         entered.signal()
                         _ = release.wait(timeout: .now() + 2)
                         return nil
-                    })
+                    }
                     done.signal()
                 }
                 defer {
                     release.signal()
                     XCTAssertEqual(done.wait(timeout: .now() + 1), .success)
+                    // The first snapshot after the wait must include the key.
+                    XCTAssertTrue(owner.inspection().rowTexts.joined().contains("x"))
                 }
                 guard entered.wait(timeout: .now() + 1) == .success else { return XCTFail("No drawable requested") }
                 let start = CACurrentMediaTime()
@@ -190,7 +212,11 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
         window.contentView = pane
         window.orderFrontRegardless()
         defer { pane.stop(); window.close() }
-        try pane.start(command: "exec /bin/cat", directory: "/tmp", environment: [:])
+        try pane.start(command: """
+            read -r reply
+            printf '\\033[?2004lNormal output'
+            exec /bin/cat
+            """, directory: "/tmp", environment: [:])
         let view = try XCTUnwrap(pane.terminal)
         let marker = try XCTUnwrap(pane.subviews.compactMap { $0 as? TerminalPromptMarker }.first)
         view.feed(text: "\u{1b}[?2004h› Draft\r\nModel status\r\nShortcut hint\u{1b}[1;3H")
@@ -205,8 +231,10 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
             XCTAssertEqual(view.frame.maxX, pane.bounds.maxX)
             XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("Shortcut hint"))
         }
-        view.feed(text: "\u{1b}[?2004l\r\nNormal output")
-        XCTAssertTrue(eventually { view.frame == pane.terminalArea })
+        view.send(txt: "\r")
+        XCTAssertTrue(eventually {
+            view.frame == pane.terminalArea && view.visibleRowsText(0..<3).joined().contains("Normal output")
+        })
     }
 
     func testShrinkingComposerRevealsHistoryAndPreservesManualScroll() throws {

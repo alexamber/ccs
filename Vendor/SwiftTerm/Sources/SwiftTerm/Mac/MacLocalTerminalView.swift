@@ -218,6 +218,7 @@ private final class LocalProcessTerminalViewProcessAdapter:
     private let outputHandler: LockedVoidCallback
     private let windowSize = Locked(winsize())
     private let inputProcess = Locked(WeakLocalProcessInputReference())
+    private let pendingInput = Locked<UInt64?>(nil)
     private let failureHandler: @MainActor @Sendable (LocalProcessError) -> Void
     private let terminationHandler: @MainActor @Sendable (Int32?) -> Void
 
@@ -244,6 +245,7 @@ private final class LocalProcessTerminalViewProcessAdapter:
     }
 
     func sendInput(_ bytes: [UInt8]) {
+        pendingInput.withLock { $0 = DispatchTime.now().uptimeNanoseconds }
         inputProcess.withLock { reference in
             reference.value?.send(data: bytes[...])
         }
@@ -262,28 +264,44 @@ private final class LocalProcessTerminalViewProcessAdapter:
     }
 
     func dataReceived(slice: ArraySlice<UInt8>) {
-        frameSignal.markDirty()
+        let input = beginOutput()
         let parse = Profiling.begin(.ioParse, "bytes=%d", slice.count)
-        _ = renderOwner.feed(bytes: slice)
+        let synchronized = renderOwner.feed(bytes: slice)
         parse.end()
-        diagnosticsState.withLock { diagnostics in
-            diagnostics.bytesFed += slice.count
-            diagnostics.batches += 1
-        }
-        outputHandler.call()
-        frameSignal.markDirty()
+        finishOutput(slice.count, input: input, synchronized: synchronized)
     }
 
     func dataReceivedBorrowed(_ bytes: Span<UInt8>) {
-        frameSignal.markDirty()
+        let input = beginOutput()
         let parse = Profiling.begin(.ioParse, "bytes=%d", bytes.count)
-        _ = renderOwner.feed(borrowedBytes: bytes)
+        let synchronized = renderOwner.feed(borrowedBytes: bytes)
         parse.end()
+        finishOutput(bytes.count, input: input, synchronized: synchronized)
+    }
+
+    private func beginOutput() -> UInt64? {
+        // Overlap wakeup with bulk parsing. For a keystroke, wait until the
+        // reply is parsed so a stale frame doesn't take the next drawable.
+        let input = pendingInput.withLock { $0 }
+        if input == nil { frameSignal.markDirty() }
+        return input
+    }
+
+    private func finishOutput(_ count: Int, input: UInt64?, synchronized: Bool?) {
         diagnosticsState.withLock { diagnostics in
-            diagnostics.bytesFed += bytes.count
+            diagnostics.bytesFed += count
             diagnostics.batches += 1
         }
         outputHandler.call()
+        // A synchronized redraw (DEC 2026) can span multiple PTY reads.
+        // Spend the single immediate tick only once the new screen is ready.
+        if let input, synchronized == false {
+            pendingInput.withLock { if $0 == input { $0 = nil } }
+            if DispatchTime.now().uptimeNanoseconds &- input < 250_000_000 {
+                frameSignal.requestImmediateTick()
+                return
+            }
+        }
         frameSignal.markDirty()
     }
 

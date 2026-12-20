@@ -5,7 +5,7 @@ Press **Return** to resume work. CCS finds an open session first. By default,
 new and resumed sessions open in a CCS workspace where you can browse files,
 review code and send selected passages with your next prompt.
 
-This reissue is **CCS 2.0.0, build 29**. If you have an earlier build, including 2.0.1 or 2.1.0, use **Check for Updates** in CCS.
+This reissue is **CCS 2.0.0, build 30**. If you have an earlier build, including 2.0.1 or 2.1.0, use **Check for Updates** in CCS.
 
 See [what’s new in CCS 2.0.0](docs/release-notes-2.0.0.md) before upgrading.
 
