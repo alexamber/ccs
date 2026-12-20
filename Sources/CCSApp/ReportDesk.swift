@@ -6,33 +6,6 @@ private final class ReportWindow: NSWindow {
     var shortcut: ((NSEvent) -> Bool)?
     var onScroll: ((NSPoint, NSEvent) -> Bool)?
     var onPointerMove: ((NSPoint) -> Void)?
-    // SwiftTerm drives its own frames. Only the native list needs a separate
-    // refresh request while the user is moving through its rows.
-    private var interactionLink: CADisplayLink?
-    private var activeUntil: CFTimeInterval = 0
-
-    func configureRefresh(fullScreen: Bool) {
-        interactionLink?.invalidate()
-        interactionLink = nil
-        guard fullScreen, let screen, screen.maximumFramesPerSecond > 60,
-              screen.minimumRefreshInterval < screen.maximumRefreshInterval else { return }
-        let rate = Float(min(120, screen.maximumFramesPerSecond))
-        let link = displayLink(target: self, selector: #selector(refreshTick(_:)))
-        link.isPaused = true
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: rate, maximum: rate, preferred: rate)
-        link.add(to: .main, forMode: .common)
-        interactionLink = link
-    }
-
-    @objc private func refreshTick(_ link: CADisplayLink) {
-        if !isKeyWindow || CACurrentMediaTime() >= activeUntil { link.isPaused = true }
-    }
-
-    func noteListInteraction() {
-        guard let link = interactionLink, isKeyWindow else { return }
-        activeUntil = CACurrentMediaTime() + 0.25
-        if link.isPaused { link.isPaused = false }
-    }
 
     override func sendEvent(_ event: NSEvent) {
         if isKeyWindow, event.type == .mouseMoved || event.type == .leftMouseDown {
@@ -54,6 +27,8 @@ private final class ReportWindow: NSWindow {
 /// Both panes belong to one ordinary AppKit window. Spaces, full screen,
 /// window tiling, minimization and display changes are all handled by macOS.
 final class ReportDesk: NSObject, NSWindowDelegate {
+    private var inFullScreen = false
+    private var refreshPanel: FullScreenRefreshPanel?
     private let engine: Engine
     private let search: ReportSearch
     private let defaults: UserDefaults
@@ -341,10 +316,15 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         for name in [ReportSessionStore.changed, ReportSessionStore.externalChanged] {
             NotificationCenter.default.addObserver(self, selector: #selector(sessionsChanged), name: name, object: nil)
         }
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+                     NSApplication.didChangeScreenParametersNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(refreshEnvironmentChanged), name: name, object: nil)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshEnvironmentChanged),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         window.onScroll = { [weak self] point, event in
             guard let self else { return false }
             if self.showingPicker && self.picker.view.bounds.contains(self.picker.view.convert(point, from: nil)) {
-                self.window.noteListInteraction()
                 self.picker.noteWheel(at: point)
                 return false
             }
@@ -374,10 +354,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                     self.refreshMarkers()
                     self.updateFooter()
                 }
-                if self.showingPicker && !self.browser.hasFocus && self.picker.handle(event) {
-                    self.window.noteListInteraction()
-                    return nil
-                }
+                if self.showingPicker && !self.browser.hasFocus && self.picker.handle(event) { return nil }
                 return event
             }
             let point = event.locationInWindow
@@ -1457,6 +1434,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             if !searchPaused { search.stop(); searchPaused = true }
             return
         }
+        // AppKit can finish a Space change before it reports final visibility.
+        if inFullScreen && refreshPanel?.isVisible != true { updateRefresh() }
         updateFooter()
         if searchPaused && showingPicker { searchHistory(); updateChoices() }
         if let item = displayedSession, item.metadata?.transcriptURL == nil,
@@ -1466,17 +1445,50 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if artifactVisible { web?.refreshIfChanged() }
     }
 
-    func windowDidEnterFullScreen(_ notification: Notification) { window.configureRefresh(fullScreen: true) }
-    func windowDidExitFullScreen(_ notification: Notification) { window.configureRefresh(fullScreen: false) }
-    func windowDidChangeScreen(_ notification: Notification) {
-        window.configureRefresh(fullScreen: window.styleMask.contains(.fullScreen))
+    @objc private func refreshEnvironmentChanged(_ notification: Notification) { updateRefresh() }
+
+    private func updateRefresh() {
+        guard inFullScreen, NSApp.isActive, window.isKeyWindow, window.isVisible,
+              window.occlusionState.contains(.visible), window.isOnActiveSpace,
+              let screen = window.screen, screen.maximumFramesPerSecond > 60,
+              screen.minimumRefreshInterval < screen.maximumRefreshInterval else {
+            stopRefresh()
+            return
+        }
+        if refreshPanel == nil { refreshPanel = FullScreenRefreshPanel() }
+        refreshPanel?.start(on: screen)
     }
 
+    private func stopRefresh() {
+        refreshPanel?.stop()
+        refreshPanel = nil
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        inFullScreen = true
+        DispatchQueue.main.async { [weak self] in self?.updateRefresh() }
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        inFullScreen = false
+        stopRefresh()
+    }
+
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        inFullScreen = true
+        updateRefresh()
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) { updateRefresh() }
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateRefresh() }
+
     func windowDidResignKey(_ notification: Notification) {
+        stopRefresh()
         displayedSession?.terminal.timeline.hide()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        updateRefresh()
         guard isOpen else { return }
         lastFocused = .now
         focusPrompt()
@@ -1488,7 +1500,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        window.configureRefresh(fullScreen: false)
+        inFullScreen = false
+        stopRefresh()
         dismissBrowser()
         guard isOpen else { return }
         generation += 1

@@ -1,10 +1,16 @@
 # Workspace performance review
 
+## Full-screen refresh in 2.0.0 build 31
+
+On the affected 16-inch M4 Pro, a separate animated surface repeatedly stopped the stutter while a refresh request alone did not. Build 31 uses a 2-point, nearly transparent, nonactivating panel in the corner of the workspace display. Its display link changes only a layer color. The terminal still draws on demand.
+
+The panel runs continuously while the workspace is key, visible and in native full screen on an adaptive display above 60 Hz. Keeping it active across pauses protects the first keystroke after idle and can increase power use. Losing focus, switching away, leaving full screen or closing the window stops it. The panel ignores clicks and stays out of window cycling and the Window menu.
+
 ## Full-screen input in 2.0.0 build 30
 
 The 16-inch M4 Pro still showed delayed typing on both renderers. In the supplied profile the main thread was free while Metal waited for a drawable. Animating a separate window masked the symptom. That experiment could change both refresh cadence and composition, so it leaves the cause open.
 
-The terminal now requests up to 120 Hz on its own frame driver on adaptive full-screen displays. That driver still pauses on idle and occlusion. ⌘K requests the faster cadence while navigating the list. CCS adds no auxiliary window or synthetic animation.
+Build 30 requested up to 120 Hz on the terminal frame driver on adaptive full-screen displays. That driver paused on idle and occlusion. ⌘K requested the faster cadence while navigating the list. The reported stutter persisted.
 
 * Resetting an already visible cursor skips a redundant repaint. The first complete output batch after input can request a frame immediately. A synchronized redraw spanning multiple reads keeps that request until the update ends.
 * The Metal worker waits for a drawable before taking the terminal snapshot. Typing and scrolling can continue during the wait and affect the first frame after it. The blocked-drawable test checks that snapshot with a real PTY.

@@ -77,6 +77,10 @@ final class ReportSpacesTests: XCTestCase {
             """, environment: env)
         desk.focusEmbedded(session)
         let window = try XCTUnwrap(desk.header.window)
+        func activeRefreshPanel() -> FullScreenRefreshPanel? {
+            NSApp.windows.compactMap { $0 as? FullScreenRefreshPanel }.first { $0.isVisible }
+        }
+        XCTAssertNil(activeRefreshPanel())
         XCTAssertTrue(pump { window.isMainWindow && window.isKeyWindow })
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
         assertMenuOwnership()
@@ -96,6 +100,19 @@ final class ReportSpacesTests: XCTestCase {
             return
         }
         let button = try XCTUnwrap(desk.header.arrangedSubviews.last as? NSButton)
+        let adaptive = screen.maximumFramesPerSecond > 60 && screen.minimumRefreshInterval < screen.maximumRefreshInterval
+        if adaptive {
+            guard pump(2, until: { activeRefreshPanel() != nil }), let panel = activeRefreshPanel() else {
+                XCTFail("Missing refresh panel. Key \(window.isKeyWindow), active \(NSApp.isActive), Space \(window.isOnActiveSpace), visible \(window.occlusionState.contains(.visible)), panels \(NSApp.windows.compactMap { $0 as? FullScreenRefreshPanel }.count)")
+                return
+            }
+            XCTAssertTrue(panel.ignoresMouseEvents && !panel.canBecomeKey && !panel.canBecomeMain)
+            XCTAssertTrue(panel.isExcludedFromWindowsMenu && window.isKeyWindow)
+            XCTAssertEqual(panel.frame.size, NSSize(width: 2, height: 2))
+            let layer = try XCTUnwrap(panel.contentView?.layer)
+            let initial = try XCTUnwrap(layer.backgroundColor)
+            XCTAssertTrue(pump(1) { layer.backgroundColor != initial })
+        }
         XCTAssertEqual(button.imageScaling, .scaleProportionallyUpOrDown)
         XCTAssertGreaterThanOrEqual(button.image?.size.height ?? 0, 26)
         assertMenuOwnership()
@@ -148,6 +165,7 @@ final class ReportSpacesTests: XCTestCase {
         XCTAssertTrue(button.window === window)
         desktop.makeKeyAndOrderFront(nil)
         XCTAssertTrue(pump(5) { !window.isOnActiveSpace && popup.panel.isVisible && popup.panel.isOnActiveSpace })
+        XCTAssertNil(activeRefreshPanel())
         XCTAssertEqual(popup.panel.frame, original)
         registry.openWorkspace(on: NSScreen.main)
         XCTAssertTrue(pump(5) { window.isOnActiveSpace && window.isKeyWindow && button.window === window && !popup.panel.isVisible })
@@ -155,10 +173,12 @@ final class ReportSpacesTests: XCTestCase {
         XCTAssertEqual(desks.count, 1)
         XCTAssertTrue(window.styleMask.contains(.fullScreen))
         assertMenuOwnership()
+        XCTAssertEqual(activeRefreshPanel() != nil, adaptive)
         XCTAssertFalse(window.isMiniaturized)
         XCTAssertTrue(desk.displayedSession === session)
         window.toggleFullScreen(nil)
         XCTAssertTrue(pump(8) { !window.styleMask.contains(.fullScreen) && popup.panel.isVisible })
+        XCTAssertNil(activeRefreshPanel())
         XCTAssertNil(button.window)
         XCTAssertEqual(popup.panel.frame, original)
         window.close()

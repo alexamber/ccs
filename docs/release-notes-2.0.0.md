@@ -1,11 +1,15 @@
 # CCS 2.0.0
 
-## Reissued as build 30
+## Reissued as build 31
 
 Use **Check for Updates** in CCS to install this build over previous builds of 2.0.0, 2.0.1 or 2.1.0. Homebrew may see the same version or a lower one. The in-app updater compares build numbers. Save drafts and pending comments first.
 
+- **Full-screen responsiveness.** CCS now requests a sustained refresh rate to reduce typing and scrolling delays on adaptive high-refresh screens. This applies only while the full-screen workspace is active.
+
+## Also in build 30
+
 - **Full-screen typing.** When macOS delays a frame, CCS includes the latest terminal output in the first available frame. Typing also skips a redundant cursor redraw.
-- **Adaptive displays.** The terminal requests up to 120 Hz while drawing in full screen. It pauses between updates. The session list requests a faster refresh while you navigate it.
+- **Adaptive displays.** The terminal requests up to 120 Hz while drawing in full screen. Terminal drawing pauses between updates.
 - **Uni and Colors.** The prompt style stays visible when Codex redraws the input on a line previously used for wrapped text.
 
 ## Also in build 29
