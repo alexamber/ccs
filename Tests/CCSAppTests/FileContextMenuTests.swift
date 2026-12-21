@@ -34,10 +34,11 @@ final class FileContextMenuTests: XCTestCase {
         defer { board.releaseGlobally() }
         let file = URL(fileURLWithPath: "/tmp/Plan A.pdf")
         let browser = WorkspaceBrowser()
-        browser.update(.artifacts, entries: [.init(title: "Plan A.pdf", url: file, symbol: "doc")], selected: file)
-        browser.present(.artifacts)
+        browser.pinnedFiles = { [file] }
+        browser.selectDocument(file)
+        browser.present(.files)
         let table = try XCTUnwrap(browser.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? FileTableView }.first)
-        table.menuForRow = { row in row == 0 ? FileContextMenu(url: file, pasteboard: board) : nil }
+        table.menuForRow = { row in row == 1 ? FileContextMenu(url: file, pasteboard: board) : nil }
         XCTAssertTrue(NSApp.sendAction(#selector(NSText.copy(_:)), to: table, from: nil))
         let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
         XCTAssertEqual(files, [file])
@@ -56,11 +57,11 @@ final class FileContextMenuTests: XCTestCase {
         let suite = "ccs-test-copy-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        WorkspaceArtifacts(defaults: defaults).setKept(true, url: file, scope: folder.standardizedFileURL.path, session: nil)
+        WorkspacePins(defaults: defaults).setPinned(true, url: file, scope: folder.standardizedFileURL.path)
         let desk = ReportDesk(engine: engine, defaults: defaults)
         defer { _ = desk.prepareForTermination {} }
         XCTAssertTrue(desk.open(file, nearby: []))
-        desk.showArtifactMenu()
+        desk.toggleFiles()
         let window = try XCTUnwrap(desk.header.window)
         let browser = try XCTUnwrap(window.contentView?.subviews.compactMap { $0 as? WorkspaceBrowser }.first)
         let table = try XCTUnwrap(browser.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? FileTableView }.first)
@@ -93,9 +94,9 @@ final class FileContextMenuTests: XCTestCase {
         defer { window.orderOut(nil) }
         let a = URL(fileURLWithPath: "/tmp/a/report.html"), b = URL(fileURLWithPath: "/tmp/b/report.html")
         browser.onSelect = { _, _ in XCTFail("Right-click opened an artifact") }
-        browser.update(.artifacts, entries: [.init(title: "Clear document", url: nil, symbol: "minus.circle"),
-            .init(title: "report.html", url: a, symbol: "doc"), .init(title: "report.html", url: b, symbol: "doc")], selected: a)
-        browser.present(.artifacts)
+        browser.pinnedFiles = { [a, b] }
+        browser.selectDocument(a)
+        browser.present(.files)
         browser.layoutSubtreeIfNeeded()
         let table = try XCTUnwrap(browser.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTableView }.first)
         func menu(at row: Int) throws -> FileContextMenu? {
@@ -108,7 +109,8 @@ final class FileContextMenuTests: XCTestCase {
         XCTAssertNil(try menu(at: 0))
         let snapshot = try XCTUnwrap(menu(at: 2))
         XCTAssertEqual(table.selectedRow, 1)
-        browser.update(.artifacts, entries: [], selected: nil)
+        browser.pinnedFiles = nil
+        browser.refreshPins()
         XCTAssertEqual(snapshot.url, b)
     }
 }

@@ -241,7 +241,7 @@ final class ReportSessionPickerTests: XCTestCase {
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
             timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         let menu = try XCTUnwrap(cell.menu(for: event))
-        XCTAssertEqual(menu.items.map(\.title), ["Browse Session Artifacts", "Assign Topic…"])
+        XCTAssertEqual(menu.items.map(\.title), ["Browse Session Files", "Assign Topic…"])
         var files: String?, topic: String?
         panel.picker.onFiles = { files = $0.key }
         panel.picker.onManageTopic = { session, _ in topic = session.key }

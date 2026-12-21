@@ -202,7 +202,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         scope.target = self
         scope.action = #selector(changeScope)
         scope.setAccessibilityLabel("Session scope")
-        scope.setToolTip("Sessions related to this topic or artifact", forSegment: 0)
+        scope.setToolTip("Sessions related to this topic or file", forSegment: 0)
         scope.setToolTip("Live and saved conversations across all topics", forSegment: 1)
         view = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 480))
         for subview in [toolbar, bar, scroll, status] {
@@ -727,7 +727,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         private func actionMenu() -> NSMenu? {
             guard actions.isEnabled else { return nil }
             let menu = NSMenu()
-            menu.addItem(withTitle: "Browse Session Artifacts", action: #selector(showFiles), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Browse Session Files", action: #selector(showFiles), keyEquivalent: "").target = self
             let label = topic.map { "Manage Topic · " + $0 + "…" } ?? "Assign Topic…"
             menu.addItem(withTitle: label, action: #selector(fileTopic), keyEquivalent: "").target = self
             return menu
@@ -739,7 +739,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             symbol.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
             symbol.contentTintColor = .secondaryLabelColor
             WorkspaceControls.icon(actions, "ellipsis", "Session actions")
-            actions.toolTip = "Browse session artifacts or manage topic (⌥⌘T)"
+            actions.toolTip = "Browse session files or manage topic (⌥⌘T)"
             actions.target = self
             actions.action = #selector(showActions)
             canDrawSubviewsIntoLayer = true

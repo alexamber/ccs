@@ -83,42 +83,27 @@ final class SessionArtifactTests: XCTestCase {
         XCTAssertNil(second.report, "An automatic suggestion is not an explicit user choice")
         XCTAssertEqual(desk.sessions.remembered(for: plan), first.key)
 
-        desk.showArtifactMenu()
+        desk.toggleFiles()
         let root = try XCTUnwrap(desk.header.window?.contentView)
         func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
         let browser = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceBrowser }.first)
         let table = try XCTUnwrap(views(browser).compactMap { $0 as? FileTableView }.first)
         func files() -> [URL] { (0..<table.numberOfRows).compactMap { table.menuForRow?($0)?.url } }
-        XCTAssertTrue(wait { files().contains(manual) })
-        XCTAssertFalse(files().contains(plan))
-        XCTAssertEqual(Set(files().map(\.path)), Set([manual.path, result.path]))
+        XCTAssertTrue(wait { files().contains { $0.lastPathComponent == manual.lastPathComponent } })
+        XCTAssertFalse(files().contains { $0.lastPathComponent == plan.lastPathComponent })
+        XCTAssertEqual(files().filter { $0.pathExtension == "csv" }.count, 120)
+        XCTAssertFalse(browser.tableView(table, isGroupRow: 0))
         let filter = try XCTUnwrap(views(browser).compactMap { $0 as? NSSearchField }.first)
         filter.stringValue = "Results"
         browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: filter))
-        XCTAssertEqual(files(), [result])
+        XCTAssertEqual(files().map { $0.standardizedFileURL }, [result.standardizedFileURL])
         desk.choose(third.key)
         XCTAssertTrue(filter.stringValue.isEmpty, "A session in the same folder still needs a fresh search")
-        XCTAssertTrue(wait { files().contains(result) }, "Links remain available across the topic")
-        XCTAssertFalse(files().contains(previous))
-        XCTAssertFalse(files().contains(where: { $0.pathExtension == "csv" }))
+        XCTAssertTrue(wait { files().filter { $0.pathExtension == "csv" }.count == 120 })
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         XCTAssertFalse(desk.artifactVisible)
         XCTAssertNil(desk.header.artifact.fileURL)
-
-        // A later assistant reply can deliberately share a batch. It takes
-        // one row, stays searchable in full and never interrupts the terminal.
-        let log = try XCTUnwrap(third.metadata?.transcriptURL)
-        let links = batch.prefix(8).map { "[Export](\($0.absoluteString))" }.joined(separator: " ")
-        var data = try Data(contentsOf: log)
-        data.append(0x0A)
-        data.append(try JSONSerialization.data(withJSONObject: ["type": "assistant", "message": ["content": links]]))
-        try data.write(to: log, options: .atomic)
-        browser.onRefreshArtifacts?()
-        XCTAssertTrue(wait { files().contains(batch[0]) })
-        XCTAssertEqual(files().filter { $0.pathExtension == "csv" }, [batch[0]])
-        filter.stringValue = "export-"
-        browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: filter))
-        XCTAssertEqual(Set(files()), Set(batch.prefix(8)))
-        XCTAssertFalse(desk.artifactVisible)
+        XCTAssertFalse(browser.tableView(table, isGroupRow: 0), "Session links and bulk writes cannot create pins")
         desk.choose(first.key)
         XCTAssertEqual(desk.header.artifact.fileURL, plan)
         XCTAssertEqual(desk.header.topic.title, "Alpha")
@@ -135,7 +120,8 @@ final class SessionArtifactTests: XCTestCase {
         XCTAssertEqual(desk.header.artifact.fileURL, manual)
         desk.toggleArtifact()
         XCTAssertTrue(desk.artifactVisible)
-        browser.onSelect?(.artifacts, nil)
+        let clear = try XCTUnwrap(desk.header.artifact.menu?.item(withTitle: "Clear Document"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(clear.action), to: clear.target, from: clear))
         desk.choose(first.key)
         desk.choose(second.key)
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
@@ -147,5 +133,22 @@ final class SessionArtifactTests: XCTestCase {
         desk.choose(first.key)
         desk.choose(second.key)
         XCTAssertEqual(desk.header.artifact.fileURL, b.brief)
+
+        // Both readers have the same URL. Their chosen modes are independent.
+        func reader() -> TextArtifactPreview? { views(root).compactMap { $0 as? TextArtifactPreview }.first }
+        XCTAssertTrue(wait { reader()?.readingBookmark?.rendered == true })
+        desk.choose(third.key)
+        browser.onSelect?(.files, b.brief)
+        XCTAssertTrue(wait { reader()?.readingBookmark?.rendered == true })
+        let mode = try XCTUnwrap(views(root).compactMap { $0 as? NSSegmentedControl }.first {
+            $0.accessibilityLabel() == "Markdown format"
+        })
+        mode.selectedSegment = 1
+        XCTAssertTrue(mode.sendAction(mode.action, to: mode.target))
+        XCTAssertTrue(wait { reader()?.readingBookmark?.rendered == false })
+        desk.choose(second.key)
+        XCTAssertTrue(wait { reader()?.readingBookmark?.rendered == true })
+        desk.choose(third.key)
+        XCTAssertTrue(wait { reader()?.readingBookmark?.rendered == false })
     }
 }

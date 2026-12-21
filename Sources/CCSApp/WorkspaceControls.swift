@@ -89,6 +89,15 @@ class PlainButton: NSButton {
 }
 
 enum WorkspaceControls {
+    static func documentFormat(_ label: String) -> NSSegmentedControl {
+        let control = NSSegmentedControl(labels: ["Preview", "Source"], trackingMode: .selectOne, target: nil, action: nil)
+        control.controlSize = .small
+        control.setAccessibilityLabel(label)
+        control.setToolTip("Show rendered document", forSegment: 0)
+        control.setToolTip("View source code", forSegment: 1)
+        return control
+    }
+
     static func icon(_ button: PlainButton, _ symbol: String, _ label: String) {
         button.imagePosition = .imageOnly
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)

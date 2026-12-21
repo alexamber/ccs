@@ -133,8 +133,6 @@ final class WorkspaceTopicCreationTests: XCTestCase {
         XCTAssertTrue(button.isHidden)
         browser.updateTopics(topics(), selected: nil, root: "/topics", issue: nil, mode: .unavailable("No session"))
         XCTAssertTrue(button.isHidden)
-        browser.present(.artifacts)
-        XCTAssertTrue(button.isHidden)
         browser.present(.files)
         XCTAssertTrue(button.isHidden)
     }

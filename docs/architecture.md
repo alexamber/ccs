@@ -60,7 +60,9 @@ is independent of the query string, so editing the query reuses prior work.
 attempts Metal rendering and falls back to Core Graphics. Full-screen changes
 preserve that choice.
 
-`WorkspaceHeader` groups Topic, Artifact and Session in the title bar. The
+`WorkspaceHeader` groups Topic, the filename and Session in the title bar.
+The filename reveals the document in Files. A separate pane button toggles
+the document without changing the sidebar. The
 session icon and title share one button. `WorkspacePane` defines the four
 commands used by the Workspace menu and keyboard shortcuts.
 `ReportDesk` keeps terminal ownership independent of visibility. Its hidden
@@ -88,11 +90,21 @@ the inline reader for messages without retained rows, including all saved
 turns in the alternate screen. Only expanding the list changes the
 terminal width. See [measurements](workspace-performance.md).
 
-`WorkspaceBrowser` switches between topics, artifacts and the directory tree.
+`WorkspaceBrowser` switches between Topics and Files. Files shows the session
+directory tree with optional shortcuts above it. `WorkspacePins` stores explicit
+pins per topic or unfiled workspace folder in local defaults. It imports kept
+files and previous automatic preview exclusions from `workspace.artifacts.v1`
+once. Opening a file, reviewing it and discovering assistant links leave the
+pin list unchanged. Only a session with no saved choice can get an automatic
+output preview from a file both linked and changed in that conversation.
+A temporary session inspection keeps its pin scope and preview separate from
+the active terminal and its reading history.
 `WorkspaceFileSearch` searches visible names immediately, then builds a bounded,
 temporary index of names and relative paths on a serial queue. Changing the
 root, refreshing or closing the pane invalidates the index. Revealing a
 match expands its parent folders in the regular tree.
+HTML and Markdown open rendered, with a shared Preview / Source control.
+Open as Source routes HTML directly to the text reader without loading WebKit.
 The file viewer reads large text in pages. `TopicReadingHistory` stores a relative
 document path, display mode, visibility and optional reading position per topic.
 The reader compares the saved file metadata with the open descriptor before

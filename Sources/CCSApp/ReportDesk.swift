@@ -38,6 +38,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                                  backing: .buffered, defer: false)
     private var web: ReportDocumentView?
     private let artifactPane = NSView()
+    private let htmlFormat = WorkspaceControls.documentFormat("HTML format")
     private let documentPreview = ArtifactDocumentPreview()
     // Keep at most one detached text selection during a round trip through a
     // terminal-only session. It supplies neither context nor a document title.
@@ -71,11 +72,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
     }
     private var inspectedSession: Session?
-    private var inspectedFolder: URL? { inspectedSession.map { URL(fileURLWithPath: $0.cwd, isDirectory: true) } }
-    private var inspectingOtherSession: Bool {
-        guard let inspectedSession else { return false }
-        return inspectedSession.key != active?.key
-    }
     private var previewSession: Session?
     private var temporaryPreview: Bool { previewSession != nil }
     private var keyMonitor: Any?
@@ -85,36 +81,21 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private var folder: URL?
     private var document: URL?
     private var candidates = [URL]()
-    private lazy var artifacts = WorkspaceArtifacts(defaults: defaults)
-    private var deliveries = [WorkspaceArtifacts.Link]()
-    private var artifactItems = [WorkspaceArtifacts.Item]()
-    private struct DeliveryStamp: Equatable {
-        let modified: Double
-        let transcript: ArtifactStamp?
-    }
-    private final class DeliveryScan {
-        let operation = Operation()
-        var links = [WorkspaceArtifacts.Link]()
-        var failed = false
-        var stamps = [String: DeliveryStamp]()
-    }
-    private var deliveryRequest: DeliveryScan?
-    private var deliveryStamps = [String: DeliveryStamp]()
-    private var lastDeliveryCheck = Date.distantPast
-    private var linkedTopic: SessionTopic?
-    private var artifactScope: String { scope(for: inspectedSession) }
+    private lazy var pins = WorkspacePins(defaults: defaults)
+    private var pinScope: String { scope(for: inspectedSession) }
 
     private func scope(for owner: Session?) -> String {
         if let owner {
-            return URL(fileURLWithPath: owner.topic?.folder ?? owner.cwd, isDirectory: true)
+            let record = catalog?.applying(to: owner) ?? owner
+            return URL(fileURLWithPath: record.topic?.folder ?? record.cwd, isDirectory: true)
                 .standardizedFileURL.path
         }
-        guard !scratch, let folder else { return "" }
+        if scratch { return browser.fileRoot?.standardizedFileURL.path ?? "" }
+        guard let folder else { return "" }
         return workspaceTopic.map { URL(fileURLWithPath: $0.folder, isDirectory: true) }?.standardizedFileURL.path
             ?? folder.standardizedFileURL.path
     }
 
-    private var artifactURLs: [URL] { artifactItems.filter { !$0.searchOnly }.map(\.url) }
     private var history: WorkspaceSessionCatalog?
     private var timer: Timer?
     private var generation = 0
@@ -229,7 +210,11 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             } else { self.searchHistory() }
             self.updateChoices()
         }
-        documentPreview.canComment = { [weak self] in self?.active != nil }
+        documentPreview.canComment = { [weak self] in self?.active != nil && self?.temporaryPreview == false }
+        documentPreview.onHTMLPreview = { [weak self] in
+            guard let self, self.showingSource else { return }
+            self.changeHTMLFormat()
+        }
         documentPreview.onComment = { [weak self] selection, anchor in
             self?.showComments(selection, anchor: anchor)
         }
@@ -262,30 +247,44 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             else { self.window.performClose(nil) }
         }
         documentPreview.onLocalLink = { [weak self] url in
-            guard let self, let folder = self.workspacePath, Self.supported(url) else { return false }
+            guard let self else { return false }
+            if self.temporaryPreview { return self.followInspectedLink(url) }
+            guard let folder = self.workspacePath, Self.supported(url) else { return false }
             let within = physicalPath(url.path).hasPrefix(folder + "/")
             guard within || self.candidate(for: url) != nil else { return false }
             let selected = self.candidate(for: url) ?? url
             if !self.candidates.contains(selected) { self.candidates.append(selected) }
-            self.recordOpen(selected, owner: self.previewSession)
-            self.showDocument(selected, preview: self.previewSession)
+            self.showDocument(selected)
             return true
         }
-        for (button, section) in [(header.topic, WorkspaceBrowser.Section.topics), (header.artifact, .artifacts)] {
+        for (button, section) in [(header.topic, WorkspaceBrowser.Section.topics), (header.artifact, .files)] {
             button.tag = section.rawValue
             button.target = self
             button.action = #selector(browseSection(_:))
         }
+        htmlFormat.target = self
+        htmlFormat.action = #selector(selectHTMLSource)
         header.previewToggle.target = self
         header.previewToggle.action = #selector(toggleArtifact)
         header.session.target = self
         header.session.action = #selector(toggleChooser)
         configureHeaderMenus()
-        browser.onSection = { [weak self] section in self?.openBrowser(section) }
-        browser.configureFileMenu = { [weak self] menu in self?.configureArtifactMenu(menu, owner: self?.inspectedSession) }
-        header.artifact.configureFileMenu = { [weak self] menu in self?.configureArtifactMenu(menu, owner: self?.previewSession) }
+        browser.onSection = { [weak self] section in self?.presentBrowser(section) }
+        browser.pinnedFiles = { [weak self] in
+            guard let self else { return [] }
+            return self.pins.files(scope: self.pinScope)
+        }
+        browser.onReturnToSession = { [weak self] in self?.endFileInspection() }
+        browser.configureFileMenu = { [weak self] menu in
+            guard let self else { return }
+            let owner = self.inspectedSession
+            self.configurePin(menu, owner: owner)
+            if ["htm", "html"].contains(menu.url.pathExtension.lowercased()) {
+                menu.addOpenSource { [weak self] url in self?.openFile(url, source: true, owner: owner) }
+            }
+        }
+        header.artifact.configureFileMenu = { [weak self] menu in self?.configurePin(menu, owner: self?.previewSession) }
         browser.onRefreshTopics = { [weak self] in self?.reloadTopics() }
-        browser.onRefreshArtifacts = { [weak self] in self?.refreshLinkedFiles(force: true) }
         browser.onTopicAction = { [weak self] action, anchor in
             guard let self, let catalog = self.catalog, let record = self.displayedSession?.target.session,
                   self.topicUnavailable(for: record, issue: catalog.discoveryIssue) == nil else { return }
@@ -307,14 +306,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             guard let self else { return }
             switch section {
             case .topics: self.changeTopic(url)
-            case .artifacts:
-                self.changeFile(url)
             case .files:
-                guard let url, ArtifactStamp(url) != nil else { return }
-                self.recordOpen(url)
-                if !self.candidates.contains(url) { self.candidates.append(url) }
-                self.showDocument(url, source: true)
-                self.lastPane = .artifact
+                if let url { self.openFile(url, owner: self.inspectedSession) }
             }
         }
         let root = NSView(frame: NSRect(origin: .zero, size: window.contentLayoutRect.size))
@@ -465,10 +458,9 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                 return true
             }
             if let number = Int(key), (1...9).contains(number) {
-                if self.artifactItems.isEmpty { self.rebuildArtifacts() }
-                let files = self.artifactURLs
+                let files = self.pins.files(scope: self.pinScope)
                 guard files.indices.contains(number - 1) else { return false }
-                self.changeFile(files[number - 1])
+                self.openFile(files[number - 1], owner: self.inspectedSession)
                 return true
             }
             return false
@@ -571,7 +563,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             }
             addFiles(nearby, beside: match, sharedFolder: sharedFolder)
             let changed = document != match || showingSource
-            recordOpen(match)
             showDocument(match)
             if changed && showingPicker && !selecting { picker.reset() }
             loadNearby(match)
@@ -597,7 +588,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         scratch = false
         picker.useRelatedScope()
         reloadTopics()
-        recordOpen(url)
         showDocument(url)
         lastHistoryRead = Date()
         bringForward()
@@ -674,7 +664,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                     Self.supported($0.document) && physicalPath($0.document.path).hasPrefix(physicalPath(directory.path) + "/")
                         ? $0.document : nil
                 } ?? (prior == nil ? self.candidates.first {
-                    ArtifactIndex.isAutomaticCandidate($0) && self.artifacts.isKept($0, scope: directory.standardizedFileURL.path)
+                    ArtifactIndex.isAutomaticCandidate($0) && self.pins.isPinned($0, scope: directory.standardizedFileURL.path)
                 } : nil)
                 if let first {
                     if self.candidate(for: first) == nil { self.candidates.append(first) }
@@ -720,6 +710,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     private func updateFileRoot(_ item: ReportRunningSession, resolved: Session?) {
+        guard inspectedSession == nil || inspectedSession?.key == item.key else { return }
         let path = resolved?.cwd ?? item.folder
         let live = item.terminal.browsingDirectory
         let original = item.target.session?.cwd ?? item.folder
@@ -767,7 +758,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         browser.updateTopics(entries, selected: current.map { URL(fileURLWithPath: $0.folder, isDirectory: true) },
                              root: catalog?.rootPath, issue: problem, mode: mode, sessionKey: record?.key)
         updateBrowserButtons()
-        refreshLinkedFiles()
+        browser.refreshPins()
     }
 
     private func changeTopic(_ selection: URL?) {
@@ -812,6 +803,10 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         artifactVisible && ["html", "htm"].contains(document?.pathExtension.lowercased() ?? "")
     }
 
+    @objc private func selectHTMLSource() {
+        if htmlFormat.selectedSegment == 1 && !showingSource { changeHTMLFormat() }
+    }
+
     @objc func changeHTMLFormat() {
         guard let document, canSwitchHTML else { return }
         showDocument(document, source: !showingSource, preview: previewSession)
@@ -834,13 +829,12 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     @objc func browseArtifact() {
         let panel = NSOpenPanel()
-        panel.directoryURL = folder
+        let owner = inspectedSession
+        panel.directoryURL = browser.fileRoot ?? folder
         panel.allowedContentTypes = ArtifactDocumentPreview.supportedExtensions.compactMap { UTType(filenameExtension: $0) }
         panel.beginSheetModal(for: window) { [weak self] result in
             guard let self, result == .OK, let url = panel.url, Self.supported(url) else { return }
-            if self.candidate(for: url) == nil { self.candidates.append(url) }
-            self.recordOpen(url)
-            self.showDocument(url)
+            self.openFile(url, owner: owner)
         }
     }
 
@@ -895,146 +889,35 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             if inScope && Self.supported(other) && seen.insert(other.resolvingSymlinksInPath().standardizedFileURL.path).inserted { candidates.append(other) }
         }
     }
-    func showArtifactMenu() {
-        if inspectedFolder != nil { endArtifactInspection() }
-        populateFiles()
-        presentBrowser(.artifacts)
-        refreshLinkedFiles()
-        if (history == nil || Date().timeIntervalSince(lastHistoryRead) > 30) && (workspaceTopic != nil || catalog == nil) {
-            loadHistory()
-        }
-    }
-
-    private func configureArtifactMenu(_ menu: FileContextMenu, owner: Session?) {
+    private func configurePin(_ menu: FileContextMenu, owner: Session?) {
         let scope = scope(for: owner)
         guard !scope.isEmpty, ArtifactStamp(menu.url) != nil else { return }
-        let session = owner?.key ?? active?.key
-        let listed = scope == artifactScope && artifactItems.contains { $0.url.standardizedFileURL.path == menu.url.standardizedFileURL.path }
-        menu.addArtifactActions(kept: artifacts.isKept(menu.url, scope: scope), listed: listed) { [weak self] url, keep in
+        menu.addPinAction(pinned: pins.isPinned(menu.url, scope: scope)) { [weak self] url, pin in
             guard let self else { return }
-            self.artifacts.setKept(keep, url: url, scope: scope, session: session)
-            if self.artifactScope == scope { self.rebuildArtifacts() }
+            self.pins.setPinned(pin, url: url, scope: scope)
+            if self.pinScope == scope { self.browser.refreshPins() }
         }
     }
 
-    private func recordOpen(_ url: URL, owner: Session? = nil, reviewed: Bool = false) {
-        guard reviewed || document != url || !artifactVisible else { return }
-        let scope = scope(for: owner)
-        artifacts.opened(url, scope: scope, session: owner?.key ?? active?.key, reviewed: reviewed)
-        if scope == artifactScope { rebuildArtifacts() }
-    }
-
-    private func rebuildArtifacts() {
-        artifactItems = artifacts.items(scope: artifactScope, active: inspectedSession?.key ?? active?.key,
-                                        inspecting: inspectedSession?.key, links: deliveries)
-        updateFileEntries()
-    }
-
-    // Only the explicit Artifacts view reads linked sessions. Issue one
-    // request at a time so switching sessions can preempt a long topic.
-    private func refreshLinkedFiles(force: Bool = false) {
-        let topic = workspaceTopic
-        if linkedTopic != topic {
-            linkedTopic = topic
-            if inspectedSession == nil { endArtifactInspection(reset: true) }
-        }
-        guard !browser.isHidden, browser.section == .artifacts else { return }
-        var records = [Session]()
-        let label: String
-        if let inspectedSession {
-            records = [inspectedSession]
-            label = "Session · " + inspectedSession.displayTitle
-        } else {
-            if let active, let record = record(for: active) { records.append(record) }
-            if let topic {
-                label = "Topic · " + topic.name
-                let linked = sessions.running.compactMap { record(for: $0) } + (history?.sessions ?? [])
-                records += linked.filter { $0.topic == topic }.sorted { $0.mtime > $1.mtime }
-            } else {
-                label = scratch ? "Workspace" : folder?.lastPathComponent ?? "Workspace"
-            }
-        }
-        var seen = Set<String>()
-        records = records.filter { !$0.key.hasPrefix("codex:local-") && seen.insert($0.key).inserted }
-        let request = DeliveryScan()
-        let current = inspectedSession?.key ?? active?.key
-        for record in records {
-            request.stamps[record.key] = DeliveryStamp(modified: record.mtime,
-                transcript: record.key == current ? record.transcriptURL.flatMap(ArtifactStamp.init) : nil)
-        }
-        lastDeliveryCheck = Date()
-        if !force && deliveryRequest?.stamps == request.stamps { return }
-        deliveryRequest?.operation.cancel()
-        deliveryRequest = request
-        let scope = artifactScope
-        let path: String? = scope.isEmpty ? nil : scope
-        if !force {
-            let unchanged = Set(records.filter { deliveryStamps[$0.key] == request.stamps[$0.key] }.map(\.key))
-            records.removeAll { unchanged.contains($0.key) }
-            request.links = deliveries.filter { unchanged.contains($0.session) }
-        }
-        if !records.isEmpty {
-            browser.setArtifactScope(label, path: path, loading: true)
-            rebuildArtifacts()
-        }
-        loadDeliveries(records[...], request: request, label: label, path: path, reload: force ? current : nil)
-    }
-
-    private func loadDeliveries(_ records: ArraySlice<Session>, request: DeliveryScan, label: String, path: String?,
-                                reload: String?) {
-        guard let session = records.first else {
-            deliveryRequest = nil
-            deliveryStamps = request.stamps
-            deliveries = request.links
-            browser.setArtifactScope(label, path: path, issue: request.failed ? "Some session links couldn’t be checked." : nil)
-            rebuildArtifacts()
-            return
-        }
-        engine.loadDeliveries(session, requireWrite: false, reload: reload == session.key,
-                              operation: request.operation) { [weak self] result in
-            guard let self, self.deliveryRequest === request, !request.operation.isCancelled else { return }
-            if let urls = try? result.get() {
-                request.links += urls.map { WorkspaceArtifacts.Link(url: $0, session: session.key, date: session.mtime) }
-                if self.deliveries.isEmpty && !urls.isEmpty && records.count > 1 {
-                    self.deliveries = request.links
-                    self.rebuildArtifacts()
-                }
-            } else {
-                request.stamps[session.key] = nil
-                request.failed = true
-            }
-            self.loadDeliveries(records.dropFirst(), request: request, label: label, path: path, reload: reload)
-        }
-    }
-
-    private func checkCurrentDeliveries() {
-        guard !browser.isHidden, browser.section == .artifacts, deliveryRequest == nil,
-              Date().timeIntervalSince(lastDeliveryCheck) >= 4,
-              let session = inspectedSession ?? active.flatMap({ record(for: $0) }),
-              let previous = deliveryStamps[session.key] else { return }
-        lastDeliveryCheck = Date()
-        if previous.modified != session.mtime || previous.transcript != session.transcriptURL.flatMap(ArtifactStamp.init) {
-            refreshLinkedFiles()
-        }
-    }
-
-    private func endArtifactInspection(reset: Bool = false) {
-        deliveryRequest?.operation.cancel()
-        deliveryRequest = nil
-        deliveryStamps.removeAll()
-        if reset || inspectedSession != nil {
-            deliveries.removeAll()
-            artifactItems.removeAll()
-            browser.resetPosition(.artifacts)
-        }
+    private func endFileInspection() {
+        guard inspectedSession != nil else { return }
         inspectedSession = nil
+        browser.inspectionTitle = nil
+        if let active { updateFileRoot(active, resolved: record(for: active)) }
+        else { browser.setFileRoot(scratch ? nil : folder) }
+        browser.resetFileNavigation()
     }
 
+    // Browsing another session is temporary. Its preview and pin actions have
+    // an owner separate from the live terminal, even for a shared directory.
     private func browseFiles(for session: Session) {
-        endArtifactInspection(reset: true)
-        inspectedSession = catalog?.applying(to: session) ?? session
-        presentBrowser(.artifacts)
-        refreshLinkedFiles()
+        let record = catalog?.applying(to: session) ?? session
+        inspectedSession = record.key == active?.key ? nil : record
+        browser.inspectionTitle = inspectedSession?.displayTitle
+        if let item = sessions.session(record.key) { updateFileRoot(item, resolved: record) }
+        else { browser.setFileRoot(URL(fileURLWithPath: record.cwd, isDirectory: true)) }
+        browser.resetFileNavigation()
+        presentBrowser(.files)
     }
 
     private func topicUnavailable(for session: Session?, issue: String?) -> String? {
@@ -1145,18 +1028,21 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     @objc private func browseSection(_ button: NSButton) {
-        if let section = WorkspaceBrowser.Section(rawValue: button.tag) { toggleBrowser(section) }
+        guard let section = WorkspaceBrowser.Section(rawValue: button.tag) else { return }
+        if section == .files, let previewSession, browser.isHidden || browser.section != .files {
+            browseFiles(for: previewSession)
+        } else {
+            toggleBrowser(section)
+        }
+        if section == .files, !browser.isHidden, let document {
+            browser.revealInFiles(document, preferPin: true)
+        }
     }
 
     @objc func toggleSidebar() { toggleBrowser(browser.section) }
 
     private func toggleBrowser(_ section: WorkspaceBrowser.Section) {
         if !browser.isHidden && browser.section == section { dismissBrowser() }
-        else { openBrowser(section) }
-    }
-
-    private func openBrowser(_ section: WorkspaceBrowser.Section) {
-        if section == .artifacts { showArtifactMenu() }
         else { presentBrowser(section) }
     }
 
@@ -1171,8 +1057,10 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             else if artifactVisible && containsFocus(artifactPane) { browserReturnPane = .document }
             else { browserReturnPane = .terminal }
         }
-        if section != .artifacts { endArtifactInspection() }
-        if section == .topics { reloadTopics() }
+        if section == .topics {
+            endFileInspection()
+            reloadTopics()
+        }
         browserCollapsed.isActive = false
         browserLeading.isActive = true
         browser.present(section)
@@ -1182,8 +1070,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private func dismissBrowser() {
         guard !browser.isHidden else { return }
         let restoreFocus = browser.hasFocus || window.firstResponder == nil || window.firstResponder === window
-        endArtifactInspection()
         browser.isHidden = true
+        endFileInspection()
         updateBrowserButtons()
         browserLeading.isActive = false
         browserCollapsed.isActive = true
@@ -1201,37 +1089,25 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private func populateFiles() {
         updateNewSessionLabel(topic: workspaceTopic)
         header.artifact.fileURL = document
-        header.artifact.title = document?.lastPathComponent ?? "Artifacts"
-        let symbol = web == nil ? (document.map(WorkspaceControls.fileSymbol) ?? "doc") : "globe"
+        header.artifact.title = document?.lastPathComponent ?? "Files"
+        let symbol = web == nil ? (document.map(WorkspaceControls.fileSymbol) ?? "folder") : "globe"
         header.artifact.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         updateBrowserButtons()
-        updateFileEntries()
-    }
-
-    private func updateFileEntries() {
-        var entries = [WorkspaceBrowser.Entry]()
-        let base = inspectedFolder?.path ?? workspaceTopic?.folder ?? folder?.path
-        let prefix = base.map { URL(fileURLWithPath: $0).standardizedFileURL.path + "/" }
-        for item in artifactItems {
-            let url = item.url
-            let parent = url.deletingLastPathComponent().standardizedFileURL.path
-            let path: String?
-            if let prefix, parent + "/" == prefix { path = nil }
-            else if let prefix, parent.hasPrefix(prefix) { path = String(parent.dropFirst(prefix.count)) }
-            else { path = shortPath(parent) }
-            let html = ["htm", "html"].contains(url.pathExtension.lowercased())
-            let count = item.versions > 1 ? "\(item.versions) related files" : nil
-            let detail = [count, path].compactMap { $0 }.joined(separator: " · ")
-            let symbol = item.kept ? "pin.fill" : html ? "globe" : WorkspaceControls.fileSymbol(url)
-            entries.append(.init(title: url.lastPathComponent, url: url, symbol: symbol,
-                                 detail: detail.isEmpty ? nil : detail, searchOnly: item.searchOnly))
-        }
-        browser.update(.artifacts, entries: entries, selected: document)
+        browser.selectDocument(document)
     }
 
     private func closeWebDocument() {
         web?.stopWatching()
         web = nil
+    }
+
+    // A link in a temporary preview cannot borrow the active session’s
+    // candidates. Keep navigation inside the inspected document’s directory.
+    private func followInspectedLink(_ url: URL) -> Bool {
+        guard let previewSession, let document, Self.supported(url),
+              physicalPath(url.path).hasPrefix(physicalPath(document.deletingLastPathComponent().path) + "/") else { return false }
+        showDocument(url, preview: previewSession)
+        return true
     }
 
     private func webDocument() -> ReportDocumentView {
@@ -1240,9 +1116,10 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         web.review.canComment = documentPreview.canComment
         web.review.onComment = documentPreview.onComment
         web.onSelectArtifact = { [weak self] url in
-            guard let self, let match = self.candidate(for: url) else { return false }
-            self.recordOpen(match, owner: self.previewSession)
-            self.showDocument(match, preview: self.previewSession)
+            guard let self else { return false }
+            if self.temporaryPreview { return self.followInspectedLink(url) }
+            guard let match = self.candidate(for: url) else { return false }
+            self.showDocument(match)
             return true
         }
         self.web = web
@@ -1258,13 +1135,16 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private func showDocument(_ url: URL, source: Bool = false, restoring bookmark: TopicReadingHistory.Bookmark? = nil,
                               chosen: Bool = true, preview: Session? = nil) {
         cancelOutput()
+        if preview != nil && !temporaryPreview { saveReadingPosition() }
         previewSession = preview
         if chosen && preview == nil { selectDocument(url) }
         let ext = url.pathExtension.lowercased()
         let html = ext == "html" || ext == "htm"
         let asText = (source && html) || !ArtifactDocumentPreview.supportedExtensions.contains(ext)
-        if document == url, showingSource == asText, !artifactPane.subviews.isEmpty {
-            setArtifactVisible(true); populateFiles(); updateChoices(); return
+        // Two sessions can keep different modes and positions in the same file.
+        let restoreReader = bookmark != nil && bookmark != documentPreview.reader?.readingBookmark
+        if !restoreReader, document == url, showingSource == asText, !artifactPane.subviews.isEmpty {
+            setArtifactVisible(true); populateFiles(); refreshMarkers(); updateChoices(); return
         }
         if document != url { cancelLaunch(returnToChooser: true) }
         showingSource = asText
@@ -1273,7 +1153,26 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         let view: NSView = isHTML ? webDocument() : documentPreview
         if view.superview !== artifactPane {
             artifactPane.subviews.forEach { $0.removeFromSuperview() }
-            view.frame = artifactPane.bounds; view.autoresizingMask = [.width, .height]; artifactPane.addSubview(view)
+            view.translatesAutoresizingMaskIntoConstraints = false
+            artifactPane.addSubview(view)
+            // Text and Markdown already have a footer. Use the same switch
+            // and inset for the web view, outside the page's click targets.
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: artifactPane.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: artifactPane.trailingAnchor),
+                view.topAnchor.constraint(equalTo: artifactPane.topAnchor),
+                view.bottomAnchor.constraint(equalTo: artifactPane.bottomAnchor, constant: isHTML ? -28 : 0)
+            ])
+            if isHTML {
+                htmlFormat.selectedSegment = 0
+                htmlFormat.translatesAutoresizingMaskIntoConstraints = false
+                artifactPane.addSubview(htmlFormat)
+                NSLayoutConstraint.activate([
+                    htmlFormat.trailingAnchor.constraint(equalTo: artifactPane.trailingAnchor, constant: -8),
+                    htmlFormat.bottomAnchor.constraint(equalTo: artifactPane.bottomAnchor, constant: -4)
+                ])
+            }
+            artifactPane.layoutSubtreeIfNeeded()
         }
         if let web = view as? ReportDocumentView {
             documentPreview.clear()
@@ -1282,7 +1181,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         } else {
             closeWebDocument()
             documentPreview.setZoom(artifactZoom)
-            if parkedReader?.file != url || parkedReader?.source != asText || documentPreview.reader == nil {
+            if restoreReader || parkedReader?.file != url || parkedReader?.source != asText || documentPreview.reader == nil {
                 documentPreview.show(url, asText: asText, restoring: bookmark)
             }
             refreshMarkers()
@@ -1309,29 +1208,24 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     @objc private func clearDocument() {
         guard document != nil, !selecting else { return }
-        changeFile(nil)
+        cancelLaunch(returnToChooser: true)
+        search.stop()
+        if let active, !temporaryPreview {
+            sessions.clearReport(active)
+            sessionHistory.remember(nil, for: active)
+        }
+        if let topic = workspaceTopic, !temporaryPreview { readingHistory.clear(in: topic.folder) }
+        resetDocument()
+        if displayedSession == nil && !showingPicker { showChooser(); loadHistory() }
+        updateChoices()
     }
 
-    private func changeFile(_ url: URL?) {
-        if let url {
-            let selected = candidate(for: url) ?? url
-            if !inspectingOtherSession && !candidates.contains(selected) { candidates.append(selected) }
-            // Looking at a different conversation's outputs must not claim
-            // them for the terminal that happens to be next to the preview.
-            recordOpen(selected, owner: inspectedSession)
-            showDocument(selected, preview: inspectingOtherSession ? inspectedSession : nil)
-            lastPane = .artifact
-        } else {
-            cancelLaunch(returnToChooser: true); search.stop()
-            if let active, !temporaryPreview {
-                sessions.clearReport(active)
-                sessionHistory.remember(nil, for: active)
-            }
-            if let topic = workspaceTopic, !temporaryPreview { readingHistory.clear(in: topic.folder) }
-            resetDocument()
-            if displayedSession == nil && !showingPicker { showChooser(); loadHistory() }
-            populateFiles(); updateChoices()
-        }
+    private func openFile(_ url: URL, source: Bool = false, owner: Session?) {
+        guard ArtifactStamp(url) != nil else { return }
+        let selected = owner == nil ? (candidate(for: url) ?? url) : url
+        if owner == nil && !candidates.contains(selected) { candidates.append(selected) }
+        showDocument(selected, source: source, preview: owner)
+        lastPane = .artifact
     }
 
     private func loadHistory() {
@@ -1350,7 +1244,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     func applyHistory(_ snapshot: HistorySnapshot) {
         history = WorkspaceSessionCatalog(snapshot)
-        refreshLinkedFiles()
         searchHistory()
         refreshActivity()
     }
@@ -1630,7 +1523,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             if case .fresh(let target) = start {
                 sameTopic = (catalog?.applying(to: target) ?? target).topic == workspaceTopic
             } else { sameTopic = true }
-            if sameTopic, let directory = start.directory, let current = self.document, artifactVisible,
+            if !temporaryPreview, sameTopic, let directory = start.directory, let current = self.document, artifactVisible,
                physicalPath(current.path).hasPrefix(physicalPath(directory.path) + "/") {
                 document = current
             } else { document = nil }
@@ -1738,20 +1631,16 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if let saved = sessionHistory.entry(for: session), saved.place?.visible != true { return }
         let request = Operation()
         outputRequest = request
-        engine.loadDeliveries(session, requireWrite: true, operation: request) { [weak self, weak item] result in
+        engine.loadSessionOutputs(session, operation: request) { [weak self, weak item] result in
             guard let self, self.outputRequest === request, let item, self.active === item else { return }
             self.outputRequest = nil
             guard let files = try? result.get(), self.document == nil, !self.selecting,
                   let record = self.record(for: item) else { return }
             let scope = self.scope(for: nil)
-            let allowed = files.filter { !self.artifacts.isRemoved($0, scope: scope) }
+            let allowed = files.filter { !self.pins.isExcludedFromPreview($0, scope: scope) }
             guard let url = allowed.first(where: { $0.standardizedFileURL.path == related?.standardizedFileURL.path }) ?? allowed.first,
                   SessionReadingHistory.permits(url, for: record, catalog: self.catalog) else { return }
             if self.candidate(for: url) == nil { self.candidates.append(url) }
-            if self.inspectedSession == nil && self.deliveries.isEmpty {
-                self.deliveries = allowed.map { WorkspaceArtifacts.Link(url: $0, session: record.key, date: record.mtime) }
-                self.rebuildArtifacts()
-            }
             let pane = self.lastPane
             self.showDocument(url, chosen: false)
             self.lastPane = pane
@@ -1792,7 +1681,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if active !== item, let session = record(for: item) {
             let place = sessionPlace(for: session, item: item, related: related)
             let sameFolder = folder?.path == session.cwd && workspaceTopic == session.topic
-            let relatedFile = related && artifactVisible && workspaceTopic == session.topic ? document : nil
+            let relatedFile = related && !temporaryPreview && artifactVisible && workspaceTopic == session.topic ? document : nil
             if !startingNew && (active != nil || document != nil) { rememberVisit() }
             // Look up both topics before detaching the outgoing session.
             switchContext(to: session)
@@ -1840,7 +1729,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     private func refreshMarkers() {
         web?.review.updateButton()
-        let notes = displayedSession?.notes.notes ?? []
+        let notes = temporaryPreview ? [] : displayedSession?.notes.notes ?? []
         documentPreview.reader?.setComments(notes.map(\.selection), excluded: Set(notes.indices.filter { !notes[$0].included }))
     }
 
@@ -1864,8 +1753,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             guard let self else { return }
             self.refreshMarkers()
             self.updateFooter()
-            if let selection {
-                self.recordOpen(selection.url, owner: self.previewSession, reviewed: true)
+            if selection != nil {
                 self.web?.review.finish()
                 if self.displayedSession == nil { self.toggleTerminal() }
                 self.documentPreview.reader?.finishComment()
@@ -1942,7 +1830,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     private func releaseSession(replacing: Bool = false) {
         cancelOutput()
-        endArtifactInspection(reset: true)
+        inspectedSession = nil
+        browser.inspectionTitle = nil
         browser.resetNavigation()
         reviewPopover?.close(); reviewPopover = nil
         if let active {
@@ -1976,7 +1865,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         // AppKit can finish a Space change before it reports final visibility.
         if inFullScreen && refreshPanel?.isVisible != true { updateRefresh() }
         updateFooter()
-        checkCurrentDeliveries()
         if searchPaused && showingPicker { searchHistory(); updateChoices() }
         if let item = displayedSession, item.metadata?.transcriptURL == nil,
            history?.session(for: item.key)?.transcriptURL == nil,

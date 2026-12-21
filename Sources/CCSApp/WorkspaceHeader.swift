@@ -71,8 +71,8 @@ final class WorkspaceHeader: NSStackView {
         topic.title = "No topic"
         topic.setAccessibilityLabel("Workspace topic")
         topic.image = NSImage(systemSymbolName: "tag", accessibilityDescription: nil)
-        artifact.title = "Artifacts"
-        artifact.setAccessibilityLabel("Artifact")
+        artifact.title = "Files"
+        artifact.setAccessibilityLabel("Files")
         artifact.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
         session.title = "Sessions"
         session.identifier = .init("pane.sessions")
@@ -123,7 +123,7 @@ final class WorkspaceHeader: NSStackView {
                        document: URL?, visible: Bool) {
         for (button, tab, path, help) in [
             (topic, WorkspaceBrowser.Section.topics, topicPath, topicHelp),
-            (artifact, .artifacts, document?.path, "Right-click for document options")
+            (artifact, .files, document?.path, "Right-click for document options")
         ] {
             let open = section == tab
             let action = (open ? "Hide " : "Show ") + tab.title

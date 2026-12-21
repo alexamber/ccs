@@ -92,6 +92,58 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertEqual(window.title, "Preview.htm")
     }
 
+    func testFilesPreviewByDefaultWithMatchingHTMLAndMarkdownSwitches() throws {
+        _ = NSApplication.shared
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let html = folder.appendingPathComponent("Index.html")
+        let markdown = folder.appendingPathComponent("Plan.md")
+        try "<title>Preview</title><p>Example</p>".write(to: html, atomically: true, encoding: .utf8)
+        try "# Plan".write(to: markdown, atomically: true, encoding: .utf8)
+        let desk = ReportDesk(engine: Engine(environment: { ["HOME": folder.path, "PATH": "/usr/bin:/bin"] }))
+        defer { _ = desk.prepareForTermination {} }
+        XCTAssertTrue(desk.open(markdown, nearby: []))
+        desk.header.artifact.performClick(nil)
+        let root = try XCTUnwrap(desk.header.window?.contentView)
+        let browser = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceBrowser }.first)
+        let table = try XCTUnwrap(views(browser).compactMap { $0 as? FileTableView }.first)
+        func format(_ expected: Int) throws -> NSSegmentedControl {
+            let controls = views(root).compactMap { $0 as? NSSegmentedControl }.filter {
+                !$0.isHiddenOrHasHiddenAncestor && $0.segmentCount == 2 && $0.label(forSegment: 0) == "Preview"
+            }
+            XCTAssertEqual(controls.count, 1)
+            let control = try XCTUnwrap(controls.first)
+            XCTAssertEqual(control.label(forSegment: 1), "Source")
+            XCTAssertEqual(control.selectedSegment, expected)
+            return control
+        }
+        XCTAssertTrue(waitUntil { table.numberOfRows == 2 })
+        _ = try format(0)
+        let menu = try XCTUnwrap(table.menuForRow?(0))
+        let action = try XCTUnwrap(menu.item(withTitle: "Open as Source"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(action.action), to: action.target, from: action))
+        _ = try format(1)
+        XCTAssertFalse(views(root).contains { $0 is WKWebView })
+        browser.onSelect?(.files, html)
+        XCTAssertTrue(waitUntil { self.views(root).contains { ($0 as? WKWebView)?.title == "Preview" } })
+        let web = try format(0)
+        web.selectedSegment = 1
+        XCTAssertTrue(web.sendAction(web.action, to: web.target))
+        let source = try format(1)
+        XCTAssertFalse(views(root).contains { $0 is WKWebView })
+        desk.toggleArtifact()
+        desk.toggleArtifact()
+        XCTAssertTrue(try format(1) === source)
+        source.selectedSegment = 0
+        XCTAssertTrue(source.sendAction(source.action, to: source.target))
+        _ = try format(0)
+        XCTAssertTrue(views(root).contains { $0 is WKWebView })
+        browser.onSelect?(.files, markdown)
+        _ = try format(0)
+        XCTAssertFalse(views(root).contains { $0 is WKWebView })
+    }
+
     func testRealPTYRemainsInOneWindowThroughNavigationAndReopening() throws {
         _ = NSApplication.shared
         let fm = FileManager.default
@@ -121,9 +173,9 @@ final class ReportDeskTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         // The user explicitly kept both reports and the other topic’s plan.
-        let library = WorkspaceArtifacts(defaults: defaults)
+        let library = WorkspacePins(defaults: defaults)
         for file in reports + [brief] {
-            library.setKept(true, url: file, scope: file.deletingLastPathComponent().standardizedFileURL.path, session: nil)
+            library.setPinned(true, url: file, scope: file.deletingLastPathComponent().standardizedFileURL.path)
         }
         let registry = ReportDeskRegistry { ReportDesk(engine: engine, defaults: defaults) }
         defer { _ = registry.prepareForTermination {} }
@@ -213,7 +265,7 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertTrue(term.window === win)
         let labels = views(root).compactMap { $0 as? NSButton }
         let topics = try XCTUnwrap(labels.first { $0.accessibilityLabel() == "Workspace topic" })
-        let files = try XCTUnwrap(labels.first { $0.accessibilityLabel() == "Artifact" })
+        let files = try XCTUnwrap(labels.first { $0.accessibilityLabel() == "Files" })
         let controls = desk.header.arrangedSubviews.compactMap { $0 as? NSButton }
         let paneButton = desk.header.previewToggle
         XCTAssertEqual(controls, [topics, files, paneButton, switcher])
@@ -237,7 +289,7 @@ final class ReportDeskTests: XCTestCase {
         files.performClick(nil)
         XCTAssertFalse(desk.artifactVisible)
         XCTAssertFalse(browser.isHidden)
-        XCTAssertTrue(files.toolTip?.hasPrefix("Hide Artifacts") == true)
+        XCTAssertTrue(files.toolTip?.hasPrefix("Hide Files") == true)
         XCTAssertEqual(desk.header.artifact.restingTint, .controlAccentColor)
         paneButton.performClick(nil)
         XCTAssertTrue(desk.artifactVisible)
@@ -250,10 +302,12 @@ final class ReportDeskTests: XCTestCase {
         files.performClick(nil)
         XCTAssertFalse(browser.isHidden)
         let sections = try XCTUnwrap(views(browser).compactMap { $0 as? NSSegmentedControl }.first { $0.identifier?.rawValue == "sidebarSections" })
-        XCTAssertEqual((0..<sections.segmentCount).compactMap { sections.label(forSegment: $0) }, ["Topics", "Artifacts", "Files"])
-        XCTAssertEqual(browser.section, .artifacts)
-        XCTAssertEqual(entries.numberOfRows, 2)
-        XCTAssertTrue((0..<entries.numberOfRows).allSatisfy { browser.tableView(entries, pasteboardWriterForRow: $0) != nil })
+        XCTAssertEqual((0..<sections.segmentCount).compactMap { sections.label(forSegment: $0) }, ["Topics", "Files"])
+        XCTAssertEqual(browser.section, .files)
+        XCTAssertTrue(waitUntil { entries.numberOfRows > 4 })
+        XCTAssertTrue(browser.tableView(entries, isGroupRow: 0))
+        XCTAssertTrue(browser.tableView(entries, isGroupRow: 3))
+        XCTAssertTrue((1...2).allSatisfy { browser.tableView(entries, pasteboardWriterForRow: $0) != nil })
         XCTAssertLessThan(term.frame.width, width)
         XCTAssertEqual(divider.frame.minX, browser.frame.maxX, accuracy: 1)
         XCTAssertTrue(waitUntil { web.title == "Notes.html" })
@@ -271,8 +325,10 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertTrue(win.performKeyEquivalent(with: escape))
         XCTAssertFalse(browser.isHidden)
         XCTAssertTrue(filter.stringValue.isEmpty)
-        XCTAssertEqual(entries.numberOfRows, 2)
-        XCTAssertTrue((0..<entries.numberOfRows).allSatisfy { browser.tableView(entries, pasteboardWriterForRow: $0) != nil })
+        XCTAssertTrue(waitUntil { entries.numberOfRows > 4 })
+        XCTAssertTrue(browser.tableView(entries, isGroupRow: 0))
+        XCTAssertTrue(browser.tableView(entries, isGroupRow: 3))
+        XCTAssertTrue((1...2).allSatisfy { browser.tableView(entries, pasteboardWriterForRow: $0) != nil })
         XCTAssertTrue(browser.hasFocus)
         XCTAssertTrue(win.performKeyEquivalent(with: escape))
         XCTAssertTrue(browser.isHidden)
@@ -280,8 +336,8 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertEqual(files.title, "Notes.html")
         XCTAssertTrue(win.firstResponder === term.terminal)
         try performMenuAction(sidebar)
-        XCTAssertEqual(browser.section, .artifacts)
-        XCTAssertEqual(sections.selectedSegment, WorkspaceBrowser.Section.artifacts.rawValue)
+        XCTAssertEqual(browser.section, .files)
+        XCTAssertEqual(sections.selectedSegment, WorkspaceBrowser.Section.files.rawValue)
         select("Report.html", in: browser, filter: filter)
         XCTAssertEqual(divider.frame.minX, browser.frame.maxX, accuracy: 1)
         try performMenuAction(sidebar)
@@ -316,14 +372,11 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertTrue(win.firstResponder === filter.currentEditor())
         XCTAssertEqual((filter.currentEditor() as? NSTextView)?.selectedRange().length, 5)
         XCTAssertEqual(browser.section, .files)
-        files.performClick(nil)
-        XCTAssertEqual(browser.section, .artifacts)
-        XCTAssertFalse(browser.isHidden)
-        XCTAssertTrue(files.toolTip?.hasPrefix("Hide Artifacts") == true)
+        XCTAssertTrue(files.toolTip?.hasPrefix("Hide Files") == true)
         files.performClick(nil)
         XCTAssertTrue(browser.isHidden)
         XCTAssertEqual(divider.frame.minX, 0, accuracy: 1)
-        XCTAssertTrue(files.toolTip?.hasPrefix("Show Artifacts") == true)
+        XCTAssertTrue(files.toolTip?.hasPrefix("Show Files") == true)
         files.performClick(nil)
         XCTAssertFalse(browser.isHidden)
         select("Notes.html", in: browser, filter: filter)
@@ -449,7 +502,7 @@ final class ReportDeskTests: XCTestCase {
                 NSApp.sendEvent(event)
             }
         }
-        desk.showArtifactMenu()
+        desk.toggleFiles()
         guard window.isKeyWindow else { return XCTFail("Could not activate the test workspace") }
         XCTAssertTrue(browser.hasFocus)
         func mouse(_ type: NSEvent.EventType, _ fraction: CGFloat, inset: CGFloat = 25) throws -> NSEvent {
@@ -787,12 +840,8 @@ final class ReportDeskTests: XCTestCase {
         for path in ["system-design-cheatsheet.html", "pdf/system-design-cheatsheet.pdf"] {
             try "fixture".write(to: output.appendingPathComponent(path), atomically: true, encoding: .utf8)
         }
-        let transcript = home.appendingPathComponent("older.jsonl")
-        let answer = "[HTML](output/system-design-cheatsheet.html) [PDF](output/pdf/system-design-cheatsheet.pdf)"
-        try JSONSerialization.data(withJSONObject: ["type": "assistant", "message": ["content": answer]]).write(to: transcript)
-        var record = try XCTUnwrap(second.target.session)
-        record.transcriptURL = transcript
-        second.metadata = record
+        let sentinel = shared.appendingPathComponent("primary.txt")
+        try Data().write(to: sentinel)
         _ = try start(shared)
         desk.openTerminal(folder: shared, screen: try XCTUnwrap(NSScreen.main), destination: .running(first))
         let root = try XCTUnwrap(desk.header.window?.contentView)
@@ -813,14 +862,55 @@ final class ReportDeskTests: XCTestCase {
             let row = try XCTUnwrap(table.view(atColumn: 0, row: index, makeIfNecessary: true))
             XCTAssertTrue(row.accessibilityLabel()?.contains(topic.name) == true)
         }
-        desk.showArtifactMenu()
+        let other = try XCTUnwrap((0..<table.numberOfRows).compactMap {
+            table.view(atColumn: 0, row: $0, makeIfNecessary: true)
+        }.first { $0.toolTip?.contains(second.folder) == true })
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        let sessionMenu = try XCTUnwrap(other.menu(for: event))
+        let browse = try XCTUnwrap(sessionMenu.item(withTitle: "Browse Session Files"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(browse.action), to: browse.target, from: browse))
         let browser = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceBrowser }.first)
         let filter = try XCTUnwrap(views(browser).compactMap { $0 as? NSSearchField }.first)
-        let entries = try XCTUnwrap(views(browser).compactMap { $0 as? NSTableView }.first)
+        let entries = try XCTUnwrap(views(browser).compactMap { $0 as? FileTableView }.first)
+        XCTAssertEqual(browser.section, .files)
+        XCTAssertTrue(desk.displayedSession === first)
         filter.stringValue = "cheatsheet"
         browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: filter))
         XCTAssertTrue(waitUntil { entries.numberOfRows == 2 })
-        XCTAssertTrue(FileManager.default.fileExists(atPath: output.appendingPathComponent("system-design-cheatsheet.html").path))
+        let report = output.appendingPathComponent("system-design-cheatsheet.html")
+        browser.onSelect?(.files, report)
+        XCTAssertTrue(desk.displayedSession === first)
+        XCTAssertNil(first.report)
+        XCTAssertNil(second.report)
+        XCTAssertEqual(desk.header.artifact.fileURL?.standardizedFileURL, report.standardizedFileURL)
+        desk.header.artifact.performClick(nil)
+        XCTAssertTrue(browser.isHidden)
+        desk.header.artifact.performClick(nil)
+        XCTAssertEqual(browser.inspectionTitle, second.target.session?.displayTitle)
+        XCTAssertTrue(waitUntil { entries.menuForRow?(entries.selectedRow)?.url.standardizedFileURL == report.standardizedFileURL })
+        let actions = try XCTUnwrap(views(browser).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "sidebarActions" })
+        let back = try XCTUnwrap(actions.menu?.item(withTitle: "Return to Active Session"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(back.action), to: back.target, from: back))
+        XCTAssertTrue(waitUntil { entries.menuForRow?(0)?.url.lastPathComponent == "primary.txt" })
+        XCTAssertTrue(filter.stringValue.isEmpty)
+        XCTAssertNil(first.report)
+
+        // Looking at the other session must preserve the choice to read raw HTML.
+        let source = shared.appendingPathComponent("source.html")
+        try "<title>Source only</title>".write(to: source, atomically: true, encoding: .utf8)
+        XCTAssertTrue(waitUntil { entries.menuForRow?(1)?.url.lastPathComponent == "source.html" })
+        let menu = try XCTUnwrap(entries.menuForRow?(1))
+        let read = try XCTUnwrap(menu.item(withTitle: "Open as Source"))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(read.action), to: menu, from: read))
+        XCTAssertEqual(first.report?.standardizedFileURL.path, source.standardizedFileURL.path)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(browse.action), to: browse.target, from: browse))
+        browser.onSelect?(.files, report)
+        XCTAssertEqual(desk.header.artifact.fileURL, report)
+        desk.choose(second.key)
+        desk.choose(first.key)
+        XCTAssertEqual(desk.header.artifact.fileURL?.standardizedFileURL.path, source.standardizedFileURL.path)
+        XCTAssertFalse(views(root).contains { $0 is WKWebView })
     }
 
     func testQuickStartAndNewSessionMountTheDestinationTerminalImmediately() throws {
@@ -915,24 +1005,24 @@ final class ReportDeskTests: XCTestCase {
         let root = try XCTUnwrap(win.contentView)
         let controls = views(root).compactMap { $0 as? NSButton }
         let topics = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Workspace topic" })
-        let files = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Artifact" })
+        let files = try XCTUnwrap(controls.first { $0.accessibilityLabel() == "Files" })
         let browser = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceBrowser }.first)
         let filter = try XCTUnwrap(views(browser).compactMap { $0 as? NSSearchField }.first)
         XCTAssertTrue(waitUntil { topics.title == "Notes" })
         let newButton = try XCTUnwrap(controls.first { $0.identifier?.rawValue == "new" })
         XCTAssertTrue(newButton.toolTip?.contains("/Notes") == true)
-        desk.showArtifactMenu()
+        desk.toggleFiles()
         let clear = try XCTUnwrap(files.menu?.item(withTitle: "Clear Document"))
         XCTAssertTrue(desk.validateMenuItem(clear))
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(clear.action), to: clear.target, from: clear))
         XCTAssertFalse(desk.validateMenuItem(clear))
-        XCTAssertEqual(files.title, "Artifacts")
+        XCTAssertEqual(files.title, "Files")
         XCTAssertTrue(desk.header.previewToggle.isHidden)
         files.performClick(nil)
         XCTAssertTrue(browser.isHidden)
         files.performClick(nil)
         XCTAssertFalse(browser.isHidden)
-        XCTAssertEqual(browser.section, .artifacts)
+        XCTAssertEqual(browser.section, .files)
         XCTAssertEqual(topics.title, "Notes")
         XCTAssertFalse(desk.artifactVisible)
         desk.choose("new")

@@ -156,18 +156,16 @@ final class Engine {
 
     /// Assistant links qualify for browsing. To open one automatically we
     /// additionally require evidence that this same conversation wrote it.
-    func loadDeliveries(_ session: Session, requireWrite: Bool, reload: Bool = false, operation: Operation,
-                        completion: @escaping (Result<[URL], Error>) -> Void) {
+    func loadSessionOutputs(_ session: Session, operation: Operation,
+                            completion: @escaping (Result<[URL], Error>) -> Void) {
         perform(on: reports, { service, _ -> [URL] in
             guard !operation.isCancelled else { throw CancellationError() }
             let record = session.provider == .claude && session.transcriptURL == nil
                 ? try service.filingSession(key: session.key) : session
-            var paths = try service.reportPresentedPaths(for: record, reload: reload, cancelled: { operation.isCancelled })
+            var paths = try service.reportPresentedPaths(for: record, cancelled: { operation.isCancelled })
             guard !paths.isEmpty else { return [] }
-            if requireWrite {
-                let outputs = Set(try service.reportOutputPaths(for: record, cancelled: { operation.isCancelled }))
-                paths.removeAll { !outputs.contains($0) }
-            }
+            let outputs = Set(try service.reportOutputPaths(for: record, cancelled: { operation.isCancelled }))
+            paths.removeAll { !outputs.contains($0) }
             guard !paths.isEmpty, !operation.isCancelled else { return [] }
             let catalog = try service.topicLibrary.load()
             let resolved = catalog.applying(to: record)

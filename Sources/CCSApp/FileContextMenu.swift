@@ -24,27 +24,29 @@ final class FileContextMenu: NSMenu {
 
     required init(coder: NSCoder) { fatalError() }
 
-    private var changeArtifact: ((URL, Bool) -> Void)?
+    private var changePin: (() -> Void)?
+    private var openSource: (() -> Void)?
 
-    func addArtifactActions(kept: Bool, listed: Bool, change: @escaping (URL, Bool) -> Void) {
-        changeArtifact = change
+    func addPinAction(pinned: Bool, change: @escaping (URL, Bool) -> Void) {
+        changePin = { [url] in change(url, !pinned) }
         addItem(.separator())
-        if !kept {
-            addItem(withTitle: "Keep as Artifact", action: #selector(keepArtifact), keyEquivalent: "").target = self
-        }
-        if kept || listed {
-            addItem(withTitle: "Remove from Artifacts", action: #selector(removeArtifact), keyEquivalent: "").target = self
-        }
+        addItem(withTitle: pinned ? "Unpin" : "Pin", action: #selector(togglePin), keyEquivalent: "").target = self
     }
 
-    @objc private func keepArtifact() { changeArtifact?(url, true) }
-    @objc private func removeArtifact() { changeArtifact?(url, false) }
+    func addOpenSource(_ action: @escaping (URL) -> Void) {
+        openSource = { [url] in action(url) }
+        insertItem(withTitle: "Open as Source", action: #selector(openAsSource), keyEquivalent: "", at: 0).target = self
+        insertItem(.separator(), at: 1)
+    }
+
+    @objc private func togglePin() { changePin?() }
+    @objc private func openAsSource() { openSource?() }
 
     private var showInFiles: ((URL) -> Void)?
 
     func addRevealInFiles(_ action: @escaping (URL) -> Void) {
         showInFiles = action
-        insertItem(withTitle: "Show in Files", action: #selector(revealInFiles), keyEquivalent: "", at: items.count - 1).target = self
+        insertItem(withTitle: "Show in Tree", action: #selector(revealInFiles), keyEquivalent: "", at: items.count - 1).target = self
     }
 
     @objc private func revealInFiles() { showInFiles?(url) }

@@ -10,6 +10,7 @@ final class ArtifactDocumentPreview: NSView {
     var onMarker: ((Int) -> Void)?
     var canComment: (() -> Bool)?
     var onComment: ((ReviewSelection, NSView) -> Void)?
+    var onHTMLPreview: (() -> Void)?
     var reader: TextArtifactPreview? { subviews.first as? TextArtifactPreview }
 
     private var zoom: CGFloat = 1
@@ -72,6 +73,9 @@ final class ArtifactDocumentPreview: NSView {
         let view: NSView
         if asText || ArtifactTextStyle.extensions.contains(url.pathExtension.lowercased()) {
             let text = TextArtifactPreview()
+            if asText && ["html", "htm"].contains(url.pathExtension.lowercased()) {
+                text.onHTMLPreview = onHTMLPreview
+            }
             text.onLocalLink = onLocalLink
             text.onComment = onComment
             text.canComment = canComment
@@ -371,7 +375,8 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
     private var queued = [ReviewSelection]()
     private var rendered: Bool { !format.isHidden && format.selectedSegment == 0 }
     private let comment = SelectionCommentButton()
-    private let format = NSSegmentedControl(labels: ["Rendered", "Source"], trackingMode: .selectOne, target: nil, action: nil)
+    var onHTMLPreview: (() -> Void)?
+    private let format = WorkspaceControls.documentFormat("Markdown format")
     private let scroll = NSTextView.scrollableTextView()
     private let position = NSScroller(frame: NSRect(x: 0, y: 0, width: 15, height: 100)), label = NSTextField(labelWithString: "")
     private let field = NSSearchField(), findBar = NSStackView()
@@ -394,7 +399,6 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         position.setAccessibilityLabel("Document position")
         position.isHidden = true
         label.font = .systemFont(ofSize: 11); label.textColor = .secondaryLabelColor
-        format.controlSize = .small; format.setAccessibilityLabel("Markdown format")
         format.target = self; format.action = #selector(changeFormat)
         let find = PlainButton()
         find.target = self
@@ -408,7 +412,7 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         changes.action = #selector(reviewChanges)
         changes.controlSize = .small
         changes.isHidden = true
-        let bar = NSStackView(views: [label, NSView(), changes, format, find])
+        let bar = NSStackView(views: [label, NSView(), changes, find, format])
         field.placeholderString = "Find in document"; field.delegate = self
         field.sendsSearchStringImmediately = true
         let prev = PlainButton(), next = PlainButton()
@@ -649,8 +653,9 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         prefixes.removeAll()
         file = url; sections = []; last = 0; hit = nil; pendingFind = nil
         stamp = nil; original = nil; beforeRefresh = nil; keptVersion = nil; changes.isHidden = true
-        format.isHidden = !MarkdownArtifact.supports(url)
-        format.selectedSegment = !format.isHidden && bookmark?.rendered == false ? 1 : 0
+        format.isHidden = onHTMLPreview == nil && !MarkdownArtifact.supports(url)
+        format.setAccessibilityLabel(onHTMLPreview == nil ? "Markdown format" : "HTML format")
+        format.selectedSegment = onHTMLPreview != nil || (!format.isHidden && bookmark?.rendered == false) ? 1 : 0
         field.stringValue = ""; findBar.isHidden = true
         configureFormat()
         load(center: 0, restoring: bookmark)
@@ -676,6 +681,10 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
     @objc private func previousMatch() { find(previous: true) }
     @objc private func nextMatch() { find(previous: false) }
     @objc private func changeFormat() {
+        if let onHTMLPreview {
+            if format.selectedSegment == 0 { onHTMLPreview() }
+            return
+        }
         cancel(); hit = nil
         configureFormat()
         load(center: sections.first?.index ?? 0)

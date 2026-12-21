@@ -65,8 +65,6 @@ final class WorkspaceFileSearchTests: XCTestCase {
         _ = NSApplication.shared
         let root = try fixture(["reports/a.md", "reports/b.md", "notes.md"]).resolvingSymlinksInPath()
         let files = ["reports/a.md", "reports/b.md", "notes.md"].map { root.appendingPathComponent($0) }
-        let entries = files.map { WorkspaceBrowser.Entry(title: $0.lastPathComponent, url: $0, symbol: "doc",
-                                                          detail: $0.deletingLastPathComponent().lastPathComponent) }
         let browser = WorkspaceBrowser()
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 252, height: 440),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -90,10 +88,10 @@ final class WorkspaceFileSearchTests: XCTestCase {
         var opened = [String]()
         browser.onSelect = { [weak browser] _, file in
             if let file { opened.append(file.standardizedFileURL.path) }
-            browser?.update(.artifacts, entries: entries, selected: file)
+            browser?.selectDocument(file)
         }
-        browser.update(.artifacts, entries: entries, selected: nil)
-        browser.present(.artifacts)
+        browser.pinnedFiles = { files }
+        browser.present(.files)
         XCTAssertEqual(table.selectedRow, -1)
         search("reports md")
         XCTAssertEqual(table.numberOfRows, 2)
@@ -102,10 +100,11 @@ final class WorkspaceFileSearchTests: XCTestCase {
         try key(36)
         XCTAssertEqual(opened, [files[1].path])
         XCTAssertEqual(selected(), files[1].path)
-        browser.update(.artifacts, entries: entries.reversed(), selected: files[1])
+        browser.pinnedFiles = { Array(files.reversed()) }
+        browser.refreshPins()
         XCTAssertEqual(selected(), files[1].path)
         let menu = try XCTUnwrap(table.menuForRow?(1))
-        let action = try XCTUnwrap(menu.item(withTitle: "Show in Files"))
+        let action = try XCTUnwrap(menu.item(withTitle: "Show in Tree"))
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(action.action), to: action.target, from: action))
         XCTAssertEqual(browser.section, .files)
         XCTAssertTrue(waitForUI { selected() == files[0].path })
@@ -114,7 +113,9 @@ final class WorkspaceFileSearchTests: XCTestCase {
         XCTAssertEqual(selected(), root.appendingPathComponent("reports").path)
         try key(124)
         XCTAssertEqual(selected(), files[0].path)
-        browser.update(.artifacts, entries: entries, selected: files[2])
+        browser.pinnedFiles = { files }
+        browser.refreshPins()
+        browser.selectDocument(files[2])
         XCTAssertEqual(selected(), files[2].path)
         search("reports md")
         XCTAssertTrue(waitForUI { table.numberOfRows == 2 })
@@ -142,15 +143,9 @@ final class WorkspaceFileSearchTests: XCTestCase {
         }
         func selected() -> URL? { table.menuForRow?(table.selectedRow)?.url }
         browser.setFileRoot(root)
-        browser.update(.artifacts, entries: entries, selected: entries[0].url)
+        browser.selectDocument(entries[0].url)
         browser.updateTopics([], selected: nil, root: "/topics", issue: nil, mode: .unavailable("No session"))
         browser.onSection = { [weak browser] section in browser?.present(section) }
-        browser.present(.artifacts)
-        search("Entry")
-        table.selectRowIndexes([25], byExtendingSelection: false)
-        table.scrollRowToVisible(25)
-        let offset = table.visibleRect.minY
-        XCTAssertGreaterThan(offset, 0)
         browser.present(.files)
         XCTAssertEqual(field.stringValue, "")
         search("notes md")
@@ -162,10 +157,6 @@ final class WorkspaceFileSearchTests: XCTestCase {
         XCTAssertGreaterThan(treeOffset, 0)
         browser.present(.topics)
         search("Other")
-        browser.present(.artifacts)
-        XCTAssertEqual(field.stringValue, "Entry")
-        XCTAssertEqual(selected(), entries[25].url)
-        XCTAssertEqual(table.visibleRect.minY, offset, accuracy: 1)
         browser.present(.files)
         XCTAssertEqual(field.stringValue, "notes md")
         XCTAssertTrue(waitForUI {
@@ -175,17 +166,15 @@ final class WorkspaceFileSearchTests: XCTestCase {
         XCTAssertEqual(table.visibleRect.minY, treeOffset, accuracy: 1)
         browser.present(.topics)
         XCTAssertEqual(field.stringValue, "Other")
-        browser.present(.artifacts)
-        let menu = try XCTUnwrap(table.menuForRow?(7))
-        let reveal = try XCTUnwrap(menu.item(withTitle: "Show in Files"))
-        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(reveal.action), to: menu, from: reveal))
+        browser.present(.files)
+        browser.revealInFiles(try XCTUnwrap(entries[7].url))
         XCTAssertEqual(browser.section, .files)
         XCTAssertEqual(field.stringValue, "")
         XCTAssertTrue(waitForUI { selected()?.standardizedFileURL.path == entries[7].url?.path },
                       "Expected \(entries[7].title), got \(selected()?.path ?? "no selection") in \(table.numberOfRows) rows")
         search("Entry-4.md")
-        browser.present(.artifacts)
-        browser.update(.artifacts, entries: entries, selected: entries[22].url)
+        browser.present(.topics)
+        browser.selectDocument(entries[22].url)
         browser.present(.files)
         XCTAssertTrue(field.stringValue.isEmpty)
         XCTAssertTrue(waitForUI { selected()?.standardizedFileURL.path == entries[22].url?.path },
@@ -211,12 +200,13 @@ final class WorkspaceFileSearchTests: XCTestCase {
         let back = try XCTUnwrap(more.menu?.item(withTitle: "Return to Session Folder"))
         browser.setFileRoot(root)
         browser.onSection = { [weak browser] section in browser?.present(section) }
-        browser.update(.artifacts, entries: [.init(title: "Report.md", url: outside, symbol: "doc")], selected: outside)
-        func firstName() -> String? { table.menuForRow?(0)?.url.lastPathComponent }
+        browser.pinnedFiles = { [outside] }
+        browser.selectDocument(outside)
+        func firstName() -> String? { table.menuForRow?(3)?.url.lastPathComponent }
+        browser.present(.files)
         for manual in [true, false] {
-            browser.present(.artifacts)
-            let menu = try XCTUnwrap(table.menuForRow?(0))
-            let reveal = try XCTUnwrap(menu.item(withTitle: "Show in Files"))
+            let menu = try XCTUnwrap(table.menuForRow?(1))
+            let reveal = try XCTUnwrap(menu.item(withTitle: "Show in Tree"))
             XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(reveal.action), to: menu, from: reveal))
             XCTAssertTrue(waitForUI { browser.section == .files && firstName() == "Report.md" })
             XCTAssertFalse(back.isHidden)
@@ -230,7 +220,7 @@ final class WorkspaceFileSearchTests: XCTestCase {
         }
     }
 
-    func testKeepingAndRemovingArtifactsLeavesFilesAndTheReaderIntact() throws {
+    func testPinningAndUnpinningLeavesFilesAndTheReaderIntact() throws {
         _ = NSApplication.shared
         let root = try fixture(["Plan.md", "CLAUDE.md", "BRIEF.md", "src/main.swift"]).resolvingSymlinksInPath()
         let file = root.appendingPathComponent("Plan.md")
@@ -241,20 +231,20 @@ final class WorkspaceFileSearchTests: XCTestCase {
         let desk = ReportDesk(engine: Engine(environment: { ["HOME": home.path, "PATH": "/usr/bin:/bin"] }), defaults: defaults)
         defer { _ = desk.prepareForTermination {} }
         XCTAssertTrue(desk.open(file, nearby: []))
-        desk.showArtifactMenu()
+        desk.toggleFiles()
         let browser = try XCTUnwrap(views(try XCTUnwrap(desk.header.window?.contentView)).compactMap { $0 as? WorkspaceBrowser }.first)
         let table = try XCTUnwrap(views(browser).compactMap { $0 as? FileTableView }.first)
         let more = try XCTUnwrap(views(browser).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "sidebarActions" })
-        let refresh = try XCTUnwrap(more.menu?.item(withTitle: "Refresh Artifacts"))
+        let refresh = try XCTUnwrap(more.menu?.item(withTitle: "Refresh Files"))
         XCTAssertNotNil(more.menu?.item(withTitle: "Open File…"))
         func rescan() throws {
             XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(refresh.action), to: refresh.target, from: refresh))
         }
-        XCTAssertTrue(waitForUI { refresh.isEnabled && table.numberOfRows == 0 })
+        XCTAssertTrue(waitForUI { refresh.isEnabled && table.numberOfRows == 4 })
         let second = root.appendingPathComponent("New report.html")
         try "Updated".write(to: second, atomically: true, encoding: .utf8)
         try rescan()
-        XCTAssertTrue(waitForUI { refresh.isEnabled && table.numberOfRows == 0 })
+        XCTAssertTrue(waitForUI { refresh.isEnabled && table.numberOfRows == 5 })
         func change(_ title: String, _ url: URL) throws {
             let paths = (0..<table.numberOfRows).map { table.menuForRow?($0)?.url.standardizedFileURL.path }
             let row = try XCTUnwrap(paths.firstIndex(of: url.standardizedFileURL.path), "Expected \(url.path) for \(title), got \(paths)")
@@ -262,20 +252,35 @@ final class WorkspaceFileSearchTests: XCTestCase {
             let action = try XCTUnwrap(menu.item(withTitle: title))
             XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(action.action), to: menu, from: action))
         }
-        desk.toggleFiles()
-        XCTAssertTrue(waitForUI { table.numberOfRows == 5 })
-        try change("Keep as Artifact", file)
-        try change("Keep as Artifact", second)
-        desk.header.artifact.performClick(nil)
-        XCTAssertEqual(table.numberOfRows, 2)
+        // Open repeatedly without adding a pin.
+        for _ in 0..<2 {
+            browser.onSelect?(.files, second)
+            browser.onSelect?(.files, file)
+        }
+        XCTAssertEqual(table.numberOfRows, 5)
+        try change("Pin", file)
+        try change("Pin", second)
+        XCTAssertEqual(table.numberOfRows, 9)
+        XCTAssertNil(table.menuForRow?(0))
+        XCTAssertNil(table.menuForRow?(3))
+        XCTAssertFalse(browser.tableView(table, shouldSelectRow: 0))
+        XCTAssertEqual(table.menuForRow?(1)?.url.standardizedFileURL, second.standardizedFileURL)
+        XCTAssertEqual(table.menuForRow?(2)?.url.standardizedFileURL, file.standardizedFileURL)
         XCTAssertEqual(table.menuForRow?(table.selectedRow)?.url.standardizedFileURL.path, file.standardizedFileURL.path)
-        try change("Remove from Artifacts", file)
+        let field = try XCTUnwrap(views(browser).compactMap { $0 as? NSSearchField }.first)
+        field.stringValue = "Plan"
+        browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        XCTAssertTrue(waitForUI { self.views(browser).contains { ($0 as? NSTextField)?.stringValue.contains("1 match") == true } })
         XCTAssertEqual(table.numberOfRows, 1)
+        browser.cancelOperation(nil)
+        XCTAssertTrue(waitForUI { table.numberOfRows == 9 && table.selectedRow > 3 })
+        try change("Unpin", file)
+        XCTAssertEqual(table.numberOfRows, 8)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
         XCTAssertEqual(desk.header.artifact.fileURL, file)
         try FileManager.default.removeItem(at: second)
         try rescan()
-        XCTAssertTrue(waitForUI { refresh.isEnabled && table.numberOfRows == 0 })
+        XCTAssertTrue(waitForUI { refresh.isEnabled && table.numberOfRows == 4 })
         XCTAssertEqual(desk.header.artifact.fileURL, file)
     }
 
