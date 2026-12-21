@@ -5,9 +5,9 @@ Press **Return** to resume work. CCS finds an open session first. By default,
 new and resumed sessions open in a CCS workspace where you can browse files,
 review code and send selected passages with your next prompt.
 
-**CCS 2.1.1, build 32** brings your sessions, documents and terminal together in one workspace. Choose **Check for Updates** in CCS to upgrade from an earlier release.
+**CCS 2.2.0, build 33** adds pinned files to the Files sidebar and a common Preview and Source switch for HTML and Markdown. Choose **Check for Updates** in CCS to upgrade from an earlier release.
 
-See [what’s new in CCS 2.1](docs/release-notes-2.1.1.md) before upgrading.
+See [what’s new in CCS 2.2](docs/release-notes-2.2.0.md) before upgrading.
 
 ## Common uses
 
@@ -22,7 +22,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.1.1/CCS-2.1.1-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.2.0/CCS-2.2.0-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
