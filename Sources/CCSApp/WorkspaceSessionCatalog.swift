@@ -36,6 +36,7 @@ struct WorkspaceSessionCatalog {
         var saved = [(Session, String)]()
         var embedded = [String: Session]()
         var relatedKeys: Set<String>
+        var fileActions = [String: ReportReference.Action]()
     }
 
     func choices(folder: String, topic: SessionTopic?, allSessions: Bool,
@@ -47,6 +48,7 @@ struct WorkspaceSessionCatalog {
         for (offset, key) in keys.enumerated() {
             let session = sessions[offset]
             let ref = reference(session)
+            if let ref { rows.fileActions[key] = ref.action }
             let related = ref != nil || key == origin || key == remembered ||
                 (topic == nil ? session.cwd == folder : session.topic == topic)
             if related { rows.relatedKeys.insert(key) }

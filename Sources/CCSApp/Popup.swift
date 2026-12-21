@@ -6,6 +6,8 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     let engine: Engine
     let artifactBrowser: ArtifactBrowser
     private let drafts = VisibleDrafts()
+    var embeddedDrafts: () -> Set<String> = { [] }
+    private var displayedDrafts = Set<String>()
     private let reportSearch: ReportSearch
     private var evidence = [String: [ReportReference]]()
     private let filters = SessionFilters()
@@ -15,6 +17,8 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     var onFocus: ((Session) -> Bool)?
     var onOpenWorkspace: ((WorkspaceLaunch, NSScreen?) -> Void)?
     var onSave: ((Settings) throws -> Void)?
+    private let topicHint = NSTextField(labelWithString: "↵ Browse topic")
+    private var exactTopic: SessionTopic?
     private let search = NSSearchField(), table = NSTableView(), scroll = NSScrollView()
     private let scopeButton = NSButton()
     private let createButton = NSButton(title: "Create topic", target: nil, action: nil)
@@ -69,6 +73,14 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     func updateFinished(_ keys: Set<String>) {
         let changed = finishedKeys.symmetricDifference(keys)
         finishedKeys = keys
+        reloadIndicators(changed)
+    }
+    private func updateDrafts() {
+        let changed = displayedDrafts.symmetricDifference(drafts.keys)
+        displayedDrafts = drafts.keys
+        reloadIndicators(changed)
+    }
+    private func reloadIndicators(_ changed: Set<String>) {
         guard panel.isVisible, !changed.isEmpty else { return }
         let affected = IndexSet(rows.indices.filter { rows[$0].session.map { changed.contains($0.key) } == true })
         table.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
@@ -93,10 +105,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         filters.apply(settings)
         panel = PickerPanel(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 594), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
-        drafts.onUpdate = { [weak self] in
-            guard let self else { return }
-            self.table.reloadData(forRowIndexes: IndexSet(self.rows.indices), columnIndexes: IndexSet(integer: 0))
-        }
+        drafts.onUpdate = { [weak self] in self?.updateDrafts() }
         reportSearch.onUpdate = { [weak self] in self?.reload() }
         panel.autorecalculatesKeyViewLoop = true
         panel.delegate = self; panel.isReleasedWhenClosed = false
@@ -131,7 +140,10 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         }
         newButton.target = self
         newButton.action = #selector(newInScope)
-        let searchRow = filters.searchRow(search, new: newButton, prefix: [scopeButton], suffix: [createButton])
+        topicHint.font = .systemFont(ofSize: 11, weight: .medium)
+        topicHint.textColor = .controlAccentColor
+        topicHint.isHidden = true
+        let searchRow = filters.searchRow(search, new: newButton, prefix: [scopeButton], suffix: [topicHint, createButton])
         stack.addArrangedSubview(searchRow)
         searchRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         let bar = NSStackView()
@@ -217,8 +229,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         stack.addArrangedSubview(footer); footer.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         panel.onFocusChange = { [weak self] in
             guard let self else { return }
-            self.table.selectedRowIndexes.forEach { self.table.rowView(atRow: $0, makeIfNecessary: false)?.needsDisplay = true }
-            self.topics.redrawSelection()
+            self.updateSearchTarget()
             self.artifactBrowser.redrawSelection()
             self.updateFooter()
         }
@@ -319,7 +330,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         shortcutsPopover?.close()
         closePreview(); dismissTopicPopover()
         panel.orderOut(nil); timer?.invalidate(); timer = nil
-        artifactBrowser.cancel(); reportSearch.stop(); drafts.clear()
+        artifactBrowser.cancel(); reportSearch.stop(); drafts.clear(); displayedDrafts.removeAll()
         suggestionRequest?.cancel(); suggestionSession = nil; suggested = nil
         clearNotice()
         if restoreFocus && wasActive {
@@ -382,7 +393,10 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
                 self.installedProviders = payload.installedProviders; self.hasLoaded = true
             case .failure(let error): self.refreshError = error.localizedDescription; self.terminalTargets = nil; self.terminalStatusCurrent = false
             }
-            if self.panel.isVisible { self.drafts.check(self.terminalTargets.map { Array($0.values) } ?? []) }
+            if self.panel.isVisible {
+                self.drafts.check(self.terminalTargets.map { Array($0.values) } ?? [], embedded: self.embeddedDrafts())
+                self.updateDrafts()
+            }
             // Finishing while hidden still warms the next opening.
             self.reload()
             if self.panel.isVisible { self.updateArtifacts(refresh: true) }
@@ -398,13 +412,20 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         func isOpen(_ session: Session) -> Bool {
             terminalOpen(for: session) == true || (session.provider == .claude && session.live != nil)
         }
-        let sessionQuery = search.stringValue
-        let query = sessionQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let scoped = sessions.filter {
             selection.includes($0, open: isOpen($0)) && (topicScope == nil || $0.topic == topicScope)
         }
         rows = sessionRows(scoped.filter { selection.inRange($0.mtime, open: isOpen($0)) },
-                           query: sessionQuery, recent: recent, tree: false, includeTopicNames: false)
+                           query: query, recent: recent, tree: false, includeTopicNames: false)
+        if !query.isEmpty, selection.cutoff > 0 {
+            let earlier = sessionRows(scoped.filter { !selection.inRange($0.mtime, open: isOpen($0)) },
+                                      query: query, recent: recent, tree: false, includeTopicNames: false)
+            if !earlier.isEmpty {
+                rows.append(SessionRow(label: "Earlier"))
+                rows += earlier
+            }
+        }
         evidence.removeAll(keepingCapacity: true)
         if panel.isVisible, !query.isEmpty {
             reportSearch.search(scoped)
@@ -428,10 +449,13 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             }
         } else { reportSearch.stop() }
         let sessionCount = rows.filter { $0.session != nil }.count
-        let matches = (topicCatalog?.topics ?? []).filter { topicScope != nil || query.isEmpty || $0.name.localizedStandardContains(query) }
+        exactTopic = topicScope == nil && !query.isEmpty ? topicCatalog?.named(query) : nil
+        let matches = (topicCatalog?.topics ?? []).filter {
+            topicScope != nil || query.isEmpty || $0 == exactTopic || $0.name.localizedStandardContains(query)
+        }
         if !compactTopics.isHidden { updateCompactTopics() }
         let choices: [PickerTopics.Choice] = [.all] + matches.map { .topic($0, detail: "") }
-        topics.display(choices, filing: false, highlight: topicScope,
+        topics.display(choices, filing: false, highlight: topicScope ?? exactTopic,
                        selectFirst: topicScope == nil && !query.isEmpty && sessionCount == 0)
         topics.newTopicButton.isEnabled = canCreateTopic
         topics.newTopicButton.toolTip = topicCatalog?.discoveryIssue ?? "Create a topic folder without attaching a session"
@@ -470,6 +494,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         }
         let selectedRow = keep.flatMap { key in rows.firstIndex { $0.session?.key == key } } ?? rows.firstIndex { $0.selectable }
         if let selectedRow, table.selectedRow != selectedRow { select(selectedRow) }
+        updateSearchTarget()
         updateSuggestion()
         updateFooter()
     }
@@ -522,10 +547,33 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             artifactBrowser.showSearch(query: query, folders: folders + (topicCatalog?.topics.map(\.folder) ?? []))
         }
     }
+    private var searchFocused: Bool {
+        guard let responder = panel.firstResponder else { return false }
+        return responder === search || responder === search.currentEditor()
+    }
+
+    private var searchTarget: SessionTopic? {
+        guard searchFocused, filingSession == nil else { return nil }
+        return exactTopic ?? selectedTopic
+    }
+
+    private func updateSearchTarget() {
+        let target = searchTarget
+        topicHint.isHidden = target == nil
+        if let target { topicHint.setAccessibilityLabel("Press Return to browse topic " + target.name) }
+        topics.isSearchTarget = target != nil
+        topics.redrawSelection()
+        table.selectedRowIndexes.forEach { table.rowView(atRow: $0, makeIfNecessary: false)?.needsDisplay = true }
+    }
+
     var selectedTopic: SessionTopic? { topicScope == nil && selected == nil && filingSession == nil ? topics.selected?.topic : nil }
     var selected: Session? { table.selectedRow >= 0 && table.selectedRow < rows.count ? rows[table.selectedRow].session : nil }
     func select(_ row: Int) { table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false); table.scrollRowToVisible(row) }
     func move(_ delta: Int) {
+        if searchTarget != nil, selected != nil {
+            panel.makeFirstResponder(table)
+            if abs(delta) == 1 { return }
+        }
         if let row = SessionNavigation.row(from: table.selectedRow, by: delta, count: rows.count, selectable: { rows[$0].selectable }) {
             select(row)
         }
@@ -556,9 +604,8 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         case 53: if !search.stringValue.isEmpty { updateQuery("") } else if filters.openOnly { filters.toggleOpenOnly() } else if topicScope != nil { leaveTopic() } else { hide() }
         case 17 where command: if let selected { beginFiling(selected) }
         case 36, 76:
-            if topicScope == nil, !event.modifierFlags.contains(.shift), responder === search.currentEditor(),
-               let exact = topicCatalog?.named(search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                openTopic(exact); return true
+            if !event.modifierFlags.contains(.shift), let searchTarget {
+                openTopic(searchTarget); return true
             }
             if selected == nil, selectedTopic == nil, artifactBrowser.isGlobalSearch, !event.modifierFlags.contains(.shift) { artifactBrowser.openSelected() }
             else { activateSelected(fresh: event.modifierFlags.contains(.shift)) }
@@ -750,7 +797,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         let view = PickerRow()
         view.activeSelection = { [weak self] in
             guard let self else { return false }
-            return self.panel.firstResponder === self.table || self.panel.firstResponder === self.search.currentEditor()
+            return self.panel.firstResponder === self.table || (self.searchFocused && self.searchTarget == nil)
         }
         return view
     }
@@ -978,8 +1025,9 @@ extension Popup {
         let hint: String
         if artifactBrowser.filesFocused { hint = "Space  Preview    ↵  Open file" }
         else if topics.isListFocused { hint = "↑↓  Select topic    ↵  Browse    →  Sessions" }
-        else if topicScope == nil, let exact = topicCatalog?.named(search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)),
-                panel.firstResponder === search.currentEditor() { hint = "↵  Browse " + exact.name }
+        else if let searchTarget {
+            hint = "↵  Browse " + searchTarget.name + (selected == nil ? "" : "    ↓  Select session")
+        }
         else if selectedTopic != nil { hint = "↵  Browse topic" }
         else if let selected {
             hint = "Double-click or ↵ to open    ⌘T  " + (selected.topic == nil ? "Assign topic" : "Manage topic")

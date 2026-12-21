@@ -1,78 +1,123 @@
 import AppKit
 
-/// The workspace's right side owns the terminal, its footer and the temporary
-/// session chooser. Resizing here keeps SwiftTerm attached to the same window.
-final class WorkspaceSessionPane: NSView {
+/// Both hosts stay mounted when the split changes direction. In particular,
+/// resizing never replaces the PTY view or moves its first responder.
+final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
+    static let columnThreshold: CGFloat = 740
+    private let terminalHost = NSView(), chooserHost = NSView()
     let footer = SessionFooter()
-    private let separator = NSBox()
     private weak var terminal: ReportEmbeddedTerminal?
     private weak var chooser: NSView?
-    var onHideFocusedTerminal: (() -> Void)?
-    var hasArtifact = false {
-        didSet { if hasArtifact != oldValue { arrange() } }
-    }
+    private var positioning = false
+    private var columnWidth: CGFloat?
+    private var rowHeight: CGFloat?
+    var onLayoutChange: ((_ hasContent: Bool, _ split: Bool) -> Void)?
+    var hasChooser: Bool { chooser != nil }
+    private(set) var showsTerminal = false
+    private var split: Bool { showsTerminal && hasChooser }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        separator.boxType = .separator
-        separator.isHidden = true
-        addSubview(separator)
+        dividerStyle = .thin
+        delegate = self
+        addSubview(terminalHost)
+        addSubview(chooserHost)
+        arrange()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(terminal: ReportEmbeddedTerminal?, chooser: NSView? = nil) {
+    func show(terminal: ReportEmbeddedTerminal?, chooser: NSView? = nil, terminalVisible: Bool = true) {
         if self.terminal !== terminal {
             self.terminal?.removeFromSuperview()
             self.terminal = terminal
-            if let terminal {
-                terminal.frame = bounds.divided(atDistance: SessionFooter.height, from: .minYEdge).remainder
-                addSubview(terminal)
-                if footer.superview == nil { addSubview(footer) }
-            } else {
-                footer.removeFromSuperview()
-            }
+            if let terminal { terminalHost.addSubview(terminal) }
+            else { footer.removeFromSuperview() }
         }
         if self.chooser !== chooser {
             self.chooser?.removeFromSuperview()
             self.chooser = chooser
-            if let chooser { addSubview(chooser) }
+            if let chooser { chooserHost.addSubview(chooser) }
         }
+        showsTerminal = terminal != nil && terminalVisible
+        onLayoutChange?(showsTerminal || hasChooser, split)
+        window?.acceptsMouseMovedEvents = showsTerminal
         arrange()
     }
 
     func removeTerminal() { show(terminal: nil, chooser: chooser) }
 
-    override func resizeSubviews(withOldSize oldSize: NSSize) { arrange() }
+    override var dividerThickness: CGFloat { split ? 9 : 0 }
+    override func drawDivider(in rect: NSRect) {
+        guard split else { return }
+        NSColor.windowBackgroundColor.setFill()
+        rect.fill()
+        NSColor.tertiaryLabelColor.setFill()
+        let size = isVertical ? NSSize(width: 3, height: 36) : NSSize(width: 36, height: 3)
+        let handle = NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
+                            width: size.width, height: size.height)
+        NSBezierPath(roundedRect: handle, xRadius: 1.5, yRadius: 1.5).fill()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard split else { return }
+        if event.clickCount == 2 {
+            if isVertical { columnWidth = nil } else { rowHeight = nil }
+            arrange()
+        } else { super.mouseDown(with: event) }
+    }
+
+    private var available: CGFloat { max(0, (isVertical ? bounds.width : bounds.height) - dividerThickness) }
+    private var minimumTerminal: CGFloat { min(isVertical ? 410 : 208, floor(available * 0.53)) }
+    private var minimumChooser: CGFloat { min(isVertical ? 310 : 182, floor(available * 0.47)) }
+    private var chooserSize: CGFloat {
+        let preferred = isVertical
+            ? columnWidth ?? min(510, max(350, round(available * 0.39)))
+            : rowHeight ?? min(360, round(available * 0.42))
+        return min(available - minimumTerminal, max(minimumChooser, preferred))
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat { minimumTerminal }
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat { available - minimumChooser }
+    func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) { arrange() }
+
+    func splitViewDidResizeSubviews(_ notification: Notification) {
+        guard !positioning, split else { return }
+        let size = isVertical ? chooserHost.frame.width : chooserHost.frame.height
+        if abs(size - chooserSize) >= 0.5 {
+            if isVertical { columnWidth = size } else { rowHeight = size }
+        }
+        layoutContents()
+    }
 
     private func arrange() {
-        // Keep space for a readable terminal. With a document on the left,
-        // the chooser uses the existing right pane instead of a third column.
-        let split = chooser != nil && terminal != nil && !hasArtifact && bounds.width >= 800
-        var area = bounds
-        separator.isHidden = !split
-        if let chooser {
-            let width = split ? min(510, max(350, round(bounds.width * 0.36))) : bounds.width
-            let panes = bounds.divided(atDistance: width, from: .maxXEdge)
-            chooser.frame = panes.slice
-            if split {
-                let edge = panes.remainder.divided(atDistance: 1, from: .maxXEdge)
-                separator.frame = edge.slice
-                area = edge.remainder
-            }
+        guard !positioning, subviews.count == 2 else { return }
+        positioning = true
+        defer { positioning = false }
+        let columns = bounds.width >= Self.columnThreshold
+        if isVertical != columns { isVertical = columns }
+        terminalHost.isHidden = !showsTerminal
+        chooserHost.isHidden = chooser == nil
+        if split {
+            let edge: CGRectEdge = columns ? .maxXEdge : .maxYEdge
+            let panes = bounds.divided(atDistance: chooserSize, from: edge)
+            chooserHost.frame = panes.slice
+            terminalHost.frame = panes.remainder.divided(atDistance: dividerThickness, from: edge).remainder
+        } else if showsTerminal {
+            terminalHost.frame = bounds
+        } else if chooser != nil {
+            chooserHost.frame = bounds
         }
-        let visible = terminal != nil && (chooser == nil || split)
-        window?.acceptsMouseMovedEvents = visible
-        footer.isHidden = !visible || terminal?.terminal == nil
-        guard let terminal else { return }
-        if !visible {
-            if !terminal.isHidden && window?.firstResponder === terminal.terminal { onHideFocusedTerminal?() }
-            terminal.isHidden = true
-            return
-        }
-        let rows = area.divided(atDistance: SessionFooter.height, from: .minYEdge)
+        layoutContents()
+    }
+
+    private func layoutContents() {
+        if let chooser, chooser.frame != chooserHost.bounds { chooser.frame = chooserHost.bounds }
+        guard showsTerminal, let terminal else { return }
+        let rows = terminalHost.bounds.divided(atDistance: SessionFooter.height, from: .minYEdge)
+        footer.isHidden = terminal.terminal == nil
         footer.frame = rows.slice
+        if footer.superview == nil { terminalHost.addSubview(footer) }
         if terminal.frame != rows.remainder { terminal.frame = rows.remainder }
-        terminal.isHidden = false
     }
 }

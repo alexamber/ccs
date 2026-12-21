@@ -65,6 +65,7 @@ final class WorkspaceSessionCatalogTests: XCTestCase {
         XCTAssertEqual(rows.saved.map { $0.1 }, ["Related conversation", "Edited", "Related conversation"])
         XCTAssertEqual(rows.relatedKeys, [filed.key, origin.key, remembered.key, embedded.key, "codex:new"])
         XCTAssertEqual(rows.embedded[embedded.key], embedded)
+        XCTAssertEqual(rows.fileActions, [origin.key: .edited, embedded.key: .edited])
     }
 
     func testActiveAndDocumentAssociationsSurviveBeforeHistoryArrives() {

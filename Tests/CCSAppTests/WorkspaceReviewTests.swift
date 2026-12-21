@@ -161,7 +161,7 @@ final class WorkspaceReviewTests: XCTestCase {
         let code = "# Example\ndef do_work():\n    return 17\n\ndef other():\n    return 17\n"
         try code.write(to: file, atomically: true, encoding: .utf8)
         try FileManager.default.createSymbolicLink(at: home.appendingPathComponent("loop"), withDestinationURL: home)
-        XCTAssertEqual(try WorkspaceFileTree.list(home, depth: 0).map(\.url.lastPathComponent), ["src"])
+        XCTAssertEqual(try WorkspaceFileTree.list(home, depth: 0).map(\.url.lastPathComponent), ["src", "loop"])
         for path in ["src/models.ts", "src/setup.sh", "README.md", "settings.json"] {
             try "".write(to: home.appendingPathComponent(path), atomically: true, encoding: .utf8)
         }
@@ -189,18 +189,24 @@ final class WorkspaceReviewTests: XCTestCase {
         let win = try XCTUnwrap(desk.header.window)
         let root = try XCTUnwrap(win.contentView)
         let browser = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceBrowser }.first)
-        let rail = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceRail }.first)
-        let tree = try XCTUnwrap(views(rail).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Files" })
-        tree.performClick(nil)
+        let tree = NSMenuItem(title: "", action: #selector(ReportDesk.toggleSidebar), keyEquivalent: "b")
+        func toggleSidebar() throws {
+            XCTAssertTrue(desk.validateMenuItem(tree))
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(tree.action), to: desk, from: tree))
+            XCTAssertTrue(desk.validateMenuItem(tree))
+        }
+        try toggleSidebar()
         XCTAssertFalse(browser.isHidden)
         XCTAssertEqual(browser.section, .files)
-        XCTAssertEqual(rail.selected, .files)
+        XCTAssertEqual(tree.title, "Hide Sidebar")
         let table = try XCTUnwrap(views(browser).compactMap { $0 as? NSTableView }.first)
         let search = try XCTUnwrap(views(browser).compactMap { $0 as? NSSearchField }.first)
         XCTAssertTrue(waitForUI { table.numberOfRows >= 2 })
         func choose() {
             XCTAssertTrue(browser.control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
         }
+        XCTAssertEqual(table.selectedRow, -1)
+        XCTAssertTrue(browser.control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveDown(_:))))
         choose()
         XCTAssertTrue(waitForUI { table.numberOfRows >= 8 })
         search.stringValue = "feature"
@@ -234,11 +240,11 @@ final class WorkspaceReviewTests: XCTestCase {
         XCTAssertTrue(waitForUI { text.string == code })
         XCTAssertFalse(text.isEditable)
         XCTAssertFalse(browser.isHidden)
-        tree.performClick(nil)
+        try toggleSidebar()
         XCTAssertTrue(browser.isHidden)
-        XCTAssertNil(rail.selected)
+        XCTAssertEqual(tree.title, "Show Sidebar")
         XCTAssertTrue(win.firstResponder === term)
-        tree.performClick(nil)
+        try toggleSidebar()
         XCTAssertFalse(browser.isHidden)
         XCTAssertEqual(browser.section, .files)
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_REVIEW_CAPTURE"] {

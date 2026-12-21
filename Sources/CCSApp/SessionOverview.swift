@@ -34,6 +34,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var allTargets = [TerminalSwitchTarget](), targets = [TerminalSwitchTarget](), available = Set<String>(), finished = Set<String>()
     private var pending: TerminalActivitySnapshot?
     private let drafts: VisibleDrafts
+    var embeddedDrafts: () -> Set<String> = { [] }
     private var latest: TerminalActivitySnapshot?
     private enum SwitchOrigin {
         case pending, tty(String?), selection(String?)
@@ -122,7 +123,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
         maximumListHeight = min(408, max(102, (anchor.window?.screen?.visibleFrame.height ?? 700) - 210))
         latest = cached
         if let cached {
-            drafts.check(cached.context.targets)
+            drafts.check(cached.context.targets, embedded: embeddedDrafts())
             replaceList(sorted(cached))
         }
         else { table.reloadData(); heading.stringValue = "Active sessions" }
@@ -148,7 +149,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard isShown, self.generation == generation else { return }
         self.finished = finished
         latest = snapshot
-        drafts.check(snapshot.context.targets)
+        drafts.check(snapshot.context.targets, embedded: embeddedDrafts())
         keysByTTY = snapshot.context.keysByTTY
         updateList(snapshot)
         if openFirstWhenLoaded {
@@ -188,7 +189,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let keep = targets.indices.contains(table.selectedRow) ? targets[table.selectedRow].key : nil
         let terms = search.stringValue.split(whereSeparator: \.isWhitespace).map(String.init)
         targets = allTargets.filter { target in
-            let status = finished.contains(target.key) ? "Finished" : SessionActivity.description(for: target.session)
+            let status = statusDescription(for: target)
             let text = [target.title, target.subtitle, target.session?.provider.title ?? "", target.session?.cwd ?? "", target.session?.status ?? "", status,
                         available.contains(target.key) && drafts.keys.contains(target.key) ? "draft" : "",
                         SessionActivity(status: target.session?.status ?? "unknown").title].joined(separator: " ")
@@ -323,17 +324,27 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func numberOfRows(in tableView: NSTableView) -> Int { targets.count }
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { available.contains(targets[row].key) }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { 32 }
+    private func statusDescription(for target: TerminalSwitchTarget) -> String {
+        guard available.contains(target.key) else { return "No longer confirmed" }
+        let activity = SessionActivity(status: target.session?.status ?? "unknown")
+        return activity.highlight(finished: finished.contains(target.key)) == .finished
+            ? "Finished while away" : SessionActivity.description(for: target.session)
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let target = targets[row], enabled = available.contains(targets[row].key)
         let activity = enabled ? SessionActivity(status: target.session?.status ?? "unknown") : .unknown
         let name = NSTextField(labelWithString: target.title); name.font = .systemFont(ofSize: 12, weight: .medium)
         name.textColor = enabled ? .labelColor : .secondaryLabelColor
-        let status = !enabled ? "No longer confirmed" : finished.contains(target.key) ? "Finished" : SessionActivity.description(for: target.session)
+        let status = statusDescription(for: target)
+        let highlight = enabled ? activity.highlight(finished: finished.contains(target.key)) : nil
         let hasDraft = enabled && drafts.keys.contains(target.key)
-        let detail = NSTextField(labelWithString: target.subtitle)
-        detail.isHidden = target.subtitle.isEmpty
+        let subtitle = [highlight == nil ? "" : status, target.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
+        let detail = NSTextField(labelWithString: subtitle)
+        detail.isHidden = subtitle.isEmpty
         detail.font = .systemFont(ofSize: 10); detail.textColor = .secondaryLabelColor
-        let dot = StatusDot(color: enabled && finished.contains(target.key) ? .systemPurple : activity.tint(unattended: false), hasDraft: hasDraft)
+        let dot = StatusDot(color: highlight != nil ? .systemPurple : activity.tint(unattended: false),
+                            hasDraft: hasDraft, highlight: highlight)
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.widthAnchor.constraint(equalToConstant: 12).isActive = true; dot.heightAnchor.constraint(equalToConstant: 12).isActive = true
         let text = NSStackView(views: [name, detail]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 0

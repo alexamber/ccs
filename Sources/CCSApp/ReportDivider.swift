@@ -7,7 +7,30 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
     private var positioning = false
     var onChange: ((CGFloat) -> Void)?
     private var available: CGFloat { max(0, bounds.width - dividerThickness) }
-    private var minimum: CGFloat { min(320, floor(available / 2)) }
+    // Give the extra pane its own proportions. Closing Sessions restores
+    // the document split exactly, including after a resize or divider drag.
+    private var sessionsVisible = false
+    private var sideVisible = true
+    private var divided: Bool { reportVisible && sideVisible }
+
+    func setSide(visible: Bool, split: Bool) {
+        guard visible != sideVisible || split != sessionsVisible else { return }
+        sideVisible = visible
+        sessionsVisible = split
+        subviews.last?.isHidden = !visible
+        arrange()
+    }
+    private var columns: Bool { sessionsVisible && available >= 1100 }
+    private var pairedFraction: CGFloat?
+    private var stackedFraction: CGFloat?
+    private var minimum: CGFloat {
+        min(320, floor(available * (sessionsVisible ? 0.42 : 0.5)))
+    }
+    private var maximum: CGFloat {
+        if columns { return available - WorkspaceSessionPane.columnThreshold }
+        if sessionsVisible { return max(minimum, available - min(410, max(302, floor(available / 2)))) }
+        return available - minimum
+    }
 
     func install(report: NSView, sidebar: NSView, fraction: CGFloat) {
         isVertical = true
@@ -19,7 +42,7 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
         arrange()
     }
 
-    override var dividerThickness: CGFloat { reportVisible ? 9 : 0 }
+    override var dividerThickness: CGFloat { divided ? 9 : 0 }
     override func drawDivider(in rect: NSRect) {
         NSColor.windowBackgroundColor.setFill()
         rect.fill()
@@ -28,7 +51,7 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard reportVisible else { return }
+        guard divided else { return }
         if event.clickCount == 2 { balance() }
         else { super.mouseDown(with: event) }
     }
@@ -40,28 +63,45 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
         subviews.first?.isHidden = !visible
         arrange()
     }
-    func balance() { setPosition(round(available / 2), ofDividerAt: 0) }
+    func balance() {
+        if sessionsVisible {
+            if columns { pairedFraction = nil } else { stackedFraction = nil }
+            arrange()
+        } else { setPosition(round(available / 2), ofDividerAt: 0) }
+    }
     func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat { minimum }
-    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat { available - minimum }
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposed: CGFloat, ofSubviewAt index: Int) -> CGFloat { maximum }
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) { arrange() }
 
-    private var preferredWidth: CGFloat { max(minimum, min(available - minimum, round(available * fraction))) }
+    private var preferredWidth: CGFloat {
+        let proportion: CGFloat
+        if columns { proportion = pairedFraction ?? 0.35 }
+        else if sessionsVisible { proportion = stackedFraction ?? 0.50 }
+        else { proportion = fraction }
+        return max(minimum, min(maximum, round(available * proportion)))
+    }
 
     private func arrange() {
         guard subviews.count == 2, !positioning else { return }
         positioning = true
-        let width = reportVisible ? preferredWidth : 0
+        let width = divided ? preferredWidth : (reportVisible ? available : 0)
         // Hidden AppKit viewers still enforce their minimum content width.
         if reportVisible { subviews[0].frame = NSRect(x: 0, y: 0, width: width, height: bounds.height) }
-        subviews[1].frame = NSRect(x: width + dividerThickness, y: 0, width: available - width, height: bounds.height)
+        if sideVisible {
+            subviews[1].frame = NSRect(x: width + dividerThickness, y: 0, width: available - width, height: bounds.height)
+        }
         positioning = false
     }
 
     func splitViewDidResizeSubviews(_ notification: Notification) {
-        guard reportVisible, !positioning, subviews.count == 2, available > 0 else { return }
+        guard divided, !positioning, subviews.count == 2, available > 0 else { return }
         let width = subviews[0].frame.width
         guard abs(width - preferredWidth) >= 0.5 else { return }
-        fraction = width / available
-        onChange?(fraction)
+        if columns { pairedFraction = width / available }
+        else if sessionsVisible { stackedFraction = width / available }
+        else {
+            fraction = width / available
+            onChange?(fraction)
+        }
     }
 }

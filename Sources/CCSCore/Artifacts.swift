@@ -29,6 +29,16 @@ public final class ArtifactIndex {
     package static let types = Set(["html", "htm", "pdf", "md", "markdown", "txt", "rtf", "docx", "pptx", "xlsx", "csv"])
     private static let ignoredDirectories = Set(["node_modules", "vendor", "build", "dist", "target", "venv", "env", "__pycache__", "src", "sources", "tests", "test", "bin", "obj", "packages", "assets", "coverage"])
     private static let housekeeping = Set(["readme", "agents", "skill", "license", "licence", "changelog", "contributing", "code_of_conduct", "security", "package-lock"])
+    private static let guidance = housekeeping.union(["agents.override", "claude", "claude.local", "brief",
+        "gemini", "instructions", "copilot-instructions", "config", "settings", "requirements", "cmakelists", "robots"])
+
+    /// These exclusions apply to automatic choices only. A user can still choose any supported file.
+    public static func isAutomaticCandidate(_ url: URL) -> Bool {
+        url.isFileURL && types.contains(url.pathExtension.lowercased()) &&
+            !url.pathComponents.contains(where: { $0.hasPrefix(".") }) &&
+            !guidance.contains(url.deletingPathExtension().lastPathComponent.lowercased())
+    }
+
     private static let protectedNames = Set(["desktop", "documents", "downloads", "library", "movies", "music", "pictures"])
 
     public init(usageURL: URL = URL(fileURLWithPath: CCSPaths.home).appendingPathComponent(".cache/ccs/artifact-usage-v1.json"), home: String = CCSPaths.home) {
@@ -40,13 +50,39 @@ public final class ArtifactIndex {
     // Check before enumerating or requesting metadata. Permission checks such as
     // isReadableFile do not prevent macOS from displaying folder-access prompts.
     private func excludedRoot(_ path: String) -> String? {
-        let path = URL(fileURLWithPath: path).standardizedFileURL.path.lowercased()
+        let path = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL.path.lowercased()
         if path == home || home.hasPrefix(path + "/") || path == "/" {
             return "Select a project folder to see files. Home folders are not scanned."
         }
         let excluded = Self.protectedNames.map { home + "/" + $0 } + ["/volumes", "/network", "/library", "/system"]
         if excluded.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) {
             return "Automatic file discovery skips protected and external folders."
+        }
+        return nil
+    }
+
+    /// Validate a particular assistant link without scanning thousands of
+    /// unrelated siblings. Apply the same folder and link boundaries as discovery.
+    package func deliveredFile(_ path: String, roots: [String]) -> URL? {
+        guard path.hasPrefix("/") else { return nil }
+        let file = URL(fileURLWithPath: path, isDirectory: false).standardizedFileURL
+        guard Self.isAutomaticCandidate(file), excludedRoot(file.path) == nil else { return nil }
+        for directory in roots where directory.hasPrefix("/") && excludedRoot(directory) == nil {
+            let base = URL(fileURLWithPath: directory, isDirectory: true).standardizedFileURL
+            guard file.path.hasPrefix(base.path + "/") else { continue }
+            let parts = file.pathComponents.dropFirst(base.pathComponents.count)
+            // A direct link can point into a generated directory such as dist/.
+            guard !parts.dropLast().contains(where: { Self.protectedNames.contains($0.lowercased()) }) else { continue }
+            var url = URL(fileURLWithPath: physicalPath(directory), isDirectory: true)
+            guard excludedRoot(url.path) == nil else { continue }
+            for (index, part) in parts.enumerated() {
+                let last = index == parts.count - 1
+                url.appendPathComponent(part, isDirectory: !last)
+                guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),
+                      values.isSymbolicLink == false, values.isPackage != true,
+                      last ? values.isRegularFile == true : values.isDirectory == true else { return nil }
+            }
+            return url
         }
         return nil
     }

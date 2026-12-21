@@ -28,6 +28,27 @@ final class ArtifactTests: XCTestCase {
         XCTAssertNil(snapshot.issue)
         XCTAssertEqual(Set(snapshot.files.map(\.relativePath)), Set(["report.html", "docs/architecture.md", "research/notes/analysis.pdf", "outputs/data.csv", "plan.docx"]))
     }
+    func testDirectDeliveriesCanUseBuildFoldersButStayInsideTheWorkspace() throws {
+        let home = try temporary()
+        let root = home.appendingPathComponent("project")
+        let nested = try file("dist/pages/final/report.html", in: root)
+        let outside = try file("project-other/leak.pdf", in: home)
+        let index = ArtifactIndex(usageURL: home.appendingPathComponent("usage.json"), home: home.path)
+        func resolve(_ path: String) -> URL? { index.deliveredFile(path, roots: [root.path]) }
+        XCTAssertEqual(resolve(nested.path)?.standardizedFileURL, nested.standardizedFileURL)
+        XCTAssertNil(resolve(outside.path))
+        XCTAssertNil(resolve(root.path + "/../project-other/leak.pdf"))
+        for path in ["BRIEF.md", "notes.log", ".hidden/private.md", "Documents/private.md", "Bundle.app/report.html"] {
+            XCTAssertNil(resolve(try file(path, in: root).path))
+        }
+        let link = root.appendingPathComponent("report.pdf")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        XCTAssertNil(resolve(link.path))
+        let directory = root.appendingPathComponent("linked")
+        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: outside.deletingLastPathComponent())
+        XCTAssertNil(resolve(directory.path + "/leak.pdf"))
+    }
+
     func testUsagePersistsAndUpdatedFileKeepsOneEntry() throws {
         let root = try temporary(), state = try temporary().appendingPathComponent("usage.json"), now = Date()
         let first = try file("reports/a.html", in: root, date: now)

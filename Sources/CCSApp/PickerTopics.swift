@@ -37,6 +37,7 @@ final class PickerTopics: NSStackView, NSTableViewDataSource, NSTableViewDelegat
     let newTopicButton = PickerTopics.creationButton()
     private var choices: [Choice] = []
     private(set) var filing = false
+    var isSearchTarget = false
     var onPick: ((Choice) -> Void)?
     var onNavigate: (() -> Void)? {
         didSet { table.onNavigate = onNavigate }
@@ -115,7 +116,7 @@ final class PickerTopics: NSStackView, NSTableViewDataSource, NSTableViewDelegat
         let view = PickerRow()
         view.activeSelection = { [weak self] in
             guard let self else { return false }
-            return self.filing || self.window?.firstResponder === self.table
+            return self.filing || self.isSearchTarget || self.isListFocused
         }
         return view
     }

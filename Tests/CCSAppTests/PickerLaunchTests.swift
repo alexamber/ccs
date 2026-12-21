@@ -83,6 +83,35 @@ final class PickerLaunchTests: XCTestCase {
         XCTAssertNil(scoped.environment["CCS_REPORT_PATH"])
     }
 
+    func testExactTopicOwnsReturnAndDownSelectsFirstSessionWithoutSkipping() throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let library = TopicLibrary(environment: ["HOME": home.path])
+        _ = try library.create("Atlas")
+        let now = Date().timeIntervalSince1970
+        let first = Session(id: "first", cwd: home.path, mtime: now, title: "Atlas capacity")
+        let next = Session(id: "next", cwd: home.path, mtime: now - 1, title: "Atlas design")
+        let old = Session(id: "old", cwd: home.path, mtime: 1, title: "Capacity forecast")
+        let history = HistorySnapshot(sessions: [first, next, old], issues: [:], installedProviders: [.claude],
+                                      topicCatalog: try library.load())
+        let popup = Popup(engine: Engine(environment: { [:] }), settings: Settings(), loadHistory: { $0(.success(history)) })
+        popup.show()
+        defer { popup.hide(restoreFocus: false) }
+        popup.updateQuery(" aTLAs ")
+        let row = try XCTUnwrap(popup.tableView(NSTableView(), rowViewForRow: 0) as? PickerRow)
+        XCTAssertEqual(row.activeSelection?(), false)
+        popup.move(1)
+        XCTAssertEqual(row.activeSelection?(), true)
+        XCTAssertEqual(popup.selected?.key, first.key)
+        popup.move(1)
+        XCTAssertEqual(popup.selected?.key, next.key)
+        popup.updateQuery("forecast")
+        XCTAssertEqual(popup.selected?.key, old.key)
+        popup.updateQuery("")
+        XCTAssertEqual(popup.numberOfRows(in: NSTableView()), 2)
+    }
+
     func testTopicLaunchMatchesNewButtonCommandNAndRepeatedHotkey() throws {
         _ = NSApplication.shared
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

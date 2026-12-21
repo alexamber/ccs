@@ -7,6 +7,19 @@ final class ArtifactService {
     private lazy var index = ArtifactIndex()
     private var cache = [String: (Date, ArtifactSnapshot)]()
 
+    /// Called off the main thread. A directly linked report must not be
+    /// crowded out by the folder scanner's result limit.
+    func deliveredFiles(_ paths: [String], roots: [String], operation: Operation) -> [URL] {
+        queue.sync {
+            var files = [URL]()
+            for path in paths {
+                if operation.isCancelled { break }
+                if let file = index.deliveredFile(path, roots: roots) { files.append(file) }
+            }
+            return files
+        }
+    }
+
     func load(folder: String, completion: @escaping (ArtifactSnapshot) -> Void) {
         queue.async {
             let key = URL(fileURLWithPath: folder).standardizedFileURL.path
@@ -34,7 +47,7 @@ final class ArtifactService {
     }
 }
 
-private final class ArtifactTable: NSTableView {
+private final class ArtifactTable: FileTableView {
     var onOpen: (() -> Void)?, onBack: (() -> Void)?, onInteract: (() -> Void)?, onPreview: (() -> Void)?
     private var pointerArea: NSTrackingArea?
     override func updateTrackingAreas() {
@@ -121,6 +134,11 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         }
         table.onBack = { [weak self] in self?.onBack?() }
         table.onInteract = { [weak self] in self?.noteInteraction() }
+        table.menuForRow = { [weak self] row in
+            guard let self, self.files.indices.contains(row) else { return nil }
+            self.noteInteraction()
+            return FileContextMenu(url: self.files[row].url)
+        }
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         status.font = .systemFont(ofSize: 11); status.textColor = sharedSearch ? .secondaryLabelColor : .labelColor.withAlphaComponent(0.8)
         status.maximumNumberOfLines = 2

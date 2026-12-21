@@ -1,65 +1,6 @@
 import AppKit
 import CCSCore
 
-/// Keep all three destinations reachable while the list is collapsed.
-final class WorkspaceRail: NSView {
-    typealias Section = WorkspaceBrowser.Section
-    var onToggle: ((Section) -> Void)?
-    private var buttons = [Section: PlainButton]()
-    private(set) var selected: Section?
-
-    init() {
-        super.init(frame: .zero)
-        widthAnchor.constraint(equalToConstant: 42).isActive = true
-        var top = topAnchor
-        for section in Section.allCases {
-            let button = PlainButton()
-            WorkspaceControls.icon(button, section.symbol, section.title)
-            button.focusRingType = .none
-            button.tag = section.rawValue
-            button.target = self
-            button.action = #selector(toggle(_:))
-            button.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(button)
-            NSLayoutConstraint.activate([
-                button.centerXAnchor.constraint(equalTo: centerXAnchor),
-                button.topAnchor.constraint(equalTo: top, constant: 6),
-                button.widthAnchor.constraint(equalToConstant: 32),
-                button.heightAnchor.constraint(equalToConstant: 32)
-            ])
-            top = button.bottomAnchor
-            buttons[section] = button
-        }
-        select(nil)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func toggle(_ sender: NSButton) {
-        if let section = Section(rawValue: sender.tag) { onToggle?(section) }
-    }
-
-    func select(_ selection: Section?) {
-        selected = selection
-        for (section, button) in buttons {
-            let active = section == selection
-            let symbol = section.symbol + (active ? ".fill" : "")
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 15, weight: .regular))
-            button.restingTint = active ? .controlAccentColor : .secondaryLabelColor
-            button.setAccessibilityExpanded(active)
-            button.toolTip = (active ? "Hide " : "Show ") + section.title + (section == .files ? " (⇧⌘E)" : "")
-        }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
-        bounds.fill()
-        NSColor.separatorColor.setFill()
-        NSRect(x: bounds.maxX - 1, y: 0, width: 1, height: bounds.height).fill()
-    }
-}
-
 /// The left sidebar stays open while navigating folders, documents and sessions.
 final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     enum Section: Int, CaseIterable {
@@ -69,13 +10,6 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             case .topics: return "Topics"
             case .artifacts: return "Artifacts"
             case .files: return "Files"
-            }
-        }
-        var symbol: String {
-            switch self {
-            case .topics: return "tag"
-            case .artifacts: return "doc.on.doc"
-            case .files: return "folder"
             }
         }
     }
@@ -104,6 +38,8 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         var detail: String? = nil
         var depth = 0
         var folder = false
+        var opaque = false
+        var searchOnly = false
         var topicAction: TopicAction?
         var createsTopic: Bool {
             if case .create = topicAction { return true }
@@ -117,13 +53,23 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     var onTopicAction: ((TopicAction, NSView) -> Void)?
     var onCreateStandaloneTopic: ((String) -> Void)?
     var onRefreshTopics: (() -> Void)?
+    var onRefreshArtifacts: (() -> Void)?
+    var configureFileMenu: ((FileContextMenu) -> Void)?
     private var topicRoot: String?
     private var topicIssue: String?
     private var topicSessionKey: String?
-    private var topicMode = TopicMode.unavailable("Loading topics…")
+    private(set) var topicMode = TopicMode.unavailable("Loading topics…")
     private let newTopic = PlainButton()
     private var topicForm: TopicCreationForm?
-    private let heading = NSTextField(labelWithString: "")
+    var onSection: ((Section) -> Void)?
+    private let sections = NSSegmentedControl(labels: Section.allCases.map(\.title), trackingMode: .selectOne, target: nil, action: nil)
+
+    @objc private func changeSection() {
+        guard let next = Section(rawValue: sections.selectedSegment) else { return }
+        if next == section { focusSearch() }
+        else { onSection?(next) }
+    }
+
     private let hint = NSTextField(wrappingLabelWithString: "")
     private lazy var collapseHint = hint.heightAnchor.constraint(equalToConstant: 0)
     private let tree = WorkspaceFileTree()
@@ -131,15 +77,22 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var visibleNodes = [WorkspaceFileTree.Node]()
     private var fileResults: [Entry]?
     private var searching = false
+    private var filesChanged = false
     private var pendingReveal: URL?
     private var workspaceRoot: URL?
+    private var temporaryRoot = false
     private var treeMessage: String?
     private let search = NSSearchField()
-    private let table = NSTableView()
+    private let table = BrowserTable()
+    private let scope = NSTextField(labelWithString: "")
+    private var artifactIssue: String?
+    private var loadingArtifacts = false
     private let scroll = NSScrollView()
-    private lazy var listTop = scroll.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 6)
     private let empty = NSTextField(wrappingLabelWithString: "")
-    private let browse = PlainButton(), refresh = PlainButton()
+    private let browse = PlainButton(), more = PlainButton()
+    private let refresh = NSMenuItem()
+    private let folderAction = NSMenuItem()
+    private let returnToSession = NSMenuItem()
     private let actions = NSStackView()
     var hasFocus: Bool {
         guard let responder = window?.firstResponder else { return false }
@@ -151,24 +104,47 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     private var rows = [Entry]()
     private(set) var section = Section.files
 
+    // One table serves all three tabs. A keyboard highlight can differ from
+    // the open document, and neither has to be in the visible part of the list.
+    private struct Position {
+        let filter: String
+        let highlighted: Entry?
+        let opened: URL?
+        let offset: NSPoint
+        let results: [Entry]?
+    }
+    private var positions = [Section: Position]()
+
     init() {
         super.init(frame: .zero)
         isHidden = true
         wantsLayer = true
         clipsToBounds = true
+        tree.onDirectoryChange = { [weak self] in
+            guard let self, self.section == .files, !self.isHidden else { return }
+            self.filesChanged = true
+            self.refreshChangedFiles()
+        }
         tree.onChange = { [weak self] nodes, error in
             guard let self else { return }
             self.treeMessage = error
             self.visibleNodes = nodes
             let entries = nodes.map { Self.fileEntry($0) }
             self.update(.files, entries: entries, selected: self.current[.artifacts])
-            if !self.tree.isRefreshing { self.pendingReveal = nil }
+            if self.section == .files && !self.tree.isRefreshing { self.pendingReveal = nil }
+            self.refreshChangedFiles()
         }
         search.delegate = self
         search.sendsSearchStringImmediately = true
-        heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        heading.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sections.identifier = .init("sidebarSections")
+        sections.setAccessibilityLabel("Sidebar content")
+        sections.controlSize = .small
+        sections.segmentDistribution = .fillEqually
+        sections.target = self
+        sections.action = #selector(changeSection)
+        sections.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         table.addTableColumn(NSTableColumn(identifier: .init("entry")))
+        table.browser = self
         table.headerView = nil
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.style = .inset
@@ -178,6 +154,16 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         table.delegate = self
         table.target = self
         table.action = #selector(clicked)
+        table.menuForRow = { [weak self] row in
+            guard let self, self.section != .topics, self.rows.indices.contains(row) else { return nil }
+            let entry = self.rows[row]
+            guard let menu = FileContextMenu(url: entry.url, folder: entry.folder) else { return nil }
+            if self.section == .artifacts {
+                menu.addRevealInFiles { [weak self] url in self?.revealInFiles(url) }
+            }
+            if !entry.folder && !entry.opaque { self.configureFileMenu?(menu) }
+            return menu
+        }
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -191,55 +177,74 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         hint.maximumNumberOfLines = 3
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         hint.isHidden = true
-        WorkspaceControls.icon(refresh, "arrow.clockwise", "Refresh files")
-        for button in [browse, refresh] { button.focusRingType = .none }
+        WorkspaceControls.icon(more, "ellipsis", "Sidebar actions")
+        more.identifier = .init("sidebarActions")
+        more.target = self
+        more.action = #selector(showActions)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        folderAction.target = self
+        folderAction.action = #selector(chooseFile)
+        returnToSession.title = "Return to Session Folder"
+        returnToSession.target = self
+        returnToSession.action = #selector(returnToSessionFolder)
+        returnToSession.isHidden = true
+        menu.addItem(returnToSession)
+        menu.addItem(folderAction)
         refresh.target = self
         refresh.action = #selector(refreshSection)
+        menu.addItem(refresh)
+        more.menu = menu
         newTopic.title = "New topic"
-        newTopic.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-        newTopic.imagePosition = .imageLeading
-        newTopic.alignment = .left
-        newTopic.font = .systemFont(ofSize: 12, weight: .medium)
-        newTopic.restingTint = .controlAccentColor
-        newTopic.focusRingType = .none
-        newTopic.setAccessibilityLabel(newTopic.title)
+        WorkspaceControls.icon(newTopic, "plus", newTopic.title)
         newTopic.target = self
         newTopic.action = #selector(beginTopicCreation)
         newTopic.isHidden = true
-        browse.alignment = .right
-        browse.font = .systemFont(ofSize: 12, weight: .medium)
+        for button in [newTopic, more] {
+            button.focusRingType = .none
+            button.widthAnchor.constraint(equalToConstant: 24).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        }
+        scope.font = .systemFont(ofSize: 11.5)
+        scope.textColor = .secondaryLabelColor
+        scope.lineBreakMode = .byTruncatingMiddle
+        scope.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        scope.setContentHuggingPriority(.init(240), for: .horizontal)
+        scope.isHidden = true
+        actions.addArrangedSubview(scope)
+        browse.alignment = .left
+        browse.focusRingType = .none
+        browse.font = scope.font
         browse.cell?.lineBreakMode = .byTruncatingMiddle
         browse.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        actions.addArrangedSubview(heading)
-        actions.addArrangedSubview(NSView())
         actions.addArrangedSubview(browse)
-        actions.addArrangedSubview(refresh)
-        actions.spacing = 4
-        browse.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+        actions.addArrangedSubview(newTopic)
+        actions.addArrangedSubview(more)
+        actions.spacing = 2
+        browse.widthAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
+        browse.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        browse.setContentHuggingPriority(.init(240), for: .horizontal)
         browse.imagePosition = .imageLeading
         browse.target = self
         browse.action = #selector(chooseFile)
-        browse.toolTip = "Open another file (⌘O)"
         let edge = NSBox()
         edge.boxType = .separator
-        for item in [search, newTopic, scroll, hint, empty, actions, edge] {
+        for item in [sections, search, scroll, hint, empty, actions, edge] {
             item.translatesAutoresizingMaskIntoConstraints = false
             addSubview(item)
         }
         NSLayoutConstraint.activate([
-            actions.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            sections.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            sections.leadingAnchor.constraint(equalTo: search.leadingAnchor),
+            sections.trailingAnchor.constraint(equalTo: search.trailingAnchor),
+            search.topAnchor.constraint(equalTo: sections.bottomAnchor, constant: 9),
+            search.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            search.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            actions.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 5),
             actions.heightAnchor.constraint(equalToConstant: 24),
             actions.leadingAnchor.constraint(equalTo: search.leadingAnchor),
             actions.trailingAnchor.constraint(equalTo: search.trailingAnchor),
-            refresh.widthAnchor.constraint(equalToConstant: 24),
-            search.topAnchor.constraint(equalTo: actions.bottomAnchor, constant: 6),
-            search.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            search.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            newTopic.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 4),
-            newTopic.leadingAnchor.constraint(equalTo: search.leadingAnchor),
-            newTopic.heightAnchor.constraint(equalToConstant: 24),
-            listTop,
+            scroll.topAnchor.constraint(equalTo: actions.bottomAnchor, constant: 3),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             scroll.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -4),
@@ -262,9 +267,17 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() { layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor }
 
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        tree.watching = section == .files
+    }
+
     override func viewDidHide() {
         super.viewDidHide()
+        tree.watching = false
+        if isHidden { rememberPosition() }
         fileSearch.cancel(discardIndex: true)
+        if temporaryRoot { loadTree(workspaceRoot) }
         endTopicCreation(focusSearch: false)
     }
 
@@ -286,19 +299,22 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     private static func fileEntry(_ node: WorkspaceFileTree.Node, result: Bool = false) -> Entry {
         let title = node.url.lastPathComponent
         let folder = result && node.depth > 0 ? String(node.relativePath.dropLast(title.count + 1)) : nil
-        return Entry(title: title, url: node.url, symbol: node.isFolder ? "folder.fill" : WorkspaceControls.fileSymbol(node.url),
-                     detail: folder, depth: node.depth, folder: node.isFolder)
+        let symbol = node.isLink ? "link" : node.isPackage ? "shippingbox" :
+            node.isFolder ? "folder.fill" : WorkspaceControls.fileSymbol(node.url)
+        return Entry(title: title, url: node.url, symbol: symbol, detail: folder, depth: node.depth,
+                     folder: node.isFolder, opaque: !node.isRegularFile && !node.isFolder)
     }
 
     private var query: String { search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private func findFiles() {
+    private func findFiles(resuming results: [Entry]? = nil) {
         guard let root = tree.root, !query.isEmpty else { showInTree(table.selectedRow); return }
         pendingReveal = nil
         searching = true
-        fileResults = fileSearch.immediate(query, visible: visibleNodes).map { Self.fileEntry($0, result: true) }
+        // Keep deep matches visible until the background scan catches up.
+        fileResults = results ?? fileSearch.immediate(query, visible: visibleNodes).map { Self.fileEntry($0, result: true) }
         showHint(fileResults?.isEmpty == true ? nil : "Searching folders…")
-        reload()
+        reload(preserveSelection: results != nil)
         fileSearch.find(query, in: root) { [weak self] result in
             guard let self, self.section == .files, !self.isHidden else { return }
             self.searching = false
@@ -313,6 +329,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
                 self.showHint(nil)
             }
             self.reload(preserveSelection: true)
+            self.refreshChangedFiles()
         }
     }
 
@@ -336,28 +353,81 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         loadTree(url)
     }
 
-    private func loadTree(_ url: URL?) {
-        fileSearch.cancel(discardIndex: true)
-        fileResults = nil
-        pendingReveal = nil
+    private func loadTree(_ url: URL?, temporary: Bool = false) {
+        filesChanged = false
+        temporaryRoot = temporary
+        resetPosition(.files)
         tree.setRoot(url)
-        if section == .files && !isHidden { refreshFiles() }
+        if section == .files && !isHidden {
+            pendingReveal = current[.files]
+            refreshFiles()
+        }
+    }
+
+    @objc private func returnToSessionFolder() {
+        guard section == .files, let workspaceRoot else { return }
+        loadTree(workspaceRoot)
+    }
+
+    @objc private func showActions() {
+        more.menu?.popUp(positioning: nil, at: NSPoint(x: 0, y: more.bounds.maxY), in: more)
     }
 
     @objc private func refreshSection() {
-        if section == .topics { onRefreshTopics?() }
-        else { refreshFiles() }
+        switch section {
+        case .topics: onRefreshTopics?()
+        case .files: refreshFiles()
+        case .artifacts: onRefreshArtifacts?()
+        }
     }
 
-    private func refreshFiles() {
+    func setArtifactScope(_ title: String, path: String?, loading: Bool = false, issue: String? = nil) {
+        scope.stringValue = title
+        scope.toolTip = path
+        artifactIssue = issue
+        loadingArtifacts = loading
+        if section == .artifacts { refresh.isEnabled = path != nil && !loading }
+    }
+
+    private func revealInFiles(_ url: URL) {
+        guard section == .artifacts else { return }
+        let components = url.standardizedFileURL.pathComponents
+        if tree.root.map({ components.starts(with: $0.standardizedFileURL.pathComponents) }) != true {
+            loadTree(url.deletingLastPathComponent(), temporary: true)
+        }
+        // An explicit reveal takes precedence over a previously filtered tree.
+        positions[.files] = nil
+        onSection?(.files)
+        guard section == .files else { return }
+        pendingReveal = url
+        tree.refresh(revealing: url)
+        window?.makeFirstResponder(table)
+    }
+
+    func focusSearch() {
+        guard topicForm == nil else { return }
+        window?.makeFirstResponder(search)
+        search.selectText(nil)
+    }
+
+    // A build can keep changing the tree for minutes. Let each scan finish
+    // and publish its results before picking up any intervening changes.
+    private func refreshChangedFiles() {
+        guard filesChanged, !tree.isRefreshing, !searching, !isHidden, section == .files else { return }
+        refreshFiles(resuming: fileResults)
+    }
+
+    private func refreshFiles(resuming results: [Entry]? = nil) {
+        filesChanged = false
         fileSearch.cancel(discardIndex: true)
-        browse.title = tree.root?.lastPathComponent ?? "Choose folder…"
+        returnToSession.isHidden = workspaceRoot == nil || tree.root == workspaceRoot
+        browse.title = tree.root.map { shortPath($0.path) } ?? "Choose folder…"
         browse.setAccessibilityLabel("Choose folder")
         refresh.isEnabled = tree.root != nil
         browse.toolTip = tree.root.map { $0.path + "\nChoose another folder" } ?? "Choose a folder"
-        if !query.isEmpty, tree.root != nil { findFiles() }
+        if !query.isEmpty, tree.root != nil { findFiles(resuming: results) }
         else { showHint(nil) }
-        tree.refresh(revealing: current[.files])
+        tree.refresh(revealing: pendingReveal)
     }
 
     private var attaching: Bool {
@@ -412,6 +482,8 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
                       sessionKey: String? = nil) {
         let wasAttaching = attaching
         let changed = topicSessionKey != sessionKey || topicRoot != root
+        // The first catalog may arrive after the user has started typing.
+        if topicRoot != nil && (topicRoot != root || current[.topics] != selected) { resetPosition(.topics) }
         topicSessionKey = sessionKey
         topicRoot = root
         topicIssue = issue
@@ -422,82 +494,160 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         topicForm?.update(existingNames: topicNames)
     }
 
-    private func configureTopics() {
+    private func updateTopicHint() {
         let editing = topicForm != nil
-        heading.stringValue = editing ? "New topic" : Section.topics.title
-        search.isHidden = editing
-        scroll.isHidden = editing
-        empty.isHidden = editing || !rows.isEmpty
-        newTopic.isHidden = editing || !canCreateTopic
-        newTopic.toolTip = attaching ? "Create a topic and attach this session" : "Create a topic without changing sessions"
-        listTop.constant = newTopic.isHidden ? 6 : 32
-        search.placeholderString = "Filter topics"
+        if editing || (rows.count == 1 && rows[0].createsTopic) {
+            let action = attaching ? "Create & Attach" : "Create"
+            let detail = attaching ? TopicMode.moveHint : "Existing assignments stay unchanged."
+            showHint("↵ " + action + (editing ? "   ·   Esc Cancel" : "   ·   Esc Clear") + "\n" + detail)
+            return
+        }
         switch topicMode {
         case .attach:
-            search.placeholderString = "Find or create a topic"
-            let keys = editing ? "↵ Create & Attach   ·   Esc Cancel" : "↵ Browse   ·   ⌘↵ Attach"
-            showHint(keys + "\n" + TopicMode.moveHint, help: topicMode.help)
+            showHint("↵ Browse   ·   ⌘↵ Attach\n" + TopicMode.moveHint, help: topicMode.help)
         case .manage(let undo):
             showHint("↵ Browse   ·   ⌘↵ Manage\nTo switch, first choose “" + undo + "”.", help: topicMode.help)
         case .unavailable(let reason):
             showHint(reason, help: topicMode.help)
         }
-        if editing && !attaching { showHint("↵ Create   ·   Esc Cancel\nExisting assignments stay unchanged.") }
+    }
+
+    private func configureTopics() {
+        let editing = topicForm != nil
+        sections.isEnabled = !editing
+        search.isHidden = editing
+        actions.isHidden = editing
+        scroll.isHidden = editing
+        empty.isHidden = editing || !rows.isEmpty
+        newTopic.isHidden = editing || !canCreateTopic
+        newTopic.toolTip = attaching ? "Create a topic and attach this session" : "Create a topic without changing sessions"
+        search.placeholderString = attaching ? "Find or create a topic" : "Find topics"
+        updateTopicHint()
         search.setAccessibilityLabel(search.placeholderString)
         browse.title = topicRoot.map { shortPath($0) } ?? ""
         browse.isEnabled = topicRoot != nil && topicIssue == nil
-        browse.setAccessibilityLabel("Show topics folder in Finder")
+        folderAction.title = "Show Topics Folder in Finder"
+        folderAction.isEnabled = browse.isEnabled
+        browse.setAccessibilityLabel(folderAction.title)
         browse.image = NSImage(systemSymbolName: topicIssue == nil ? "folder" : "exclamationmark.triangle", accessibilityDescription: nil)
         browse.toolTip = [topicRoot, topicIssue].compactMap { $0 }.joined(separator: "\n")
-        refresh.toolTip = "Refresh topics"
-        refresh.setAccessibilityLabel("Refresh topics")
         refresh.isEnabled = true
     }
 
     func update(_ section: Section, entries: [Entry], selected: URL?) {
+        let changed = current[section] != selected
         lists[section] = entries
         current[section] = selected
         if section == .artifacts {
             current[.files] = selected
-            if !isHidden && self.section == .files { table.reloadData() }
+            if !isHidden && self.section == .files && changed {
+                if let selected, fileResults == nil {
+                    pendingReveal = selected
+                    reload()
+                    if pendingReveal != nil { tree.refresh(revealing: selected) }
+                } else {
+                    pendingReveal = nil
+                    reload(followDocument: true)
+                }
+            }
         }
-        if !isHidden && self.section == section && !(section == .files && fileResults != nil) { reload(preserveSelection: true) }
+        if !isHidden && self.section == section && !(section == .files && fileResults != nil) {
+            reload(preserveSelection: !changed, followDocument: changed && section == .artifacts)
+        }
+    }
+
+    private func rememberPosition() {
+        let highlighted = rows.indices.contains(table.selectedRow) ? rows[table.selectedRow] : nil
+        positions[section] = Position(filter: search.stringValue, highlighted: highlighted, opened: current[section],
+                                      offset: scroll.contentView.bounds.origin, results: fileResults)
+    }
+
+    func resetPosition(_ tab: Section) {
+        positions[tab] = nil
+        if tab == .files {
+            filesChanged = false
+            fileSearch.cancel(discardIndex: true)
+            fileResults = nil
+            searching = false
+        }
+        guard section == tab else { return }
+        pendingReveal = nil
+        search.stringValue = ""
+        if !isHidden {
+            showHint(nil)
+            table.scroll(.zero)
+            reload()
+        }
+    }
+
+    func resetNavigation() {
+        endTopicCreation(focusSearch: false)
+        for tab in Section.allCases { resetPosition(tab) }
+        // A folder override belongs only to the session that requested it.
+        if tree.root != workspaceRoot { loadTree(workspaceRoot) }
+        else if section == .files && !isHidden { refreshFiles() }
     }
 
     func present(_ section: Section) {
+        if !isHidden { rememberPosition() }
         endTopicCreation(focusSearch: false)
         newTopic.isHidden = true
-        listTop.constant = 6
         fileSearch.cancel(discardIndex: true)
         fileResults = nil
         pendingReveal = nil
         searching = false
+        let leavingTemporaryRoot = self.section == .files && temporaryRoot
         self.section = section
-        heading.stringValue = section.title
+        tree.watching = section == .files
+        returnToSession.isHidden = true
+        if leavingTemporaryRoot { loadTree(workspaceRoot) }
+        // A newly opened document takes priority over an old filter that
+        // might hide it in the other list.
+        let position = positions.removeValue(forKey: section)
+        let restoring = position?.opened == current[section] ? position : nil
+        sections.selectedSegment = section.rawValue
+        for tab in Section.allCases {
+            sections.setToolTip(tab == section ? "Focus search (⌘F)" : nil, forSegment: tab.rawValue)
+        }
+        sections.isEnabled = true
         showHint(nil)
         let name = section.title.lowercased()
-        search.placeholderString = section == .files ? "Find files or paths" : "Filter " + name
-        search.setAccessibilityLabel(search.placeholderString)
-        search.toolTip = section == .files ? "Search by name or relative path, including closed folders. Generated folders are skipped." : nil
+        if section != .topics {
+            search.placeholderString = "Find " + name + " or paths"
+            search.setAccessibilityLabel(search.placeholderString)
+        }
+        search.toolTip = section == .files ? "Search by name or relative path, including closed folders." : nil
         table.setAccessibilityLabel("Workspace " + name)
-        search.stringValue = ""
+        search.stringValue = restoring?.filter ?? ""
+        let label = section.title + " actions"
+        more.toolTip = label
+        more.setAccessibilityLabel(label)
+        refresh.title = "Refresh " + section.title
+        refresh.toolTip = nil
+        folderAction.isEnabled = true
+        scope.isHidden = section != .artifacts
+        browse.isHidden = section == .artifacts
         browse.isEnabled = true
-        refresh.isHidden = section == .artifacts
-        refresh.setAccessibilityLabel("Refresh files")
-        browse.image = NSImage(systemSymbolName: section == .files ? "folder" : "doc.badge.plus", accessibilityDescription: nil)
-        if section == .topics {
+        switch section {
+        case .topics:
             configureTopics()
-        } else if section == .files {
-            pendingReveal = current[.files]
-            refreshFiles()
-        } else {
-            browse.title = "Choose file…"
-            browse.setAccessibilityLabel("Choose file")
-            browse.toolTip = "Open another file (⌘O)"
+        case .files:
+            folderAction.title = "Choose Folder…"
+            browse.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+            if restoring == nil { pendingReveal = current[.files] }
+            refreshFiles(resuming: restoring?.results)
+        case .artifacts:
+            folderAction.title = "Open File…"
+            refresh.isEnabled = scope.toolTip != nil && !loadingArtifacts
         }
         isHidden = false
         superview?.layoutSubtreeIfNeeded()
-        reload()
+        table.scroll(.zero)
+        reload(restoring: restoring)
+        if let restoring {
+            layoutSubtreeIfNeeded()
+            table.scroll(restoring.offset)
+        }
         window?.makeFirstResponder(search)
     }
 
@@ -519,9 +669,27 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             if response == .OK, let url = panel.url { self?.loadTree(url) }
         }
     }
-    @objc private func clicked() { choose(table.clickedRow) }
+    @objc private func clicked() {
+        let row = table.clickedRow
+        if section != .topics, rows.indices.contains(row), rows[row].url != nil { window?.makeFirstResponder(table) }
+        choose(row)
+    }
+
+    /// Arrow navigation keeps the search field active. Preserve normal text
+    /// copy whenever it has a selection or an input method is composing text.
+    func copyHighlightedFile() -> Bool {
+        guard !isHidden, section != .topics, let window else { return false }
+        if window.firstResponder !== table {
+            guard let editor = search.currentEditor() as? NSTextView, window.firstResponder === editor,
+                  editor.selectedRange().length == 0, !editor.hasMarkedText() else { return false }
+        }
+        guard table.selectedRow >= 0, let menu = table.menuForRow?(table.selectedRow) else { return false }
+        menu.copyFile()
+        return true
+    }
     private func choose(_ index: Int) {
         guard rows.indices.contains(index) else { return }
+        pendingReveal = nil
         if rows[index].createsTopic {
             performTopicAction(index, anchor: search)
             return
@@ -529,6 +697,10 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         if rows[index].folder, let directory = rows[index].url {
             if fileResults != nil { showInTree(index) }
             else { tree.toggle(directory, depth: rows[index].depth) }
+            return
+        }
+        guard !rows[index].opaque else {
+            showHint("Use Reveal in Finder to inspect this item.")
             return
         }
         onSelect?(section, rows[index].url)
@@ -560,7 +732,11 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     private func performTopicAction(_ row: Int, anchor: NSView) {
         guard section == .topics, rows.indices.contains(row), let action = rows[row].topicAction else { return }
-        onTopicAction?(action, anchor)
+        if case .create(let name) = action, !attaching {
+            onCreateStandaloneTopic?(name)
+        } else {
+            onTopicAction?(action, anchor)
+        }
     }
 
     func clearTopicFilter(revealing topic: URL? = nil) {
@@ -570,20 +746,27 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         reload()
     }
 
-    private func reload(preserveSelection: Bool = false) {
+    private func reload(preserveSelection: Bool = false, followDocument: Bool = false, restoring: Position? = nil) {
         let query = self.query
-        let prior = preserveSelection && rows.indices.contains(table.selectedRow) ? rows[table.selectedRow] : nil
+        let prior = preserveSelection && rows.indices.contains(table.selectedRow) ? rows[table.selectedRow] : restoring?.highlighted
         let all = lists[section] ?? []
         if section == .files {
             rows = fileResults ?? all
         } else if query.isEmpty {
-            rows = all
+            rows = section == .artifacts ? all.filter { !$0.searchOnly } : all
+        } else if section == .artifacts {
+            let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
+            rows = all.filter { entry in
+                let path = [entry.detail, entry.title].compactMap { $0 }.joined(separator: "/")
+                return terms.allSatisfy { path.localizedStandardContains($0) }
+            }
         } else {
             rows = all.filter { $0.title.localizedStandardContains(query) || $0.detail?.localizedStandardContains(query) == true }
         }
-        if canCreateTopic, attaching, TopicLibrary.isValidName(query),
+        if canCreateTopic, (attaching || rows.isEmpty), TopicLibrary.isValidName(query),
            !rows.contains(where: { $0.title.caseInsensitiveCompare(query) == .orderedSame }) {
-            rows.append(Entry(title: "Create & attach “" + query + "”", url: nil, symbol: "plus",
+            let action = attaching ? "Create & attach" : "Create topic"
+            rows.append(Entry(title: action + " “" + query + "”", url: nil, symbol: "plus",
                               topicAction: .create(query)))
         }
         table.reloadData()
@@ -596,24 +779,40 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             else { empty.stringValue = treeMessage ?? "No files in this folder" }
             refresh.toolTip = treeMessage ?? "Refresh files"
         case .artifacts:
-            empty.stringValue = query.isEmpty ? "No artifacts yet" : "No matching artifacts"
-            let noFiles = !all.contains { $0.url != nil }
-            showHint(noFiles && query.isEmpty ? "Choose a file or browse Files to open a preview." : nil)
+            empty.stringValue = loadingArtifacts ? "Looking for artifacts…" : (query.isEmpty ? "No artifacts yet" : "No matching artifacts")
+            let hidden = all.count - rows.count
+            let help = all.isEmpty && !loadingArtifacts ? "Right-click a file in Files and choose Keep as Artifact."
+                : query.isEmpty && hidden > 0 ? "Search to find \(hidden) more" : nil
+            showHint(artifactIssue ?? help)
         case .topics:
+            updateTopicHint()
             empty.stringValue = query.isEmpty ? (topicIssue ?? "No topics yet") : "No matching topics"
         }
         empty.isHidden = topicForm != nil || !rows.isEmpty
         guard !rows.isEmpty else { return }
-        if let pendingReveal, let index = rows.firstIndex(where: { $0.url?.path == pendingReveal.path }) {
+        if let pendingReveal, let index = rows.firstIndex(where: { $0.url?.standardizedFileURL.path == pendingReveal.standardizedFileURL.path }) {
             self.pendingReveal = nil
             highlight(index)
             return
         }
         let exact = section == .topics && !query.isEmpty
             ? rows.firstIndex { $0.url != nil && $0.title.caseInsensitiveCompare(query) == .orderedSame } : nil
-        let index = prior.flatMap { entry in rows.firstIndex { $0.url == entry.url && $0.title == entry.title } }
-            ?? exact ?? (query.isEmpty ? rows.firstIndex { $0.url == current[section] } : nil) ?? 0
-        highlight(index)
+        let previous = prior.flatMap { entry in
+            rows.firstIndex { $0.url?.standardizedFileURL.path == entry.url?.standardizedFileURL.path && $0.title == entry.title }
+        }
+        let selected = current[section]?.standardizedFileURL.path
+        let opened = rows.firstIndex { $0.url?.standardizedFileURL.path == selected && !$0.createsTopic }
+        // A passive refresh should neither scroll nor retarget a keyboard choice.
+        // An unfiltered list without an open file starts with no selection.
+        if let previous {
+            table.selectRowIndexes([previous], byExtendingSelection: false)
+        } else if let index = exact ?? ((query.isEmpty || followDocument) ? opened : nil) {
+            highlight(index)
+        } else if section == .topics || !query.isEmpty && !followDocument && prior == nil {
+            highlight(0)
+        } else {
+            table.deselectAll(nil)
+        }
     }
 
     private func highlight(_ row: Int) {
@@ -628,6 +827,11 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard !textView.hasMarkedText() else { return false }
+        return navigate(command)
+    }
+
+    private func navigate(_ command: Selector) -> Bool {
         switch command {
         case #selector(moveDown(_:)): highlight(table.selectedRow + 1)
         case #selector(moveUp(_:)): highlight(table.selectedRow - 1)
@@ -646,6 +850,46 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         return true
     }
 
+    private final class BrowserTable: FileTableView {
+        weak var browser: WorkspaceBrowser?
+
+        override func keyDown(with event: NSEvent) {
+            guard let browser, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else {
+                super.keyDown(with: event)
+                return
+            }
+            switch event.keyCode {
+            case 36, 76: browser.choose(selectedRow)
+            case 53: browser.cancelOperation(nil)
+            case 123 where browser.navigate(#selector(moveLeft(_:))): break
+            case 124 where browser.navigate(#selector(moveRight(_:))): break
+            default: super.keyDown(with: event)
+            }
+        }
+    }
+
+    private final class BrowserRow: NSTableRowView {
+        override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+
+        override func drawSelection(in dirtyRect: NSRect) {
+            let color = NSColor.controlAccentColor.withAlphaComponent(isEmphasized ? 0.26 : 0.17)
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 0.5), xRadius: 6, yRadius: 6)
+            color.setFill()
+            path.fill()
+            if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+                NSColor.controlAccentColor.setStroke()
+                path.stroke()
+            }
+        }
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let id = NSUserInterfaceItemIdentifier("browserRow")
+        let view = tableView.makeView(withIdentifier: id, owner: self) as? BrowserRow ?? BrowserRow()
+        view.identifier = id
+        return view
+    }
+
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
@@ -655,7 +899,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        rows[row].detail == nil ? (section == .files ? 26 : 30) : 40
+        rows[row].detail == nil ? (section == .files ? 27 : 30) : 42
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -663,7 +907,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         let cell = tableView.makeView(withIdentifier: id, owner: self) as? EntryCell ?? EntryCell()
         cell.identifier = id
         let entry = rows[row]
-        cell.configure(entry, current: entry.url == current[section] && !entry.createsTopic,
+        cell.configure(entry, current: entry.url?.standardizedFileURL.path == current[section]?.standardizedFileURL.path && !entry.createsTopic,
                        tree: section == .files && fileResults == nil, result: section == .files && fileResults != nil,
                        expanded: entry.folder && entry.url.map(tree.expanded.contains) == true)
         cell.actionButton.target = self
@@ -674,13 +918,12 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     private final class EntryCell: NSTableCellView {
         let actionButton = PlainButton()
         private var indent: NSLayoutConstraint!
-        private let disclosure = NSImageView(), icon = NSImageView(), check = NSImageView()
+        private let disclosure = NSImageView(), icon = NSImageView()
         private let name = NSTextField(labelWithString: ""), detail = NSTextField(labelWithString: "")
         override init(frame: NSRect) {
             super.init(frame: frame)
             actionButton.focusRingType = .none
-            check.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Current")
-            check.contentTintColor = .controlAccentColor
+            icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
             disclosure.contentTintColor = .secondaryLabelColor
             disclosure.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
             name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -693,7 +936,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             labels.orientation = .vertical
             labels.alignment = .leading
             labels.spacing = 1
-            let row = NSStackView(views: [disclosure, icon, labels, check, actionButton])
+            let row = NSStackView(views: [disclosure, icon, labels, actionButton])
             row.spacing = 6
             row.setCustomSpacing(3, after: disclosure)
             row.translatesAutoresizingMaskIntoConstraints = false
@@ -702,7 +945,6 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             NSLayoutConstraint.activate([
                 disclosure.widthAnchor.constraint(equalToConstant: 11),
                 icon.widthAnchor.constraint(equalToConstant: 18),
-                check.widthAnchor.constraint(equalToConstant: 16),
                 actionButton.widthAnchor.constraint(equalToConstant: 28),
                 actionButton.heightAnchor.constraint(equalToConstant: 24),
                 row.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -718,7 +960,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             disclosure.isHidden = !tree
             disclosure.image = entry.folder ? NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil) : nil
             icon.contentTintColor = WorkspaceControls.tint(entry.symbol)
-            name.font = .systemFont(ofSize: 13, weight: current ? .semibold : .regular)
+            name.font = .systemFont(ofSize: 13, weight: current ? .medium : .regular)
             icon.image = NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil)
             name.stringValue = entry.title
             detail.stringValue = entry.detail ?? ""
@@ -739,7 +981,6 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
                     actionButton.isHidden = true
                 }
             }
-            check.isHidden = !current
             toolTip = entry.url?.path
             let state = entry.folder ? (tree ? (expanded ? "Expanded" : "Collapsed") : "Folder") : nil
             setAccessibilityLabel([entry.title, entry.detail, state, current ? "Current" : nil].compactMap { $0 }.joined(separator: ", "))

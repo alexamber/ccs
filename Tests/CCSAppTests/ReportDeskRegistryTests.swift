@@ -4,8 +4,7 @@ import XCTest
 
 final class ReportDeskRegistryTests: XCTestCase {
     private final class Desk: ReportWorkspace {
-        var isOpen = false, isOnActiveSpace = true
-        var lastFocused = ContinuousClock.now
+        var isOpen = false
         var focusCount = 0
         func bringForward() { focusCount += 1 }
         var workspaceScreen: NSScreen?
@@ -30,7 +29,7 @@ final class ReportDeskRegistryTests: XCTestCase {
         XCTAssertFalse(registry.hasWorkspace)
     }
 
-    func testOpenWorkspaceReturnsToLastFocusedDeskAcrossSpaces() throws {
+    func testRefocusingAndOpeningFilesAlwaysUseTheSameWorkspace() throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main)
         var created = [Desk]()
@@ -40,29 +39,24 @@ final class ReportDeskRegistryTests: XCTestCase {
         let url = URL(fileURLWithPath: "/tmp/example.html")
         XCTAssertTrue(registry.open(url, nearby: [], screen: screen))
         let first = try XCTUnwrap(created.first)
-        first.isOnActiveSpace = false
+        first.workspaceScreen = nil // a transient Space/display change
         registry.openWorkspace(on: screen)
-        XCTAssertEqual(created.count, 1)
         XCTAssertEqual(first.focusCount, 1)
         XCTAssertTrue(registry.open(url, nearby: [], screen: screen))
-        let second = try XCTUnwrap(created.last)
-        first.lastFocused = second.lastFocused.advanced(by: .seconds(1))
-        registry.openWorkspace(on: screen)
+        registry.openWorkspace(on: nil)
         XCTAssertEqual(first.focusCount, 2)
-        XCTAssertEqual(first.opens, 1)
-        XCTAssertEqual(second.focusCount, 0)
-        first.onClose?()
-        registry.openWorkspace(on: screen)
-        XCTAssertEqual(second.focusCount, 1)
-        XCTAssertEqual(created.count, 2)
+        XCTAssertEqual(first.opens, 2)
+        XCTAssertEqual(created.count, 1)
+        first.canOpen = false
+        XCTAssertFalse(registry.open(url, nearby: [], screen: screen))
         XCTAssertTrue(registry.hasWorkspace)
         XCTAssertEqual(changes, [true])
-        second.onClose?()
+        first.onClose?()
         XCTAssertFalse(registry.hasWorkspace)
         XCTAssertEqual(changes, [true, false])
     }
 
-    func testDesktopsHaveIndependentWindowsAndShareOneSessionStore() throws {
+    func testOnlyClosingReleasesTheWindowAndTerminalsSurvive() throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main)
         var created = [Desk]()
@@ -70,19 +64,16 @@ final class ReportDeskRegistryTests: XCTestCase {
         let url = URL(fileURLWithPath: "/tmp/example.html")
         XCTAssertTrue(registry.open(url, nearby: [], screen: screen))
         let first = try XCTUnwrap(created.first)
-        first.isOnActiveSpace = false
-        XCTAssertTrue(registry.open(url, nearby: [], screen: screen))
-        XCTAssertEqual(created.count, 2)
-        let second = created[1]
-        XCTAssertTrue(first.sessions === second.sessions)
         XCTAssertTrue(first.sessions.reserve("codex:abc"))
-        XCTAssertFalse(second.sessions.reserve("codex:abc"))
-        second.isOnActiveSpace = false; first.isOnActiveSpace = true
-        XCTAssertTrue(registry.open(url, nearby: [], screen: screen))
-        XCTAssertEqual(first.opens, 2)
         first.onClose?()
         XCTAssertTrue(registry.open(url, nearby: [], screen: screen))
-        XCTAssertTrue(created.last?.sessions === registry.sessions)
+        XCTAssertEqual(created.count, 2)
+        let second = try XCTUnwrap(created.last)
+        XCTAssertTrue(second.sessions === first.sessions)
+        XCTAssertFalse(second.sessions.reserve("codex:abc"))
+        first.onClose?()
+        registry.openWorkspace(on: screen)
+        XCTAssertEqual(second.focusCount, 1, "A late close event must not release a replacement window")
         XCTAssertFalse(registry.prepareForTermination {})
         XCTAssertFalse(first.sessions.reserve("claude:abc"))
     }

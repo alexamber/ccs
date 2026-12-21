@@ -112,7 +112,7 @@ enum WorkspaceControls {
     static func tint(_ symbol: String) -> NSColor {
         switch symbol {
         case "folder.fill", "tag": return .controlAccentColor
-        case "terminal", "tablecells": return .systemTeal
+        case "terminal", "tablecells", "globe": return .systemTeal
         case "curlybraces", "swift": return .systemOrange
         case "chevron.left.forwardslash.chevron.right", "photo": return .systemPurple
         default: return .secondaryLabelColor

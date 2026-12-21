@@ -102,7 +102,35 @@ final class SessionOverviewTests: XCTestCase {
         menu.openRow(0)
         XCTAssertEqual(opened, ["codex:new"])
     }
-    func testPurpleThenDraftThenWorkingAndReadyWithLateDraftUpdates() {
+    func testLiveStateWinsOverStaleCompletion() {
+        XCTAssertEqual(SessionActivity.attention.highlight(finished: true), .attention)
+        XCTAssertNil(SessionActivity.busy.highlight(finished: true))
+        XCTAssertEqual(SessionActivity.unknown.highlight(finished: true), .finished)
+        XCTAssertNil(SessionActivity.ready.highlight(finished: false))
+    }
+
+    func testEmbeddedDraftRingsAppearImmediatelyAndClearEvenWithIdenticalActivity() throws {
+        _ = NSApplication.shared
+        let bubble = TerminalSessionPopup(), menu = SessionOverview()
+        bubble.configureFloating(enabled: true, allSpaces: true)
+        defer { menu.close(); bubble.hide() }
+        let session = try XCTUnwrap(target("writing", status: "idle", time: 1).session)
+        let tab = TerminalTabSnapshot(terminalID: ReportRunningSession.hostID, paneID: session.key,
+                                      tty: session.key, bounds: .zero, title: "Writing")
+        let data = snapshot([TerminalSwitchTarget(session: session, tab: tab)])
+        menu.embeddedDrafts = { [session.key] }
+        let generation = menu.show(anchor: bubble.panel.contentView!, cached: data)
+        func dot() throws -> StatusDot {
+            let cell = try XCTUnwrap(menu.tableView(NSTableView(), viewFor: nil, row: 0))
+            return try XCTUnwrap(cell.subviews.compactMap { $0 as? StatusDot }.first)
+        }
+        XCTAssertTrue(try dot().hasDraft)
+        menu.embeddedDrafts = { [] }
+        menu.supply(data, finished: [], generation: generation)
+        XCTAssertFalse(try dot().hasDraft)
+    }
+
+    func testAttentionThenFinishedThenDraftThenWorkingAndReadyWithLateDraftUpdates() {
         _ = NSApplication.shared
         var resolve: ((Set<String>) -> Void)?
         let drafts = VisibleDrafts { _, done in resolve = done }
@@ -119,10 +147,10 @@ final class SessionOverviewTests: XCTestCase {
         let data = snapshot([ready, working, writing, finished, waiting, busyDraft, unknown])
         let generation = menu.show(anchor: bubble.panel.contentView!, cached: data, finished: [finished.key])
         resolve?([writing.key, busyDraft.key, waiting.key])
-        XCTAssertEqual(menu.visibleKeys, [finished, waiting, busyDraft, writing, working, ready, unknown].map(\.key))
+        XCTAssertEqual(menu.visibleKeys, [waiting, finished, busyDraft, writing, working, ready, unknown].map(\.key))
         menu.noteInteraction()
         menu.supply(data, finished: [], generation: generation)
-        XCTAssertEqual(menu.visibleKeys.first, finished.key)
+        XCTAssertEqual(menu.visibleKeys.first, waiting.key)
         XCTAssertTrue(menu.hasPendingReorder)
         menu.refreshList()
         XCTAssertEqual(menu.visibleKeys, [waiting, busyDraft, writing, working, ready, finished, unknown].map(\.key))
@@ -200,7 +228,7 @@ final class SessionOverviewTests: XCTestCase {
         let row = try XCTUnwrap(menu.tableView(NSTableView(), viewFor: nil, row: 0))
         XCTAssertTrue(row.accessibilityLabel()?.contains("Topic: Atlas") == true)
         let labels = try XCTUnwrap(row.subviews.compactMap { $0 as? NSStackView }.first)
-        XCTAssertEqual(labels.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue }, ["Report", "Atlas · /projects/Report"])
+        XCTAssertEqual(labels.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue }, ["Report", "Waiting for input · Atlas · /projects/Report"])
         XCTAssertEqual(initial.context.targets[0].subtitle, "/projects/Authentication")
         menu.search.stringValue = "codex auth working"
         menu.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: menu.search))

@@ -174,20 +174,25 @@ final class WorkspacePerformanceTests: XCTestCase {
         XCTAssertTrue(loaded)
         try waitForWindow()
         let fallback = ProcessInfo.processInfo.environment["CCS_DISABLE_METAL"] == "1"
-        // There is no terminal in the list trial. Repeating it under a
-        // different terminal renderer only measures the same AppKit table.
-        if !fallback {
+        let benchmark = ProcessInfo.processInfo.environment["CCS_BENCHMARK"] == "1"
+        let sessionCount = 5000
+        func sessionRefresh() throws -> () -> Void {
             let now = Date().timeIntervalSince1970
-            let rows = (0..<5000).map { index in
+            let rows = (0..<sessionCount).map { index in
                 Session(id: "saved-\(index)", cwd: "/tmp/project-\(index % 80)", mtime: now - Double(index),
                         title: "Review the implementation of feature \(index) and update the tests", provider: .claude)
             }
             var active = Session(id: "waiting", cwd: "/tmp/project", mtime: now, title: "Live session")
             active.live = try JSONDecoder().decode(LiveSession.self, from: Data(#"{"sessionId":"waiting","kind":"interactive"}"#.utf8))
-            func update() {
+            return {
                 active.status = active.status == "idle" ? "busy" : "idle"
                 desk.applyHistory(HistorySnapshot(sessions: [active] + rows, issues: [:], installedProviders: [.claude]))
             }
+        }
+        // There is no terminal in the list trial. Repeating it under a
+        // different terminal renderer only measures the same AppKit table.
+        if !fallback {
+            let update = try sessionRefresh()
             update()
             for full in [false, true] {
                 if full { try transition(toFullScreen: true) }
@@ -195,7 +200,7 @@ final class WorkspacePerformanceTests: XCTestCase {
                 picker.reset()
                 pump(0.1)
                 try waitForWindow()
-                XCTAssertEqual(table.numberOfRows, rows.count + 1)
+                XCTAssertEqual(table.numberOfRows, sessionCount + 1)
                 if full, let path = ProcessInfo.processInfo.environment["CCS_TEST_PICKER_CAPTURE"] {
                     captureWindow(window, to: path)
                 }
@@ -234,7 +239,7 @@ final class WorkspacePerformanceTests: XCTestCase {
                 while !refreshed && CACurrentMediaTime() < deadline { pump(0.01) }
                 XCTAssertTrue(refreshed)
                 XCTAssertTrue(picker.query.isEmpty)
-                XCTAssertEqual(table.numberOfRows, rows.count + 1)
+                XCTAssertEqual(table.numberOfRows, sessionCount + 1)
                 XCTAssertGreaterThan(table.visibleRect.minY, startY + 1000)
                 XCTAssertGreaterThan(bottom, table.visibleRect.minY + 1000)
                 XCTAssertEqual(table.selectedRow, 0)
@@ -250,7 +255,7 @@ final class WorkspacePerformanceTests: XCTestCase {
         try desk.sessions.start(item, command: "exec /bin/cat", environment: env)
         desk.focusEmbedded(item)
         let client = try XCTUnwrap(item.terminal.terminal)
-        let measureDisplay = ProcessInfo.processInfo.environment["CCS_BENCHMARK"] == "1" && client.isUsingMetalRenderer
+        let measureDisplay = benchmark && client.isUsingMetalRenderer
         let times = OSAllocatedUnfairLock(initialState: (echo: 0.0, frame: 0.0, displayed: 0.0))
         if measureDisplay {
             MetalTerminalRenderer.presentationObserver.withLock { observer in
@@ -383,5 +388,81 @@ final class WorkspacePerformanceTests: XCTestCase {
         XCTAssertEqual(client.isUsingMetalRenderer, expectMetal)
         XCTAssertEqual(client.process.shellPid, pid)
         XCTAssertTrue(client.visibleRowsText(0..<2).joined().filter { $0 == "x" }.count == 64)
+
+        guard benchmark else { return }
+        // Drive the window's wheel routing through a separate PTY. Keep this
+        // independent of the echo and direct scrollTo(row:) measurements.
+        type(of: client).onFramePresented = nil
+        MetalTerminalRenderer.presentationObserver.withLock { $0 = nil }
+        let history = ReportRunningSession(key: "claude:wheel", title: "Scrollback", folder: folder.path,
+                                           provider: "Claude", report: nil)
+        XCTAssertTrue(desk.sessions.reserve(history.key))
+        try desk.sessions.start(history, command: """
+            for i in {1..1250}; do print -r -- "• Review changes in folder $i"; done
+            exec /bin/cat
+            """, environment: env)
+        defer { desk.sessions.close(history) }
+        desk.focusEmbedded(history)
+        let terminal = try XCTUnwrap(history.terminal.terminal)
+        let deadline = CACurrentMediaTime() + 6
+        while terminal.terminalStateSnapshot().viewportRow < 1000 && CACurrentMediaTime() < deadline { pump(0.02) }
+        XCTAssertTrue(terminal.canScroll)
+        let update = try sessionRefresh()
+        let screenTop = try XCTUnwrap(NSScreen.screens.first).frame.maxY
+        for full in [false, true] {
+            if full { try transition(toFullScreen: true) }
+            for showList in [false, true] {
+                if (table.window === window) != showList { desk.toggleChooser() }
+                history.terminal.focus()
+                terminal.scroll(toPosition: 1)
+                pump(0.2)
+                if showList { update(); pump(0.1) }
+                try waitForWindow()
+                XCTAssertEqual(table.window === window, showList)
+                XCTAssertTrue(window.firstResponder === terminal)
+                let rect = terminal.visibleRect
+                let point = terminal.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+                let location = window.convertPoint(toScreen: point)
+                let startRow = terminal.terminalStateSnapshot().viewportRow
+                let frames = OSAllocatedUnfairLock(initialState: [Double]())
+                let start = CACurrentMediaTime()
+                if terminal.isUsingMetalRenderer {
+                    MetalTerminalRenderer.presentationObserver.withLock { observer in
+                        observer = { began, displayed in
+                            if began >= start && displayed > 0 { frames.withLock { $0.append(displayed) } }
+                        }
+                    }
+                }
+                defer { MetalTerminalRenderer.presentationObserver.withLock { $0 = nil } }
+                var dispatch = [Double]()
+                for index in 0..<120 {
+                    let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                                      wheel1: 32, wheel2: 0, wheel3: 0))
+                    wheel.location = CGPoint(x: location.x, y: screenTop - location.y)
+                    let event = try XCTUnwrap(NSEvent(cgEvent: wheel))
+                    let before = CACurrentMediaTime()
+                    window.sendEvent(event)
+                    dispatch.append((CACurrentMediaTime() - before) * 1000)
+                    if showList && index % 30 == 15 { update() }
+                    pump(max(0.0001, 1.0 / 120 - (CACurrentMediaTime() - before)))
+                }
+                let end = CACurrentMediaTime()
+                pump(0.15)
+                XCTAssertTrue(available(), "The benchmark window lost visibility during scrolling")
+                let moved = startRow - terminal.terminalStateSnapshot().viewportRow
+                XCTAssertGreaterThan(moved, 0, "Wheel events did not reach local scrollback")
+                print("Terminal wheel fullscreen", full, "sessions", showList, "rows", moved, "events", dispatch.count,
+                      "elapsed ms", (end - start) * 1000, "dispatch ms p95/max", dispatch.sorted()[114], dispatch.max()!)
+                if terminal.isUsingMetalRenderer {
+                    let stamps = frames.withLock { $0 }.filter { $0 <= end }.sorted()
+                    let gaps = zip(stamps, stamps.dropFirst()).map { ($1 - $0) * 1000 }.sorted()
+                    XCTAssertFalse(gaps.isEmpty, "No consecutive Metal presentations during scrolling")
+                    print("Metal wheel fullscreen", full, "sessions", showList, "presented", stamps.count,
+                          "interval ms p95/max", gaps.dropFirst(gaps.count * 95 / 100).first ?? -1, gaps.last ?? -1,
+                          "over 16.7ms", gaps.filter { $0 > 16.7 }.count)
+                }
+            }
+        }
+        try transition(toFullScreen: false)
     }
 }

@@ -1,10 +1,186 @@
 import AppKit
+import PDFKit
 import Quartz
 import XCTest
 import CCSCore
 @testable import CCSApp
 
 final class TextArtifactPreviewTests: XCTestCase {
+    func testSourceComparisonShowsOnlyChangesInReadingOrderAndBoundsLargeRewrites() {
+        let changes = ArtifactChanges(before: "one\nold\nthree\nlast", after: "one\nnew\nthree")
+        XCTAssertEqual(changes.lines.map(\.text), ["old", "new", "last"])
+        XCTAssertEqual(changes.lines.map(\.added), [false, true, false])
+        XCTAssertEqual(changes.lines.map(\.number), [2, 2, 4])
+        XCTAssertTrue(ArtifactChanges(before: "same", after: "same").lines.isEmpty)
+        let large = ArtifactChanges(before: "a", after: String(repeating: "line\n", count: 1500))
+        XCTAssertTrue(large.lines.isEmpty)
+        XCTAssertTrue(large.summary.contains("too many lines"))
+    }
+
+    func testReadingPositionSurvivesHidingAndReopeningButIgnoresAReplacement() throws {
+        _ = NSApplication.shared
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let root = physicalPath(FileManager.default.temporaryDirectory.path)
+        let file = URL(fileURLWithPath: root).appendingPathComponent(suite + ".md")
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: file)
+        }
+        let source = (0..<180).map { "## Entry \($0)\n\nA decision about the design.\n" }.joined(separator: "\n")
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        let preview = ArtifactDocumentPreview()
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 650, height: 360), styleMask: [.titled], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.contentView = preview
+        panel.orderBack(nil)
+        defer { panel.close() }
+        func open(_ bookmark: TopicReadingHistory.Bookmark? = nil) throws -> NSTextView {
+            preview.show(file, restoring: bookmark)
+            let reader = try XCTUnwrap(preview.reader)
+            let scroll = try XCTUnwrap(reader.subviews.compactMap { $0 as? NSScrollView }.first)
+            let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+            let deadline = Date().addingTimeInterval(4)
+            while text.string.isEmpty && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            XCTAssertFalse(text.string.isEmpty)
+            return text
+        }
+        let text = try open()
+        text.scroll(NSPoint(x: 0, y: 1200))
+        let mark = try XCTUnwrap(preview.reader?.readingBookmark)
+        XCTAssertTrue(mark.rendered)
+        XCTAssertGreaterThan(mark.offset, 120)
+        preview.isHidden = true
+        XCTAssertEqual(preview.reader?.readingBookmark, mark)
+        preview.isHidden = false
+        let history = TopicReadingHistory(defaults: defaults)
+        history.remember(.init(document: file, source: false, visible: true, bookmark: mark), in: root)
+        let reopened = TopicReadingHistory(defaults: defaults)
+        XCTAssertEqual(reopened.lastDocumentNames[root], file.lastPathComponent)
+        let saved = try XCTUnwrap(reopened.place(in: root, candidates: [file])?.bookmark)
+        XCTAssertEqual(saved, mark)
+        _ = try open(saved)
+        XCTAssertEqual(try XCTUnwrap(preview.reader?.readingBookmark).offset, mark.offset, accuracy: 1)
+        try source.replacingOccurrences(of: "design", with: "layout").write(to: file, atomically: true, encoding: .utf8)
+        _ = try open(saved)
+        XCTAssertEqual(preview.reader?.readingBookmark?.offset, 0)
+    }
+
+    func testReplacementOffersComparisonWithoutOverwritingSelection() throws {
+        _ = NSApplication.shared
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        try "before".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let preview = TextArtifactPreview()
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 410), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = preview
+        window.orderBack(nil)
+        defer { window.close() }
+        func wait(_ condition: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(4)
+            while !condition() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            return condition()
+        }
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let text = try XCTUnwrap(views(preview).compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Artifact text" })
+        let review = try XCTUnwrap(views(preview).compactMap { $0 as? NSButton }.first { $0.title == "Review changes…" })
+        preview.show(url)
+        XCTAssertTrue(wait { text.string == "before" })
+        text.setSelectedRange(NSRange(location: 1, length: 3))
+        preview.checkForChanges()
+        XCTAssertTrue(review.isHidden)
+        try "after!".write(to: url, atomically: true, encoding: .utf8)
+        preview.checkForChanges()
+        XCTAssertFalse(review.isHidden)
+        XCTAssertEqual(text.string, "before")
+        XCTAssertEqual(text.selectedRange(), NSRange(location: 1, length: 3))
+        review.performClick(nil)
+        XCTAssertTrue(wait { window.attachedSheet != nil })
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        let content = views(try XCTUnwrap(sheet.contentView))
+        XCTAssertTrue(content.compactMap { ($0 as? NSTextView)?.string }.contains { $0.contains("− 1  before") && $0.contains("+ 1  after!") })
+        try XCTUnwrap(content.compactMap { $0 as? NSButton }.first { $0.title == "Reload" }).performClick(nil)
+        XCTAssertTrue(wait { text.string == "after!" })
+        XCTAssertTrue(review.isHidden)
+        try FileManager.default.removeItem(at: url)
+        preview.checkForChanges()
+        XCTAssertFalse(review.isEnabled)
+        XCTAssertEqual(text.string, "after!")
+    }
+
+    func testPDFRefreshKeepsThePageAndZoom() throws {
+        _ = NSApplication.shared
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        func write(_ count: Int) throws {
+            let document = PDFDocument()
+            for index in 0..<count { document.insert(PDFPage(), at: index) }
+            try XCTUnwrap(document.dataRepresentation()).write(to: file, options: .atomic)
+        }
+        try write(3)
+        let preview = ArtifactDocumentPreview(frame: NSRect(x: 0, y: 0, width: 600, height: 340))
+        preview.show(file)
+        let pdf = try XCTUnwrap(preview.subviews.first as? PDFView)
+        preview.setZoom(1.5)
+        let zoom = pdf.scaleFactor
+        pdf.go(to: try XCTUnwrap(pdf.document?.page(at: 1)))
+        XCTAssertEqual(pdf.currentPage, pdf.document?.page(at: 1))
+        try write(4)
+        preview.checkForChanges()
+        XCTAssertEqual(pdf.document?.pageCount, 4)
+        XCTAssertEqual(pdf.currentPage, pdf.document?.page(at: 1))
+        XCTAssertEqual(pdf.scaleFactor, zoom, accuracy: 0.01)
+    }
+
+    func testIdleRefreshWaitsForInteractionAndKeepsReviewAvailable() throws {
+        _ = NSApplication.shared
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = (0..<120).map { "Line \($0)" }.joined(separator: "\n\n")
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        let preview = ArtifactDocumentPreview()
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 320), styleMask: [.titled], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.contentView = preview
+        panel.orderBack(nil)
+        defer { panel.close() }
+        func wait(_ ready: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(4)
+            while !ready() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            return ready()
+        }
+        preview.show(url)
+        let reader = try XCTUnwrap(preview.reader)
+        let scroll = try XCTUnwrap(reader.subviews.compactMap { $0 as? NSScrollView }.first)
+        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+        XCTAssertTrue(wait { text.string.contains("Line 119") })
+        text.scroll(NSPoint(x: 0, y: 600))
+        let top = try XCTUnwrap(reader.readingBookmark).offset
+        text.setSelectedRange(NSRange(location: 1, length: 3))
+        try (source + "\n\nNew paragraph").write(to: url, atomically: true, encoding: .utf8)
+        preview.checkForChanges()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertFalse(text.string.contains("New paragraph"))
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+        preview.checkForChanges()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertFalse(text.string.contains("New paragraph"))
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        XCTAssertTrue(wait { preview.checkForChanges(); return text.string.contains("New paragraph") })
+        XCTAssertEqual(try XCTUnwrap(reader.readingBookmark).offset, top, accuracy: 1)
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let review = try XCTUnwrap(views(preview).compactMap { $0 as? NSButton }.first { $0.title == "Review changes…" })
+        XCTAssertFalse(review.isHidden)
+        review.performClick(nil)
+        XCTAssertTrue(wait { panel.attachedSheet != nil })
+        let content = views(try XCTUnwrap(panel.attachedSheet?.contentView))
+        XCTAssertTrue(content.compactMap { ($0 as? NSTextView)?.string }.contains { $0.contains("New paragraph") })
+        try XCTUnwrap(content.compactMap { $0 as? NSButton }.first { $0.title == "Done" }).performClick(nil)
+        XCTAssertTrue(wait { review.isHidden })
+    }
+
     func testCommentContextMenuAndMarkerPreferIncludedSelectionOnSameLine() throws {
         _ = NSApplication.shared
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".py")
@@ -100,6 +276,12 @@ final class TextArtifactPreviewTests: XCTestCase {
         reader.findOnPage()
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))
         XCTAssertTrue(reader.finding)
+        let mark = try XCTUnwrap(reader.readingBookmark)
+        XCTAssertFalse(mark.rendered)
+        reader.show(url, restoring: mark)
+        while reader.readingBookmark == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertEqual(view.string, source)
+        XCTAssertEqual(reader.readingBookmark?.rendered, false)
         XCTAssertTrue(ArtifactDocumentPreview.supportedExtensions.isSuperset(of: ["md", "txt", "json", "log", "csv", "pdf"]))
     }
 
@@ -192,6 +374,13 @@ final class TextArtifactPreviewTests: XCTestCase {
         func selected() -> String { (body.string as NSString).substring(with: body.selectedRange()) }
         XCTAssertTrue(wait { selected() == query })
         XCTAssertLessThanOrEqual(body.string.utf8.count, 3 * capacity)
+        let mark = try XCTUnwrap(reader.readingBookmark)
+        XCTAssertGreaterThan(mark.section, 0)
+        reader.show(file, restoring: mark)
+        XCTAssertTrue(wait { reader.readingBookmark?.section == mark.section })
+        XCTAssertEqual(try XCTUnwrap(reader.readingBookmark).offset, mark.offset, accuracy: 1)
+        reader.findOnPage()
+        field.stringValue = query.lowercased()
         reader.find(previous: true)
         XCTAssertTrue(wait { selected() == query })
         let longQuery = String(decoding: bytes[(capacity * 6 - 4)..<(capacity * 8 + 4)], as: UTF8.self)

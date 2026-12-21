@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desk.onTopicChange = { [weak self, weak desk] session, catalog in
             self?.popup.topicChanged(session, catalog: catalog)
             self?.terminalPopup.reflectTopic(session, catalog: catalog)
-            self?.reportDesks.forEachDesk { if $0 !== desk { $0.reflectTopics(catalog, changed: session) } }
+            if let current = self?.reportDesks.desk, current !== desk { current.reflectTopics(catalog, changed: session) }
         }
         return desk
     }
@@ -58,7 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.setActivationPolicy(.accessory)
         reportDesks.onWorkspacePresenceChange = Self.setWorkspacePresentation
         reportDesks.sessions.history = WorkspaceSessionHistory(defaults: .standard)
+        reportDesks.sessions.reviewRecovery = ReviewNoteRecovery()
         popup = Popup(engine: engine, settings: settings)
+        let embeddedDrafts = { [weak self] in self?.reportDesks.sessions.draftKeys ?? [] }
+        popup.embeddedDrafts = embeddedDrafts
+        sessionOverview.embeddedDrafts = embeddedDrafts
         reportDesks.sessions.onTerminalNotice = { [weak self] target, message in
             self?.activity.terminalNotice(target, message: message)
         }
@@ -106,11 +110,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         terminalPopup.filing.onChange = { [weak self] session, catalog in
             self?.terminalPopup.reflectTopic(session, catalog: catalog)
             self?.popup.topicChanged(session, catalog: catalog)
-            self?.reportDesks.forEachDesk { $0.reflectTopics(catalog, changed: session) }
+            self?.reportDesks.desk?.reflectTopics(catalog, changed: session)
         }
         popup.onTopicChange = { [weak self] session, catalog in
             self?.terminalPopup.reflectTopic(session, catalog: catalog)
-            self?.reportDesks.forEachDesk { $0.reflectTopics(catalog, changed: session) }
+            self?.reportDesks.desk?.reflectTopics(catalog, changed: session)
         }
         terminalPopup.onUnresolvedSession = { [weak self] in
             guard let self, self.terminals.supported(bundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) != nil else { return }
@@ -299,7 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if explicit != nil { return }
         if let index = report, args.indices.contains(index + 1),
            reportDesks.open(URL(fileURLWithPath: args[index + 1]), nearby: [], screen: NSScreen.main) {
-            if args.contains("--new-workspace-session") { reportDesks.startSessionInOpenWorkspace(on: NSScreen.main) }
+            if args.contains("--new-workspace-session") { reportDesks.desk?.choose("new") }
             return
         }
         if !showLast {
@@ -316,14 +320,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let editRoot = NSMenuItem(title: "Edit", action: nil, keyEquivalent: ""); editRoot.submenu = edit; main.addItem(editRoot)
         let workspace = NSMenu(title: "Workspace")
-        workspace.addItem(withTitle: "Switch Session", action: #selector(ReportDesk.toggleChooser), keyEquivalent: "k")
+        for pane in WorkspacePane.allCases {
+            workspace.addItem(withTitle: "Show " + pane.title, action: pane.action, keyEquivalent: pane.key)
+        }
+        workspace.addItem(.separator())
         workspace.addItem(withTitle: "Show Timeline", action: #selector(ReportDesk.toggleTimeline), keyEquivalent: "L")
         let topic = workspace.addItem(withTitle: "Manage Topic…", action: #selector(ReportDesk.manageCurrentTopic), keyEquivalent: "t")
         topic.keyEquivalentModifierMask = [.option, .command]
         workspace.addItem(.separator())
         workspace.addItem(withTitle: "Show Files", action: #selector(ReportDesk.toggleFiles), keyEquivalent: "E")
         workspace.addItem(withTitle: "Open File…", action: #selector(ReportDesk.browseArtifact), keyEquivalent: "o")
-        workspace.addItem(withTitle: "Show Artifact", action: #selector(ReportDesk.toggleArtifact), keyEquivalent: "0")
+        workspace.addItem(withTitle: "Show HTML Source", action: #selector(ReportDesk.changeHTMLFormat), keyEquivalent: "")
         workspace.addItem(.separator())
         workspace.addItem(withTitle: "Add Comment to Selection", action: #selector(ReportDesk.addComment), keyEquivalent: "M")
         workspace.addItem(withTitle: "Review Comments", action: #selector(ReportDesk.reviewComments), keyEquivalent: "J")
@@ -354,7 +361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if save { try value.save() }
             reportDesks.sessions.backgroundColor = NSColor(terminalHex: value.terminalBackground)
             reportDesks.sessions.promptStyle = value.terminalPrompt
-            reportDesks.forEachDesk { $0.applySettings(value) }
+            reportDesks.desk?.applySettings(value)
             settings = value; popup.apply(value, refreshHistory: refreshHistory); preferences.apply(value)
             terminalMonitor?.configure(enabled: value.terminalPopups)
             terminalPopup.configureFloating(enabled: value.terminalPopups, allSpaces: value.unicornAllSpaces, size: value.unicornSize)
@@ -547,7 +554,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if count > 0 {
             let alert = NSAlert()
             alert.messageText = count == 1 ? "Quit CCS and close 1 embedded terminal?" : "Quit CCS and close \(count) embedded terminals?"
-            alert.informativeText = "Work in these terminals may stop. CCS will reopen saved conversations next time. Unsent input and comments will be lost."
+            alert.informativeText = "Work in these terminals may stop. CCS will reopen saved conversations next time. Unsent terminal input will be lost."
+            let reviews = reportDesks.sessions.running.map(\.notes).filter { !$0.notes.isEmpty }
+            if !reviews.isEmpty {
+                alert.informativeText += reviews.allSatisfy(\.isSavedLocally)
+                    ? " Saved comments will reopen unchecked." : " Some review comments may be lost."
+            }
             alert.addButton(withTitle: "Keep CCS Open")
             alert.addButton(withTitle: "Quit CCS")
             alert.buttons.last?.hasDestructiveAction = true

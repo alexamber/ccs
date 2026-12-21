@@ -3,6 +3,11 @@ import XCTest
 @testable import CCSApp
 
 final class WorkspaceTopicCreationTests: XCTestCase {
+    private func newTopicButton(_ browser: WorkspaceBrowser) throws -> NSButton {
+        let buttons = browser.subviews.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews).compactMap { $0 as? NSButton }
+        return try XCTUnwrap(buttons.first { $0.title == "New topic" })
+    }
+
     private func topics(_ names: [String] = ["Travel"]) -> [WorkspaceBrowser.Entry] {
         [WorkspaceBrowser.Entry(title: "No topic", url: nil, symbol: "folder")] + names.map {
             let url = URL(fileURLWithPath: "/topics/" + $0)
@@ -31,7 +36,7 @@ final class WorkspaceTopicCreationTests: XCTestCase {
         }
         browser.updateTopics(topics(), selected: nil, root: "/topics", issue: nil, mode: .attach, sessionKey: "codex:first")
         browser.present(.topics)
-        let button = try XCTUnwrap(browser.subviews.compactMap { $0 as? NSButton }.first { $0.title == "New topic" })
+        let button = try newTopicButton(browser)
         let search = try XCTUnwrap(browser.subviews.compactMap { $0 as? NSSearchField }.first)
         let capture = ProcessInfo.processInfo.environment["CCS_TEST_SIDEBAR_TOPIC_CAPTURE"]
         XCTAssertFalse(button.isHidden)
@@ -67,6 +72,37 @@ final class WorkspaceTopicCreationTests: XCTestCase {
         XCTAssertFalse(browser.isHidden)
     }
 
+    func testEmptySearchCreatesStandaloneWithoutReassigningTheCurrentSession() throws {
+        _ = NSApplication.shared
+        let browser = WorkspaceBrowser()
+        var created = [String]()
+        browser.onCreateStandaloneTopic = { created.append($0) }
+        browser.onTopicAction = { _, _ in XCTFail("Should not modify the active session") }
+        let existing = URL(fileURLWithPath: "/topics/Travel")
+        browser.present(.topics)
+        let field = try XCTUnwrap(browser.subviews.compactMap { $0 as? NSSearchField }.first)
+        let table = try XCTUnwrap(browser.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSTableView)
+        func search(_ text: String) {
+            field.stringValue = text
+            browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+        }
+        search("Travel")
+        browser.updateTopics(topics(), selected: existing, root: "/topics", issue: nil,
+                             mode: .manage("Remove from topic"), sessionKey: "codex:first")
+        XCTAssertEqual(field.stringValue, "Travel")
+        XCTAssertEqual(table.numberOfRows, 1)
+        search("Invalid/name")
+        XCTAssertEqual(table.numberOfRows, 0)
+        search("  Field notes  ")
+        XCTAssertEqual(table.numberOfRows, 1)
+        XCTAssertEqual(table.selectedRow, 0)
+        XCTAssertTrue(browser.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertEqual(created, ["Field notes"])
+        browser.updateTopics([], selected: nil, root: nil, issue: "Unavailable", mode: .unavailable("Unavailable"))
+        search("New topic")
+        XCTAssertEqual(table.numberOfRows, 0)
+    }
+
     func testTopicDraftRevalidatesOnRefreshAndCannotSwitchSessions() throws {
         _ = NSApplication.shared
         let browser = WorkspaceBrowser()
@@ -74,7 +110,7 @@ final class WorkspaceTopicCreationTests: XCTestCase {
         browser.onTopicAction = { _, _ in XCTFail("A stale draft must not submit") }
         browser.updateTopics(topics(), selected: nil, root: "/topics", issue: nil, mode: .attach, sessionKey: "codex:first")
         browser.present(.topics)
-        let button = try XCTUnwrap(browser.subviews.compactMap { $0 as? NSButton }.first { $0.title == "New topic" })
+        let button = try newTopicButton(browser)
         let search = try XCTUnwrap(browser.subviews.compactMap { $0 as? NSSearchField }.first)
         search.stringValue = "Notes"
         browser.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: search))

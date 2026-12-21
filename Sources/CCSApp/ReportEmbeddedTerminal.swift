@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import CCSCore
 import SwiftTerm
 
@@ -71,8 +72,18 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     private(set) var terminal: LocalProcessTerminalView?
     private var stopCallbacks: [() -> Void]?
 
+    private(set) var browsingDirectory: URL?
+    var onBrowsingDirectoryChange: (() -> Void)?
+    private var directoryRequest: Operation?
     private(set) var tty: String?
     private let transcript = TerminalTranscriptOverlay()
+    var hasDraft: Bool { transcript.hasDraft }
+    // A close shortcut can arrive before the first keystroke has echoed.
+    var mayHaveDraft: Bool { hasDraft || transcript.hasRecentInput }
+    var onDraftChange: (() -> Void)? {
+        get { transcript.onDraftChange }
+        set { transcript.onDraftChange = newValue }
+    }
     private var readingScrollback = false
     private var liveEdge: (top: Int, base: Int)?
     private var positioning = false
@@ -169,6 +180,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         let view = SessionView(frame: gridArea(in: startArea))
         view.font = .monospacedSystemFont(ofSize: 14 * zoom, weight: .regular)
         view.scrollSensitivity = 2
+        view.preciseScrollMultiplier = 2
         view.changeScrollback(1_500)
         appliedBackground = nil
         applyColors(to: view)
@@ -210,9 +222,9 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     func observeOutput(_ onBatch: (@Sendable () -> Void)? = nil) {
         let output = DispatchSource.makeUserDataAddSource(queue: .main)
         output.setEventHandler { [weak self] in
-            guard let self, self.window != nil else { return }
+            guard let self else { return }
             self.transcript.scheduleRefresh()
-            self.timeline.refreshLog()
+            if self.window != nil { self.timeline.refreshLog() }
         }
         output.activate()
         terminal?.setProcessOutputHandler {
@@ -276,7 +288,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     }
 
     func focus() {
-        guard let terminal, let window, window.firstResponder !== terminal else { return }
+        guard !isHiddenOrHasHiddenAncestor, let terminal, let window, window.firstResponder !== terminal else { return }
         window.makeFirstResponder(terminal)
     }
 
@@ -324,7 +336,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
 
     @discardableResult
     func pasteFiles(from board: NSPasteboard) -> Bool {
-        guard let terminal, let window, window.attachedSheet == nil,
+        guard !isHiddenOrHasHiddenAncestor, let terminal, let window, window.attachedSheet == nil,
               let paths = Self.filePaths(from: board) else { return false }
         focus()
         guard window.firstResponder === terminal else { return false }
@@ -353,10 +365,14 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         }
         guard let terminal, let process = terminal.process else { completion?(); return }
         stopCallbacks = completion.map { [$0] } ?? []
+        transcript.source = nil
         transcript.removeFromSuperview()
         transcript.prompt.removeFromSuperview()
         timeline.removeFromSuperview()
         timeline.source = nil
+        directoryRequest?.cancel()
+        directoryRequest = nil
+        browsingDirectory = nil
         terminal.setProcessOutputHandler(nil)
         terminal.terminalDelegate = nil
         terminal.terminate()
@@ -427,7 +443,56 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     }
 
     func setTerminalTitle(source: TerminalView, title: String) {}
-    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+
+    // OSC 7 may come from a command, remote host or even a printed file.
+    // Only the kernel's directory for our own PTY child can become the root.
+    nonisolated static func verifiedDirectory(_ value: String, pid: pid_t) -> URL? {
+        guard pid > 0, value.utf8.count <= 4096 else { return nil }
+        var reported: String
+        if value.hasPrefix("/") {
+            reported = value
+        } else {
+            guard let url = URLComponents(string: value), url.scheme?.lowercased() == "file",
+                  url.user == nil, url.password == nil, url.port == nil,
+                  url.fragment == nil, url.query == nil else { return nil }
+            let host = url.host?.lowercased() ?? ""
+            let local = ProcessInfo.processInfo.hostName.lowercased()
+            guard host.isEmpty || host == "localhost" || host == local ||
+                  host + ".local" == local || host == local + ".local" else { return nil }
+            reported = url.path
+        }
+        guard reported.hasPrefix("/"), reported.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        while reported.count > 1 && reported.hasSuffix("/") { reported.removeLast() }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path: String? = withUnsafeBytes(of: &info.pvi_cdir.vip_path) { bytes in
+            guard let end = bytes.firstIndex(of: 0) else { return nil }
+            return String(bytes: bytes.prefix(end), encoding: .utf8)
+        }
+        guard let path, path.hasPrefix("/") else { return nil }
+        let actual = URL(fileURLWithPath: path, isDirectory: true)
+        return reported == path || reported == actual.standardizedFileURL.path ? actual : nil
+    }
+
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        guard source === terminal, let process = terminal?.process else { return }
+        directoryRequest?.cancel()
+        guard let directory, process.running else { return }
+        let pid = process.shellPid
+        let request = Operation()
+        directoryRequest = request
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard !request.isCancelled, let url = Self.verifiedDirectory(directory, pid: pid) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.directoryRequest === request, self.terminal?.process.shellPid == pid,
+                      self.browsingDirectory != url else { return }
+                self.browsingDirectory = url
+                self.onBrowsingDirectoryChange?()
+            }
+        }
+    }
+
     func scrolled(source: TerminalView, position: Double) {
         guard !positioning else { return }
         // A large wheel step, scroll bar drag or timeline jump may cross

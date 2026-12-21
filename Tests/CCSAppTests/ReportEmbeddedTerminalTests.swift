@@ -20,6 +20,50 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
         try body(pane, client)
     }
 
+    func testDraftIgnoresHistoryAndPlaceholdersAndFollowsTheLiveCursor() throws {
+        try withEchoTerminal { pane, client in
+            let overlay = try XCTUnwrap(pane.subviews.compactMap { $0 as? TerminalTranscriptOverlay }.first)
+            pane.promptStyle = .plain
+            var changes = [Bool]()
+            pane.onDraftChange = { [weak pane] in changes.append(pane?.hasDraft == true) }
+            func paint(_ text: String) {
+                client.feed(text: "\u{1B}[?2004h\u{1B}[2J\u{1B}[H" + text)
+                overlay.refresh()
+            }
+            paint("› Sent question\r\n• Answer\r\n› \u{1B}[2mAsk Codex\u{1B}[0m\u{1B}[3;3H")
+            XCTAssertFalse(pane.hasDraft)
+            paint("› 改")
+            XCTAssertTrue(pane.hasDraft)
+            paint("› 改 draft\u{1B}[1;3H")
+            XCTAssertTrue(pane.hasDraft, "Home should keep a real draft")
+            paint("› \u{1B}[2mAsk Codex\u{1B}[0m\u{1B}[1;3H")
+            XCTAssertFalse(pane.hasDraft)
+            paint("────────\r\n❯\r\n  next\r\n────────\u{1B}[3;7H")
+            XCTAssertTrue(pane.hasDraft, "Claude draft with a blank first line")
+            paint("────────\r\n❯ \u{1B}[90mTry this\u{1B}[0m\r\n────────\u{1B}[2;3H")
+            XCTAssertFalse(pane.hasDraft)
+            paint("› normal output\u{1B}[?2004l")
+            XCTAssertFalse(pane.hasDraft)
+            XCTAssertEqual(changes, [true, false, true, false])
+        }
+    }
+
+    func testSwitchBeforeEchoKeepsDraftOnItsOwnSession() throws {
+        try withEchoTerminal { pane, client in
+            let item = ReportRunningSession(key: "codex:one", title: "Test", folder: "/tmp", provider: "codex", report: nil, terminal: pane)
+            let overlay = try XCTUnwrap(pane.subviews.compactMap { $0 as? TerminalTranscriptOverlay }.first)
+            overlay.noteInput()
+            XCTAssertTrue(pane.mayHaveDraft)
+            pane.isHidden = true
+            client.feed(text: "\u{1B}[?2004h\u{1B}[2J\u{1B}[H› finish this")
+            XCTAssertTrue(eventually { item.hasDraft })
+            pane.isHidden = false
+            client.feed(text: "\u{1B}[2J\u{1B}[H› submitted\r\n• Working\r\n› ")
+            overlay.refresh()
+            XCTAssertFalse(item.hasDraft)
+        }
+    }
+
     func testInputOnlyRepaintsBlinkingCursorWhenHidden() {
         MainActor.assumeIsolated {
             let state = MetalRedrawState()
@@ -286,6 +330,37 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
             overlay.refresh()
             return view.scrollPosition == 1 && view.visibleRowsText(0..<1).first == "Ordinary output"
         })
+    }
+
+    func testTrackpadTravelsTwiceAsFarWithoutChangingWheelNotches() throws {
+        _ = NSApplication.shared
+        let pane = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        let window = NSWindow(contentRect: pane.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.orderFrontRegardless()
+        defer { pane.stop(); window.close() }
+        try pane.start(command: "exec /bin/cat", directory: "/tmp", environment: [:])
+        let view = try XCTUnwrap(pane.terminal)
+        view.feed(text: String(repeating: "Output\r\n", count: 300))
+        XCTAssertTrue(eventually { view.terminalStateSnapshot().viewportRow > 150 })
+        func travel(_ unit: CGScrollEventUnit, delta: Int32) throws -> Int {
+            let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: unit, wheelCount: 1,
+                                             wheel1: delta, wheel2: 0, wheel3: 0))
+            let event = try XCTUnwrap(NSEvent(cgEvent: wheel))
+            XCTAssertEqual(event.hasPreciseScrollingDeltas, unit == .pixel)
+            view.scroll(toPosition: 1)
+            let start = view.terminalStateSnapshot().viewportRow
+            view.scrollWheel(with: event)
+            return start - view.terminalStateSnapshot().viewportRow
+        }
+        let fast = try travel(.pixel, delta: 120)
+        let wheel = try travel(.line, delta: 2)
+        view.preciseScrollMultiplier = 1
+        let baseline = try travel(.pixel, delta: 120)
+        XCTAssertGreaterThan(baseline, 2)
+        XCTAssertEqual(fast, 2 * baseline, accuracy: 1)
+        XCTAssertEqual(try travel(.line, delta: 2), wheel)
     }
 
     private func eventually(_ condition: () -> Bool) -> Bool {

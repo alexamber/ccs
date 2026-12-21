@@ -66,6 +66,33 @@ final class VisibleDraftTests: XCTestCase {
         XCTAssertTrue(drafts.keys.isEmpty)
     }
 
+    func testEmbeddedDraftsStayLocalAndMergeWithLateTerminalReads() {
+        var completions = [(Set<String>) -> Void]()
+        let drafts = VisibleDrafts { targets, done in
+            XCTAssertEqual(targets.map { $0.tab.terminalID }, ["com.apple.Terminal"])
+            completions.append(done)
+        }
+        func target(_ id: String, host: String) -> TerminalSwitchTarget {
+            let tab = TerminalTabSnapshot(terminalID: host, paneID: id, tty: id, bounds: .zero, title: id)
+            return TerminalSwitchTarget(session: Session(id: id, cwd: "/work"), tab: tab)
+        }
+        let local = target("one", host: ReportRunningSession.hostID)
+        let external = target("two", host: "com.apple.Terminal")
+        drafts.check([local], embedded: [local.key, external.key])
+        XCTAssertEqual(drafts.keys, [local.key])
+        XCTAssertTrue(completions.isEmpty)
+        drafts.check([local, external], embedded: [external.key])
+        XCTAssertTrue(drafts.keys.isEmpty)
+        drafts.check([local, external], embedded: [local.key])
+        XCTAssertEqual(completions.count, 1)
+        completions.first?([external.key])
+        XCTAssertEqual(drafts.keys, [local.key, external.key])
+        drafts.check([local, external], embedded: [])
+        XCTAssertEqual(drafts.keys, [external.key])
+        drafts.check([target("two", host: ReportRunningSession.hostID)], embedded: [])
+        XCTAssertTrue(drafts.keys.isEmpty)
+    }
+
     func testLateScanCannotMarkReusedTab() {
         var completions = [(Set<String>) -> Void]()
         let drafts = VisibleDrafts { _, done in completions.append(done) }

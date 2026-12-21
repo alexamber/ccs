@@ -202,14 +202,6 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private final class UpdateIndicator: NSImageView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
-    private final class DockButton: PlainButton {
-        var showFiles: (() -> Void)?
-        override func rightMouseDown(with event: NSEvent) { showFiles?() }
-        override func mouseDown(with event: NSEvent) {
-            if event.modifierFlags.contains(.control) { showFiles?() }
-            else { super.mouseDown(with: event) }
-        }
-    }
     private class Label: NSTextField {
         override var allowsVibrancy: Bool { false }
     }
@@ -260,7 +252,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private let intro = BubbleButton(title: "", target: nil, action: nil)
     private let bubble = BubbleButton(title: "", target: nil, action: nil)
     private let mark = BubbleButton(image: BrandIcon.image(size: 36), target: nil, action: nil)
-    private let dockButton = DockButton(image: BrandIcon.image(size: 26), target: nil, action: nil)
+    private let dockButton = WorkspaceTitleButton(image: BrandIcon.image(size: 26), target: nil, action: nil)
     private let dockBadge = UpdateIndicator()
     private var dockedDesk: ReportDesk?
     private var launcher: NSButton { dockedDesk == nil ? mark : dockButton }
@@ -476,17 +468,14 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         // The card expands under the pointer on the first click. Catch the
         // second press before it can hit a different control inside the card.
         doubleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            guard let self, let window = event.window else { return event }
-            guard self.firstClick != nil || window === self.launcher.window else { return event }
+            guard let self, self.dockedDesk == nil, let window = event.window else { return event }
+            guard self.firstClick != nil || window === self.panel else { return event }
             let point = window.convertPoint(toScreen: event.locationInWindow)
             let first = self.firstClick
             self.firstClick = nil
             guard !event.modifierFlags.contains(.control) else { return event }
-            if event.clickCount == 1, window === self.launcher.window {
-                let hit = self.dockedDesk == nil
-                    ? self.phase != .expanded
-                    : self.dockButton.bounds.contains(self.dockButton.convert(event.locationInWindow, from: nil))
-                if hit { self.firstClick = (point, event.timestamp) }
+            if event.clickCount == 1, window === self.panel, self.phase != .expanded {
+                self.firstClick = (point, event.timestamp)
             }
             guard let first, event.clickCount == 2,
                   event.timestamp - first.time <= NSEvent.doubleClickInterval,
@@ -508,19 +497,8 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private func configureDock() {
         dockButton.wantsLayer = true
         dockButton.target = self
-        dockButton.action = #selector(toggleCard)
+        dockButton.action = #selector(showSessions)
         dockButton.setAccessibilityLabel("Show active sessions")
-        dockButton.showFiles = { [weak self] in
-            guard let self, let desk = self.dockedDesk else { return }
-            if self.filePopover.isShown { self.filePopover.close(); return }
-            // Read the workspace directly, even on a click before the next terminal poll.
-            guard let target = desk.displayedSession?.target, let session = target.session else {
-                desk.showArtifactMenu()
-                return
-            }
-            self.show(session, tab: target.tab)
-            self.expand()
-        }
         dockBadge.image = updateIndicator.image
         dockBadge.imageScaling = .scaleProportionallyUpOrDown
         dockBadge.setAccessibilityElement(false)
@@ -537,6 +515,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         ])
         updateMarkHelp()
         for event in [NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification, NSWindow.willCloseNotification,
+                      NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
                       NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
                       NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(refreshDock(_:)), name: event, object: nil)
@@ -555,7 +534,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         let window = NSApp.mainWindow
         let desk = window?.delegate as? ReportDesk
         let shouldDock = persistent && NSApp.isActive && desk?.isOpen == true && window?.isVisible == true &&
-            window?.styleMask.contains(.fullScreen) == true && window?.isOnActiveSpace == true
+            window?.isMiniaturized == false && window?.isOnActiveSpace == true
         let next = shouldDock ? desk : nil
         guard next !== dockedDesk else { return }
         firstClick = nil
@@ -651,7 +630,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         let unread = updateCount == 0 ? nil : "\(updateCount) unread session update\(updateCount == 1 ? "" : "s")."
         mark.toolTip = lookupHelp ?? [unread, action, "Drag to move."].compactMap { $0 }.joined(separator: " ")
         mark.setAccessibilityHelp(mark.toolTip)
-        dockButton.toolTip = [unread, "Click for active sessions. Double-click to focus the first session. Right-click for files."].compactMap { $0 }.joined(separator: " ")
+        dockButton.toolTip = [unread, "Active sessions (⌥Tab)"].compactMap { $0 }.joined(separator: " ")
         dockButton.setAccessibilityHelp(dockButton.toolTip)
     }
     func setBrowserLookupIndicator(_ state: BrowserLookupIndicator) {
@@ -741,7 +720,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     }
     func windowDidResignKey(_ notification: Notification) { displayedMenu?.close() }
 
-    func showSessions() { onShowSessions?(prepareSessionMenu()) }
+    @objc func showSessions() { onShowSessions?(prepareSessionMenu()) }
     func prepareSessionMenu() -> NSView {
         filePopover.close()
         stopLoading(); speech.hide(); hovering = false

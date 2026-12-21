@@ -74,7 +74,7 @@ struct SessionUsage: Equatable {
 
 /// A slim footer below the terminal leaves the provider's input and status rows untouched.
 final class SessionFooter: NSView {
-    let close = PlainButton(), comments = PlainButton()
+    let comments = PlainButton()
     private let label = NSTextField(labelWithString: "")
     private var measurement = SessionUsage()
     private var key: String?
@@ -88,8 +88,6 @@ final class SessionFooter: NSView {
         label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        WorkspaceControls.icon(close, "xmark", "Close session")
-        close.toolTip = "Close session (⌘W)"
         comments.image = NSImage(systemSymbolName: "text.bubble.fill", accessibilityDescription: nil)
         comments.imagePosition = .imageLeading
         comments.toolTip = "Review comments for the next prompt (⇧⌘J)"
@@ -98,13 +96,10 @@ final class SessionFooter: NSView {
         comments.title = ""
         comments.font = .systemFont(ofSize: 11, weight: .medium)
         comments.isHidden = true
-        for view in [label, comments, close] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        for view in [label, comments] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
         NSLayoutConstraint.activate([
-            close.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -5),
-            close.centerYAnchor.constraint(equalTo: centerYAnchor),
-            close.widthAnchor.constraint(equalToConstant: 26),
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            comments.trailingAnchor.constraint(equalTo: close.leadingAnchor, constant: -10),
+            comments.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
             comments.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.trailingAnchor.constraint(lessThanOrEqualTo: comments.leadingAnchor, constant: -6),
             label.centerYAnchor.constraint(equalTo: centerYAnchor)
@@ -124,6 +119,12 @@ final class SessionFooter: NSView {
         }
         if key != item.key {
             key = item.key; nextRead = .distantPast; measurement = SessionUsage()
+        }
+        if let warning = item.notes.recoveryWarning {
+            renderedUsage = nil
+            label.stringValue = warning
+            label.toolTip = warning
+            return
         }
         let turns = record?.turns
         let usage = measurement.withClaudeLimits(item.claudeStatus?.limits)

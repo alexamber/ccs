@@ -4565,6 +4565,9 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         didSet { scrollSensitivity = max(0.05, scrollSensitivity) }
     }
 
+    /// Additional scaling for pixel-based devices. Wheel notches keep their usual distance.
+    public var preciseScrollMultiplier: CGFloat = 1
+
     private static let logsMouseInput =
         ProcessInfo.processInfo.environment["SWIFTTERM_MOUSE_LOG"] == "1"
 
@@ -4614,7 +4617,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         let lines: Int
         if event.hasPreciseScrollingDeltas {
             lines = scrollAccumulator.takeWholeLines(
-                distance: scaledDelta,
+                distance: scaledDelta * max(0.05, preciseScrollMultiplier),
                 cellHeight: cellHeight,
                 route: scrollRoute)
         } else {

@@ -13,6 +13,48 @@ final class ArtifactDocumentPreview: NSView {
     var reader: TextArtifactPreview? { subviews.first as? TextArtifactPreview }
 
     private var zoom: CGFloat = 1
+    private var file: URL?
+    private var stamp: ArtifactStamp?
+    private weak var scrolling: NSScrollView?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        for event in [NSScrollView.willStartLiveScrollNotification, NSScrollView.didEndLiveScrollNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(scrollChanged), name: event, object: nil)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func scrollChanged(_ notification: Notification) {
+        guard let scroll = notification.object as? NSScrollView, scroll.isDescendant(of: self) else { return }
+        scrolling = notification.name == NSScrollView.willStartLiveScrollNotification ? scroll : nil
+    }
+
+    fileprivate var canRefresh: Bool {
+        scrolling == nil && window?.attachedSheet == nil && !inLiveResize && NSEvent.pressedMouseButtons == 0
+    }
+
+    func checkForChanges() {
+        if let reader { reader.checkForChanges(); return }
+        guard let file, canRefresh, let current = ArtifactStamp(file), current != stamp else { return }
+        if let pdf = subviews.first as? PDFView {
+            guard pdf.currentSelection?.string?.isEmpty != false, let updated = PDFDocument(url: file),
+                  updated.pageCount > 0 else { return }
+            let destination = pdf.currentDestination
+            let index = destination?.page.flatMap { pdf.document?.index(for: $0) } ?? 0
+            let auto = pdf.autoScales, scale = pdf.scaleFactor
+            pdf.document = updated
+            pdf.autoScales = auto
+            if !auto { pdf.scaleFactor = scale }
+            if let destination, let page = updated.page(at: min(index, updated.pageCount - 1)) {
+                pdf.go(to: PDFDestination(page: page, at: destination.point))
+            }
+        } else if let scroll = subviews.first as? NSScrollView, let preview = scroll.documentView as? QLPreviewView {
+            preview.refreshPreviewItem()
+        }
+        stamp = current
+    }
 
     func setZoom(_ factor: CGFloat) {
         zoom = factor
@@ -23,8 +65,10 @@ final class ArtifactDocumentPreview: NSView {
         } else if let scroll = subviews.first as? NSScrollView { scroll.magnification = factor }
     }
 
-    func show(_ url: URL, asText: Bool = false) {
+    func show(_ url: URL, asText: Bool = false, restoring bookmark: TopicReadingHistory.Bookmark? = nil) {
         clear()
+        file = url
+        stamp = ArtifactStamp(url)
         let view: NSView
         if asText || ArtifactTextStyle.extensions.contains(url.pathExtension.lowercased()) {
             let text = TextArtifactPreview()
@@ -33,7 +77,7 @@ final class ArtifactDocumentPreview: NSView {
             text.canComment = canComment
             text.onMarker = onMarker
             view = text
-            text.show(url)
+            text.show(url, restoring: bookmark)
         } else if url.pathExtension.lowercased() == "pdf", let document = PDFDocument(url: url) {
             let pdf = PDFView(frame: bounds)
             pdf.document = document
@@ -58,6 +102,7 @@ final class ArtifactDocumentPreview: NSView {
     }
 
     func clear() {
+        file = nil; stamp = nil; scrolling = nil
         for child in subviews {
             (child as? TextArtifactPreview)?.cancel()
             ((child as? NSScrollView)?.documentView as? QLPreviewView)?.previewItem = nil
@@ -79,6 +124,7 @@ struct TextArtifactPage {
 
     /// One descriptor per background operation. Sequential find reuses its read-ahead buffer.
     final class Source {
+        let stamp: ArtifactStamp
         private let fd: Int32
         private let markdown: Bool
         private let singleSmallDocument: Bool
@@ -97,6 +143,7 @@ struct TextArtifactPage {
             guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
                 close(fd); throw CocoaError(.fileReadUnsupportedScheme)
             }
+            stamp = ArtifactStamp(info)
             self.fd = fd; size = info.st_size
             sparse = info.st_blocks < size / 512
         }
@@ -307,6 +354,13 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
     }
     private var request: BlockOperation?, searchRequest: BlockOperation?
     private var file: URL?, sections = [Section]()
+    private var stamp: ArtifactStamp?
+    private var original: String?
+    // Keep at most one complete, unreviewed baseline across a burst of automatic edits.
+    private var beforeRefresh: String?
+    private var keptVersion: ArtifactStamp?
+    private let changes = NSButton(title: "Review changes…", target: nil, action: nil)
+    private var comparing: BlockOperation?
     private var last: Int64 = 0
     private var pendingFind: Bool?
     private var hit: Hit?, installing = false, zoom: CGFloat = 1
@@ -316,7 +370,7 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
     private var prefixes: [Int64: SourceLinePrefix] = [:]
     private var queued = [ReviewSelection]()
     private var rendered: Bool { !format.isHidden && format.selectedSegment == 0 }
-    private let comment = NSButton(title: "Comment", target: nil, action: nil)
+    private let comment = SelectionCommentButton()
     private let format = NSSegmentedControl(labels: ["Rendered", "Source"], trackingMode: .selectOne, target: nil, action: nil)
     private let scroll = NSTextView.scrollableTextView()
     private let position = NSScroller(frame: NSRect(x: 0, y: 0, width: 15, height: 100)), label = NSTextField(labelWithString: "")
@@ -347,18 +401,14 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         find.action = #selector(findOnPage)
         WorkspaceControls.icon(find, "magnifyingglass", "Find in document")
         find.toolTip = "Find in document (⌘F)"
-        comment.bezelStyle = .push
-        comment.bezelColor = .controlAccentColor
-        comment.controlSize = .small
-        comment.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
-        comment.imagePosition = .imageLeading
-        comment.sizeToFit()
         comment.target = self
         comment.action = #selector(commentSelection)
-        comment.toolTip = "Comment on selection for the next prompt (⇧⌘M)"
-        comment.isHidden = true
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [label, NSView(), format, find])
+        changes.target = self
+        changes.action = #selector(reviewChanges)
+        changes.controlSize = .small
+        changes.isHidden = true
+        let bar = NSStackView(views: [label, NSView(), changes, format, find])
         field.placeholderString = "Find in document"; field.delegate = self
         field.sendsSearchStringImmediately = true
         let prev = PlainButton(), next = PlainButton()
@@ -402,12 +452,7 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
     func textView(_ textView: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
         guard textView === text, !comment.isHidden, textView.selectedRange().length > 0,
               onComment != nil, canComment?() != false else { return menu }
-        let item = NSMenuItem(title: "Add Comment", action: #selector(commentSelection), keyEquivalent: "m")
-        item.keyEquivalentModifierMask = [.command, .shift]
-        item.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
-        item.target = self
-        if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
-        menu.insertItem(item, at: 0)
+        comment.addToMenu(menu)
         return menu
     }
 
@@ -586,20 +631,29 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
     deinit { cancel() }
     func cancel() {
+        comparing?.cancel(); comparing = nil
         request?.cancel(); request = nil
         searchRequest?.cancel(); searchRequest = nil
         lineRequest?.cancel(); lineRequest = nil
     }
 
-    func show(_ url: URL) {
+    var readingBookmark: TopicReadingHistory.Bookmark? {
+        guard let stamp, !sections.isEmpty else { return nil }
+        let top = location(topOffset())
+        return .init(stamp: stamp, section: top.section, offset: top.offset, rendered: rendered)
+    }
+
+    func show(_ url: URL, restoring bookmark: TopicReadingHistory.Bookmark? = nil) {
         cancel()
         comment.isHidden = true
         prefixes.removeAll()
         file = url; sections = []; last = 0; hit = nil; pendingFind = nil
-        format.selectedSegment = 0
+        stamp = nil; original = nil; beforeRefresh = nil; keptVersion = nil; changes.isHidden = true
         format.isHidden = !MarkdownArtifact.supports(url)
+        format.selectedSegment = !format.isHidden && bookmark?.rendered == false ? 1 : 0
         field.stringValue = ""; findBar.isHidden = true
-        changeFormat()
+        configureFormat()
+        load(center: 0, restoring: bookmark)
     }
 
     func setZoom(_ factor: CGFloat) {
@@ -612,6 +666,7 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         text.needsLayout = true
     }
 
+    func focusText() { window?.makeFirstResponder(text) }
     var finding: Bool { !findBar.isHidden }
     @objc func findOnPage() { findBar.isHidden = false; window?.makeFirstResponder(field); field.selectText(nil) }
     @objc private func closeFind() {
@@ -645,34 +700,124 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         }
     }
 
+    private var idle: Bool {
+        !finding && !installing && comparing == nil && searchRequest == nil &&
+            text.selectedRange().length == 0 && window?.attachedSheet == nil &&
+            (superview as? ArtifactDocumentPreview)?.canRefresh != false
+    }
+
+    func checkForChanges() {
+        guard let file, let stamp, comparing == nil else { return }
+        let current = ArtifactStamp(file)
+        updateChanges(current)
+        guard let current, current != stamp, keptVersion != current, request == nil, idle else { return }
+        load(center: location(topOffset()).section, preserving: true, automatic: current)
+    }
+
+    private func updateChanges(_ current: ArtifactStamp?) {
+        let pending = current != stamp
+        changes.isHidden = !pending && beforeRefresh == nil
+        guard !changes.isHidden else { return }
+        changes.isEnabled = current != nil
+        changes.title = current == nil ? "File unavailable" : original == nil ? "Reload changed file" : "Review changes…"
+        changes.toolTip = pending ? "The file on disk changed while you were reading." : "Review the latest automatic updates."
+    }
+
+    @objc private func reviewChanges() {
+        guard let file else { return }
+        let updated = ArtifactStamp(file) == stamp
+        guard let original = updated ? beforeRefresh : original else { reloadChangedFile(); return }
+        guard comparing == nil else { return }
+        let task = BlockOperation()
+        comparing = task
+        changes.isEnabled = false
+        task.addExecutionBlock { [weak self, weak task] in
+            guard let task, !task.isCancelled else { return }
+            let source = try? TextArtifactPage.Source(file, singleSmallDocument: true)
+            let latest = try? source?.read(0)
+            let diff = latest.flatMap { $0.last == 0 ? ArtifactChanges(before: original, after: $0.text) : nil }
+            DispatchQueue.main.async {
+                guard let self, self.comparing === task else { return }
+                self.comparing = nil
+                let current = ArtifactStamp(file)
+                self.updateChanges(current)
+                guard let window = self.window, self.file == file, !self.changes.isHidden,
+                      current == source?.stamp, updated == (self.stamp == current) else { return }
+                guard let diff else {
+                    if latest != nil { self.original = nil; self.updateChanges(current) }
+                    else { self.label.stringValue = "Couldn’t read changes" }
+                    return
+                }
+                diff.present(file, in: window, updated: updated) { [weak self] reload in
+                    guard let self, self.file == file else { return }
+                    if updated {
+                        self.beforeRefresh = nil
+                        self.updateChanges(ArtifactStamp(file))
+                    } else if reload { self.reloadChangedFile() }
+                    else { self.keptVersion = current }
+                }
+            }
+        }
+        Self.reads.addOperation(task)
+    }
+
+    private func reloadChangedFile() {
+        cancel()
+        hit = nil; pendingFind = nil
+        prefixes.removeAll()
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        load(center: sections.first?.index ?? 0, preserving: true)
+    }
+
     private var fileSize: String?
-    private func load(center: Int64, preserving: Bool = false, reveal: Hit? = nil, bottom: Bool = false, navigation: ReviewSelection? = nil) {
+    private func load(center: Int64, preserving: Bool = false, reveal: Hit? = nil, bottom: Bool = false,
+                      navigation: ReviewSelection? = nil, restoring bookmark: TopicReadingHistory.Bookmark? = nil,
+                      automatic: ArtifactStamp? = nil) {
         guard let file else { return }
         request?.cancel()
         let operation = BlockOperation(), render = renderer()
         let cached = preserving ? sections : []
+        let cachedStamp = stamp
         request = operation
         operation.addExecutionBlock { [weak self, weak operation] in
             guard let operation, !operation.isCancelled else { return }
-            let result = Result { () -> (TextArtifactPage, [Section]) in
+            let result = Result { () -> (TextArtifactPage, [Section], ArtifactStamp, Position?) in
                 let source = try TextArtifactPage.Source(file, singleSmallDocument: true)
-                let middle = try source.read(center)
+                // Check the open descriptor, so a replacement at the same path
+                // starts at the beginning even if it has exactly the same size.
+                let start = bookmark.flatMap { mark -> Position? in
+                    guard mark.stamp == source.stamp, mark.section >= 0, mark.offset >= 0 else { return nil }
+                    return Position(section: mark.section, offset: mark.offset)
+                }
+                let middle = try source.read(start?.section ?? center)
                 var values = [Section]()
                 for index in max(0, middle.index - 1)...min(middle.last, middle.index + 1) {
                     if operation.isCancelled { throw CancellationError() }
-                    if let section = cached.first(where: { $0.index == index }) { values.append(section); continue }
+                    if cachedStamp == source.stamp, let section = cached.first(where: { $0.index == index }) { values.append(section); continue }
                     let page = index == middle.index ? middle : try source.read(index)
                     values.append(Section(index: index, text: try render(page, source)))
                 }
-                return (middle, values)
+                return (middle, values, source.stamp, start)
             }
             DispatchQueue.main.async {
                 guard let self, self.request === operation else { return }
                 self.request = nil
+                // The user may have started interacting while the new version rendered.
+                if let automatic, !self.idle || ArtifactStamp(file) != automatic { return }
                 switch result {
                 case .failure(let error): self.label.stringValue = error.localizedDescription
-                case .success(let (page, values)):
-                    self.install(values, page: page, preserving: preserving, reveal: reveal, bottom: bottom, navigation: navigation)
+                case .success(let (page, values, stamp, start)):
+                    if self.stamp != stamp {
+                        self.prefixes.removeAll()
+                        self.keptVersion = nil
+                        let before = self.beforeRefresh ?? self.original
+                        self.beforeRefresh = automatic != nil && page.last == 0 && before != page.text ? before : nil
+                    }
+                    self.stamp = stamp
+                    self.original = page.last == 0 ? page.text : nil
+                    self.updateChanges(stamp)
+                    self.install(values, page: page, preserving: preserving, reveal: reveal, bottom: bottom,
+                                 navigation: navigation, start: start)
                 }
             }
         }
@@ -701,11 +846,12 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
         return layout.boundingRect(forGlyphRange: glyph, in: container).minY + text.textContainerOrigin.y
     }
     private func topOffset() -> Int {
-        let point = NSPoint(x: text.textContainerOrigin.x + 1, y: text.visibleRect.minY + 1)
+        let point = NSPoint(x: text.textContainerOrigin.x + 1, y: scroll.contentView.documentVisibleRect.minY + 1)
         return min(text.string.utf16.count, text.characterIndexForInsertion(at: point))
     }
 
-    private func install(_ values: [Section], page: TextArtifactPage, preserving: Bool, reveal: Hit?, bottom: Bool, navigation: ReviewSelection?) {
+    private func install(_ values: [Section], page: TextArtifactPage, preserving: Bool, reveal: Hit?,
+                         bottom: Bool, navigation: ReviewSelection?, start: Position?) {
         installing = true
         defer { installing = false; updateCommentButton() }
         let oldIndex = topOffset(), anchor = location(oldIndex)
@@ -735,7 +881,18 @@ final class TextArtifactPreview: NSView, NSTextViewDelegate {
             if let a = offset(begin), let b = offset(end), b >= a { text.setSelectedRange(NSRange(location: a, length: b-a)) }
             text.scroll(NSPoint(x: 0, y: max(0, y(at: index) + delta)))
         } else if bottom { text.scrollToEndOfDocument(nil) }
-        else { text.scroll(NSPoint(x: 0, y: y(at: offset(Position(section: page.index, offset: 0)) ?? 0))) }
+        else {
+            let first = start ?? Position(section: page.index, offset: 0)
+            if start != nil { layoutSubtreeIfNeeded() }
+            let top = y(at: offset(first) ?? 0)
+            if start != nil, let container = text.textContainer {
+                // AppKit would otherwise clamp the scroll to the last laid-out
+                // line. Lay out one viewport beyond the saved line first.
+                let viewport = NSRect(x: 0, y: top, width: text.bounds.width, height: scroll.contentSize.height)
+                text.layoutManager?.ensureLayout(forBoundingRect: viewport, in: container)
+            }
+            text.scroll(NSPoint(x: 0, y: top))
+        }
         updateScroller()
         if let previous = pendingFind {
             pendingFind = nil

@@ -28,9 +28,9 @@ final class WorkspaceFileSearch {
         let partial: Bool
     }
 
-    // Generated and dependency trees are still available by browsing them
-    // directly. Do not spend the search budget walking them automatically.
-    private static let ignored: Set<String> = [
+    // Visit project files before repository metadata, generated output and dependencies.
+    private static let deferred: Set<String> = [
+        ".git", ".hg", ".svn",
         ".build", ".cache", ".gradle", ".next", ".pytest_cache", ".ruff_cache", ".tox", ".venv",
         "__pycache__", "build", "coverage", "DerivedData", "dist", "node_modules", "target", "vendor", "venv"
     ]
@@ -74,11 +74,7 @@ final class WorkspaceFileSearch {
 
     /// Keep already visible entries usable while the first deep search runs.
     func immediate(_ query: String, visible: [Node]) -> [Node] {
-        let entries = visible.prefix(256).compactMap { node -> Candidate? in
-            let parts = node.url.pathComponents.suffix(node.depth + 1).dropLast(node.isFolder ? 0 : 1)
-            guard !parts.contains(where: Self.ignored.contains) else { return nil }
-            return Candidate(node)
-        }
+        let entries = visible.prefix(256).map(Candidate.init)
         return Self.match(query, entries: entries, partial: true, limit: resultLimit).nodes
     }
 
@@ -93,7 +89,14 @@ final class WorkspaceFileSearch {
         // skipDescendants follows a symlink. Walk one level at a time instead.
         // Breadth-first traversal also prioritizes nearby files on a large tree.
         var folders = [(url: root, depth: 0)], next = 0
-        scan: while next < folders.count, !work.isCancelled {
+        var later = [(url: URL, depth: Int)]()
+        scan: while !work.isCancelled {
+            if next == folders.count {
+                guard !later.isEmpty else { break }
+                folders = later
+                later = []
+                next = 0
+            }
             if DispatchTime.now() >= deadline { partial = true; break }
             let (directory, depth) = folders[next]
             next += 1
@@ -111,9 +114,9 @@ final class WorkspaceFileSearch {
                 do {
                     guard let node = try WorkspaceFileTree.node(url, depth: depth) else { continue }
                     if node.isFolder {
-                        if ignored.contains(url.lastPathComponent) { continue }
-                        if depth < 32 { folders.append((url, depth + 1)) }
-                        else { partial = true }
+                        if depth >= 32 { partial = true }
+                        else if deferred.contains(url.lastPathComponent) { later.append((url, depth + 1)) }
+                        else { folders.append((url, depth + 1)) }
                     }
                     entries.append(Candidate(node))
                 } catch { partial = true }

@@ -101,8 +101,8 @@ final class SessionFilters: NSObject {
         update()
     }
 
-    func layout(for width: CGFloat) {
-        let narrow = width < 700, compactNew = width < 305
+    func layout(for width: CGFloat, providerMinimum: CGFloat = 305) {
+        let narrow = width < 700, compactNew = width < providerMinimum
         guard self.narrow != narrow || self.compactNew != compactNew else { return }
         self.narrow = narrow
         self.compactNew = compactNew

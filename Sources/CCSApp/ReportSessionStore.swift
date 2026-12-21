@@ -4,6 +4,7 @@ import CCSCore
 /// The app owns the process and its scrollback. A desk only hosts its view.
 final class ReportRunningSession {
     let terminal: ReportEmbeddedTerminal
+    var hasDraft: Bool { terminal.hasDraft }
     let notes = ReviewNotes()
     let key: String, folder: String, provider: String
     private let initialTitle: String
@@ -53,7 +54,7 @@ final class ReportRunningSession {
 }
 
 /// Accessed on the main thread. Reserve a provider-qualified ID before any
-/// asynchronous provider check so two desktops can't resume it concurrently.
+/// asynchronous provider check so a repeated selection cannot resume it twice.
 final class ReportSessionStore {
     static let externalChanged = Notification.Name("ReportExternalSessionsChanged")
     private(set) var externalKeys = Set<String>()
@@ -61,9 +62,11 @@ final class ReportSessionStore {
     // Only the application store persists history. Temporary desks and tests
     // must not write to the user's list.
     var history: WorkspaceSessionHistory?
+    var reviewRecovery: ReviewNoteRecovery?
     var onTerminalNotice: ((TerminalSwitchTarget, String) -> Void)?
     private(set) var finished = Set<String>()
     private(set) var running = [ReportRunningSession]()
+    var draftKeys: Set<String> { Set(running.lazy.filter(\.hasDraft).map(\.key)) }
     var promptStyle: TerminalPromptStyle = .uni {
         didSet {
             guard promptStyle != oldValue else { return }
@@ -92,6 +95,12 @@ final class ReportSessionStore {
         associations[report.standardizedFileURL.path] = item.key
     }
 
+    func clearReport(_ item: ReportRunningSession) {
+        associations = associations.filter { $0.value != item.key }
+        item.report = nil
+        item.artifactVisible = false
+    }
+
     func reserve(_ key: String) -> Bool {
         !terminating && session(key) == nil && pending.insert(key).inserted
     }
@@ -110,11 +119,15 @@ final class ReportSessionStore {
 
     func start(_ item: ReportRunningSession, command: String, environment: [String: String]) throws {
         guard !terminating, pending.remove(item.key) != nil, session(item.key) == nil else {
-            throw CCSError.message("This session is already opening in another window.")
+            throw CCSError.message("This session is already opening.")
         }
         item.terminal.onNotification = { [weak self, weak item] message in
             guard let self, let item, self.session(item.key) === item else { return }
             self.onTerminalNotice?(item.target, message)
+        }
+        item.terminal.onDraftChange = { [weak self, weak item] in
+            guard let self, let item, self.session(item.key) === item else { return }
+            self.running.lazy.compactMap(\.owner).first?.draftChanged()
         }
         item.terminal.onExit = { [weak self, weak item] status in
             DispatchQueue.main.async {
@@ -128,6 +141,11 @@ final class ReportSessionStore {
         try item.terminal.start(command: command, directory: item.folder, environment: environment)
         item.terminal.timeline.codexHome = CodexProvider.dataDirectory(environment)
         item.terminal.timeline.session = item.target.session
+        if let reviewRecovery {
+            item.notes.recover(using: reviewRecovery, key: item.key, provider: item.provider) { [weak item] in
+                item?.owner?.updateFooter()
+            }
+        }
         running.insert(item, at: 0)
         history?.opened(item.key)
     }
@@ -218,7 +236,6 @@ final class ReportSessionStore {
                     let (session, launch) = try result.get()
                     let item = ReportRunningSession(launch: launch, report: nil)
                     item.metadata = session
-                    item.artifactVisible = false
                     try self.start(item, command: "exec " + launch.command, environment: launch.environment)
                     self.restoring.remove(ref.key)
                     if let focus = self.restoreFocus, focus.key == ref.key {
@@ -294,6 +311,7 @@ final class ReportSessionStore {
         // Quitting the app leaves history intact. Only individual exits remove keys.
         guard !terminating else { return false }
         terminating = true
+        reviewRecovery?.flush()
         afterClose.removeAll()
         restoring.removeAll()
         restoreFocus = nil

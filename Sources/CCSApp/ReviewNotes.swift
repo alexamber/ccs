@@ -1,24 +1,86 @@
 import AppKit
 
-struct ReviewSelection: Equatable {
-    struct Anchor: Equatable {
+struct ReviewSelection: Equatable, Codable {
+    struct Anchor: Equatable, Codable {
         let section: Int64
         let offset: Int
         let rendered: Bool
+    }
+    struct HTMLRange: Equatable, Codable {
+        // Child indexes from document.body, followed by the DOM offset.
+        let start: [Int]
+        let end: [Int]
     }
     let url: URL
     let location: String
     let excerpt: String
     var anchor: Anchor? = nil
+    var htmlRange: HTMLRange? = nil
     var title: String { url.lastPathComponent + " · " + location }
+}
+
+final class SelectionCommentButton: NSButton {
+    init() {
+        super.init(frame: .zero)
+        title = "Comment"
+        bezelStyle = .push
+        bezelColor = .controlAccentColor
+        controlSize = .small
+        image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: nil)
+        imagePosition = .imageLeading
+        sizeToFit()
+        toolTip = "Comment on selection for the next prompt (⇧⌘M)"
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func addToMenu(_ menu: NSMenu) {
+        let item = NSMenuItem(title: "Add Comment", action: action, keyEquivalent: "m")
+        item.keyEquivalentModifierMask = [.command, .shift]
+        item.image = image
+        item.target = target
+        if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
+        menu.insertItem(item, at: 0)
+    }
 }
 
 /// Each running terminal owns its drafts, even while detached from its window.
 final class ReviewNotes {
-    struct Note {
+    struct Note: Codable {
         let selection: ReviewSelection
         var comment: String
-        var included = true
+        var included = false
+        private enum CodingKeys: String, CodingKey { case selection, comment }
+    }
+
+    private(set) var recoveryWarning: String?
+    private(set) var isSavedLocally = false
+    private var revision = 0
+    private var save: ((_ removed: Bool) -> Void)?
+    var supportsRecovery: Bool { save != nil }
+
+    func recover(using store: ReviewNoteRecovery, key: String, provider: String, onChange: @escaping () -> Void) {
+        guard notes.isEmpty, save == nil, let ref = WorkspaceSessionHistory.Reference(key),
+              ref.provider.rawValue == provider.lowercased(), ref.key == key.lowercased() else { return }
+        do {
+            notes = try store.load(ref)
+            isSavedLocally = !notes.isEmpty
+        } catch {
+            recoveryWarning = "Couldn’t load saved comments. New comments are temporary."
+            return
+        }
+        save = { [weak self] removed in
+            guard let self else { return }
+            self.revision += 1
+            self.isSavedLocally = false
+            store.save(self.notes, for: ref, removed: removed) { [weak self, revision = self.revision] saved in
+                guard let self, self.revision == revision else { return }
+                self.isSavedLocally = saved && !self.notes.isEmpty
+                self.recoveryWarning = saved ? nil : "Couldn’t save changes to review comments."
+                onChange()
+            }
+        }
     }
     private(set) var notes = [Note]()
     var count: Int { notes.filter(\.included).count }
@@ -26,14 +88,19 @@ final class ReviewNotes {
     func add(_ selection: ReviewSelection, comment: String) {
         let comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !comment.isEmpty else { return }
-        notes.append(Note(selection: selection, comment: comment))
+        notes.append(Note(selection: selection, comment: comment, included: true))
+        save?(false)
     }
     func edit(_ index: Int, comment: String) {
         let comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !comment.isEmpty else { return }
         notes[index].comment = comment
+        save?(false)
     }
-    func remove(_ index: Int) { notes.remove(at: index) }
+    func remove(_ index: Int) {
+        notes.remove(at: index)
+        save?(true)
+    }
     func include(_ index: Int, _ value: Bool) { notes[index].included = value }
 
     /// Keep terminal control characters (especially a pasted bracket terminator)
@@ -48,7 +115,10 @@ final class ReviewNotes {
         let safe = String(text.unicodeScalars.filter {
             $0 == "\n" || $0 == "\t" || !CharacterSet.controlCharacters.contains($0)
         })
-        if deliver(safe) { notes.removeAll(where: \.included) }
+        if deliver(safe) {
+            notes.removeAll(where: \.included)
+            save?(true)
+        }
     }
 }
 
@@ -217,7 +287,8 @@ final class ReviewNotesPanel: NSViewController, NSTextFieldDelegate {
         append(quote(selection.excerpt, width: contentWidth, rule: QuoteRule()))
         input.stringValue = ""
         append(input)
-        let help = NSTextField(labelWithString: "Includes the selected text")
+        let help = NSTextField(labelWithString: notes.supportsRecovery ? "Saved with selection on this Mac" : "Only in this session")
+        help.toolTip = "Includes the selected text"
         help.font = .systemFont(ofSize: 11)
         help.textColor = .secondaryLabelColor
         save.title = "Add to next prompt"
@@ -228,6 +299,12 @@ final class ReviewNotesPanel: NSViewController, NSTextFieldDelegate {
     private func queue() {
         updateSummary()
         append(heading("Next prompt", symbol: "paperclip", trailing: summary))
+        let hint = NSTextField(wrappingLabelWithString: notes.recoveryWarning ?? (notes.supportsRecovery
+            ? "Comments and selections saved on this Mac reopen unchecked."
+            : "Closing the terminal discards these comments."))
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        append(hint)
         for (index, note) in notes.notes.enumerated() {
             let line = NSBox()
             line.boxType = .separator

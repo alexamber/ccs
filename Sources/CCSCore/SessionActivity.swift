@@ -45,12 +45,22 @@ public enum SessionActivity: Int, CaseIterable {
         default: return SessionActivity(status: session.status).title
         }
     }
+    package enum Highlight: Int { case attention, finished }
+
+    package func highlight(finished: Bool) -> Highlight? {
+        switch self {
+        case .attention: return .attention
+        case .busy: return nil
+        case .ready, .unknown: return finished ? .finished : nil
+        }
+    }
+
     public static func sorted(_ targets: [TerminalSwitchTarget], finished: Set<String> = [], drafts: Set<String> = []) -> [TerminalSwitchTarget] {
         func priority(_ target: TerminalSwitchTarget) -> Int {
             let activity = SessionActivity(status: target.session?.status ?? "unknown")
-            if activity == .attention || finished.contains(target.key) { return 0 }
-            if drafts.contains(target.key) { return 1 }
-            return activity.rawValue + 1
+            if let highlight = activity.highlight(finished: finished.contains(target.key)) { return highlight.rawValue }
+            if drafts.contains(target.key) { return 2 }
+            return activity.rawValue + 2
         }
         return targets.sorted {
             let a = priority($0), b = priority($1)

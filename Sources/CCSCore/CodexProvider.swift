@@ -155,12 +155,12 @@ public final class CodexProvider {
         _ = try connection.request("thread/inject_items", ["threadId": id, "items": [item]])
     }
 
-    func reportReferences(for session: Session, cancelled: () -> Bool) throws -> [ReportReference] {
+    func reportReferences(for session: Session, cancelled: () -> Bool) throws -> ReportReferences {
         var refs = ReportReferences(), seen = Set<String>(), cursor: String?
         let client = try client()
         repeat {
             if cancelled() { throw CancellationError() }
-            var params: [String: Any] = ["threadId": session.id, "limit": 1, "itemsView": "full"]
+            var params: [String: Any] = ["threadId": session.id, "limit": 1, "itemsView": "full", "sortDirection": "asc"]
             if let cursor { params["cursor"] = cursor }
             let page: [String: Any]
             do { page = try client.request("thread/turns/list", params) }
@@ -173,7 +173,7 @@ public final class CodexProvider {
             cursor = page["nextCursor"] as? String
             if let cursor, !seen.insert(cursor).inserted { throw CCSError.message("Repeated turn cursor.") }
         } while cursor != nil
-        return refs.files
+        return refs
     }
     /// Only loaded threads. The latest turn's status catches short tasks between
     /// samples; itemsView:notLoaded excludes messages and tool payloads.

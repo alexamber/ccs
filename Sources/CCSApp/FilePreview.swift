@@ -51,7 +51,10 @@ final class FilePreview: NSView {
         displayFile()
     }
     var textReader: TextArtifactPreview? { content.reader }
-    func refresh() { if report?.isHidden == false { report?.refreshIfChanged() } }
+    func refresh() {
+        if report?.isHidden == false { report?.refreshIfChanged() }
+        else { content.checkForChanges() }
+    }
     required init?(coder: NSCoder) { fatalError() }
     override func updateLayer() { layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor }
     override var wantsUpdateLayer: Bool { true }

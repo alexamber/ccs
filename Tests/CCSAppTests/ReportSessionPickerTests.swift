@@ -62,6 +62,9 @@ final class ReportSessionPickerTests: XCTestCase {
         XCTAssertEqual(settings.providerFilter, .all)
         XCTAssertTrue(controls.newProvider.isHidden)
         resize(360)
+        XCTAssertTrue(controls.newProvider.isHidden)
+        XCTAssertEqual(panel.create.imagePosition, .imageOnly)
+        resize(510)
         XCTAssertFalse(controls.newProvider.isHidden)
         XCTAssertEqual(controls.newProvider.titleOfSelectedItem, Provider.codex.title)
         XCTAssertTrue(controls.compact.menu?.items.compactMap(\.submenu).isEmpty == true)
@@ -220,6 +223,48 @@ final class ReportSessionPickerTests: XCTestCase {
         reopen(nil)
     }
 
+    func testSessionMenuActsOnItsRowAndSwitchingClearsThePreviousError() throws {
+        let panel = try Panel()
+        func show(_ active: String?) {
+            panel.picker.update(open: [(current, "Created")], saved: [(previous, "Read")],
+                                active: active, remembered: nil, searching: true, selecting: false)
+        }
+        show(nil)
+        panel.picker.showError("Session ended")
+        XCTAssertFalse(panel.status.isHidden)
+        show(current.key)
+        XCTAssertTrue(panel.status.isHidden)
+        XCTAssertTrue(panel.status.stringValue.isEmpty)
+        let cell = try panel.cell(1)
+        XCTAssertEqual(cell.subviews.compactMap { $0 as? NSButton }.count, 1)
+        XCTAssertTrue(cell.toolTip?.contains(previous.cwd) == true)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        let menu = try XCTUnwrap(cell.menu(for: event))
+        XCTAssertEqual(menu.items.map(\.title), ["Browse Session Artifacts", "Assign Topic…"])
+        var files: String?, topic: String?
+        panel.picker.onFiles = { files = $0.key }
+        panel.picker.onManageTopic = { session, _ in topic = session.key }
+        for item in menu.items {
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        }
+        XCTAssertEqual(files, previous.key)
+        XCTAssertEqual(topic, previous.key)
+    }
+
+    func testTerminalActivityDefersBackgroundUpdatesWithoutSelectingASession() throws {
+        let panel = try Panel()
+        var calls = [Int]()
+        let idle = expectation(description: "Latest refresh runs after input")
+        panel.picker.deferBackgroundRefresh()
+        panel.picker.refreshWhenIdle { calls.append(1) }
+        panel.picker.refreshWhenIdle { calls.append(2); idle.fulfill() }
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertFalse(panel.picker.hasInteracted)
+        wait(for: [idle], timeout: 1)
+        XCTAssertEqual(calls, [2])
+    }
+
     func testScrollCoalescesBackgroundChangesAndKeepsUnchangedCells() throws {
         let panel = try Panel()
         let scroll = try XCTUnwrap(panel.table.enclosingScrollView)
@@ -255,6 +300,33 @@ final class ReportSessionPickerTests: XCTestCase {
         XCTAssertTrue(try panel.cell(1).accessibilityLabel()?.contains("Saved session") == true)
     }
 
+    func testUnsentDraftChangesAnIdleIndicatorWithoutAProviderStatusChange() throws {
+        let panel = try Panel()
+        var session = current
+        session.status = "idle"
+        panel.picker.embeddedMetadata = [session.key: session]
+        func render(_ draft: Bool) throws -> NSImageView {
+            panel.picker.update(open: [], saved: [], active: session.key, remembered: nil, searching: false, selecting: false,
+                                embedded: [(session.key, session.title, session.cwd, "Codex", false)],
+                                drafts: draft ? [session.key] : [])
+            let cell = try panel.cell(0)
+            XCTAssertEqual(cell.accessibilityLabel()?.contains("Unsent draft"), draft)
+            return try XCTUnwrap(cell.subviews.compactMap { $0 as? NSImageView }.first)
+        }
+        let ready = try render(false).image
+        let draft = try render(true)
+        XCTAssertNotNil(draft.image)
+        XCTAssertFalse(draft.image === ready)
+        XCTAssertEqual(draft.contentTintColor, .systemBlue)
+        XCTAssertEqual(try render(false).contentTintColor, .systemGreen)
+        let busy = ReportSessionPicker.Status(status: "busy", finished: false, hasDraft: true)
+        XCTAssertEqual(busy.color, .systemYellow)
+        XCTAssertTrue(busy.title.contains("Working"))
+        let attention = ReportSessionPicker.Status(status: "waiting", finished: false, hasDraft: true)
+        XCTAssertEqual(attention.group, .attention)
+        XCTAssertTrue(attention.title.contains("Unsent draft"))
+    }
+
     func testActivityColorsAndTouchOrderIncludeInactiveConversations() throws {
         let panel = try Panel()
         panel.picker.useAllSessionsScope()
@@ -272,7 +344,7 @@ final class ReportSessionPickerTests: XCTestCase {
         panel.picker.update(open: [(working, ""), (pending, ""), (done, ""), (ready, ""), (unknown, "")], saved: [(saved, "")],
                             active: other.key, remembered: saved.key, searching: false, selecting: false)
         XCTAssertEqual(panel.table.accessibilityLabel(), "All sessions")
-        let cases: [(String, NSColor)] = [("Finished while away", .systemPurple), ("Needs attention", .systemPurple),
+        let cases: [(String, NSColor)] = [("Needs attention", .systemPurple), ("Finished while away", .systemPurple),
                                             ("Working", .systemYellow), ("Ready", .systemGreen),
                                             ("Status unavailable", .secondaryLabelColor), ("Saved session", .systemGray)]
         for (row, item) in cases.enumerated() {
@@ -280,6 +352,62 @@ final class ReportSessionPickerTests: XCTestCase {
             XCTAssertTrue(cell.accessibilityLabel()?.contains(item.0) == true)
             XCTAssertEqual(cell.subviews.compactMap { $0 as? NSImageView }.first?.contentTintColor, item.1)
         }
+    }
+
+    func testRelatedWritersComeBeforeMentionsWithoutRetargetingReturnOnRefresh() throws {
+        let panel = try Panel()
+        let rows = [(previous, "Mentioned"), (other, "Edited")]
+        var opened: String?
+        panel.picker.onChoose = { opened = $0 }
+        panel.picker.update(open: [(current, "Read")], saved: rows, active: nil, remembered: nil,
+                            searching: true, selecting: false)
+        XCTAssertEqual(panel.table.selectedRow, 0)
+        let actions: [String: ReportReference.Action] = [current.key: .read, other.key: .edited, previous.key: .mentioned]
+        panel.picker.update(open: [(current, "Read")], saved: rows, active: nil, remembered: nil,
+                            searching: false, selecting: false, fileActions: actions)
+        XCTAssertTrue((try panel.cell(0).accessibilityValue() as? String)?.contains("Edited this file") == true)
+        XCTAssertEqual(panel.table.selectedRow, 1)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(opened, current.key)
+        panel.picker.useAllSessionsScope()
+        panel.picker.update(open: [(current, "Read")], saved: rows, active: nil, remembered: nil,
+                            searching: false, selecting: false, fileActions: actions)
+        XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("Codex") == true)
+        XCTAssertFalse((try panel.cell(0).accessibilityValue() as? String)?.contains("this file") == true)
+    }
+
+    func testSessionExcerptDistinguishesSameTitleAndGivesFileEvidencePriority() throws {
+        var record = previous
+        record.last = "Revisit the new retention chart"
+        let panel = try Panel()
+        panel.picker.update(open: [(record, "Same folder")], saved: [], active: nil, remembered: nil,
+                            searching: false, selecting: false)
+        XCTAssertTrue((try panel.cell(0).accessibilityValue() as? String)?.contains(record.last) == true)
+        panel.picker.update(open: [(record, "Edited")], saved: [], active: nil, remembered: nil,
+                            searching: false, selecting: false, fileActions: [record.key: .edited])
+        XCTAssertTrue((try panel.cell(0).accessibilityValue() as? String)?.contains("Edited this file") == true)
+        record.last = record.title
+        XCTAssertNil(record.pickerExcerpt)
+        record.recap = "Weekly numbers"
+        XCTAssertEqual(record.pickerExcerpt, "Weekly numbers")
+    }
+
+    func testEmbeddedWriterAndEarlierSearchRespectFilters() throws {
+        let panel = try Panel()
+        var settings = Settings()
+        settings.defaultDays = 1
+        panel.picker.apply(settings)
+        panel.picker.embeddedMetadata = [other.key: other]
+        panel.picker.update(open: [(current, "Read")], saved: [(previous, "Mentioned")],
+                            active: nil, remembered: nil, searching: false, selecting: false,
+                            embedded: [(other.key, other.title, other.cwd, "Claude", false)],
+                            fileActions: [other.key: .wrote])
+        XCTAssertTrue((try panel.cell(0).accessibilityValue() as? String)?.contains("Wrote this file") == true)
+        panel.type("Overview")
+        XCTAssertEqual(panel.table.numberOfRows, 3)
+        XCTAssertFalse(panel.picker.tableView(panel.table, shouldSelectRow: 1))
+        panel.picker.filters.toggleOpenOnly()
+        XCTAssertEqual(panel.table.numberOfRows, 1)
     }
 
     func testInteractingBeforeHistoryArrivesSuppressesAutomaticPairingUntilReset() throws {

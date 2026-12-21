@@ -12,6 +12,26 @@ extension SessionActivity {
     }
 }
 
+extension Session {
+    /// Use the history fields already loaded for search. Only visible rows ask
+    /// for snippets, including while a large history is being filtered.
+    var pickerExcerpt: String? {
+        for value in [recap, last, provider == .codex ? prompts : ""] where !value.isEmpty {
+            let text = cleanText(String(value.prefix(160)))
+            guard !text.isEmpty, text != title, !title.hasPrefix(text) else { continue }
+            if !title.isEmpty, text.hasPrefix(title) { continue }
+            return text
+        }
+        return nil
+    }
+}
+
+extension SessionActivity.Highlight {
+    var symbolName: String {
+        self == .attention ? "exclamationmark.circle.fill" : "checkmark.circle.fill"
+    }
+}
+
 final class PickerSurface: NSView {
     override var wantsUpdateLayer: Bool { true }
     override func viewDidChangeEffectiveAppearance() {
@@ -46,16 +66,39 @@ final class StatusDot: NSView {
     let color: NSColor
     let hasDraft: Bool
 
-    init(color: NSColor, hasDraft: Bool) {
+    private let highlight: SessionActivity.Highlight?
+
+    init(color: NSColor, hasDraft: Bool, highlight: SessionActivity.Highlight? = nil) {
+        self.highlight = highlight
         self.color = color
         self.hasDraft = hasDraft
         super.init(frame: .zero)
+        if let highlight, let image = NSImage(systemSymbolName: highlight.symbolName, accessibilityDescription: nil) {
+            let symbol = NSImageView(image: image)
+            symbol.imageScaling = .scaleProportionallyUpOrDown
+            symbol.contentTintColor = color
+            symbol.setAccessibilityElement(false)
+            addSubview(symbol)
+        }
         setAccessibilityElement(false)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var allowsVibrancy: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func layout() {
+        super.layout()
+        let margin: CGFloat = hasDraft ? 1.5 : 0
+        subviews.first?.frame = bounds.insetBy(dx: margin, dy: margin)
+    }
     override func draw(_ dirtyRect: NSRect) {
+        if highlight != nil {
+            if hasDraft {
+                let ring = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5))
+                color.setStroke()
+                ring.stroke()
+            }
+            return
+        }
         let diameter: CGFloat = 7.7
         let dot = NSRect(x: bounds.midX - diameter / 2, y: bounds.midY - diameter / 2,
                          width: diameter, height: diameter)
@@ -83,19 +126,17 @@ final class SessionCell: NSTableCellView {
     init(session s: Session, recent: Bool, terminalOpen: Bool? = nil, unattended: Bool = false, references: [ReportReference] = [], possibleDraft: Bool = false, topicActions: Bool = false, suggested: SessionTopic? = nil) {
         super.init(frame: .zero)
         let confirmed = terminalOpen == true
-        let activity: SessionActivity
+        let activity = confirmed ? SessionActivity(status: s.status) : .unknown
+        let highlight = confirmed ? activity.highlight(finished: unattended) : nil
         let status: String
         if confirmed {
-            // The completion event can arrive before the picker's next history refresh.
-            activity = unattended ? .ready : SessionActivity(status: s.status)
-            status = unattended ? "Finished" : s.status
+            status = highlight == .finished ? "Finished while away" : SessionActivity.description(for: s)
         } else {
-            activity = .unknown
             status = terminalOpen == false ? "No confirmed Terminal tab" : "Terminal status unavailable"
         }
         let icon: NSView
         if confirmed {
-            icon = StatusDot(color: activity.tint(unattended: unattended), hasDraft: possibleDraft)
+            icon = StatusDot(color: highlight == nil ? activity.tint(unattended: false) : .systemPurple, hasDraft: possibleDraft, highlight: highlight)
         } else {
             let symbol = terminalOpen == nil && !s.isSaved ? "questionmark.circle" : "circle"
             let image = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: status)!)
@@ -108,8 +149,8 @@ final class SessionCell: NSTableCellView {
         badge.font = .systemFont(ofSize: 9, weight: .semibold); badge.textColor = s.provider == .codex ? .systemTeal : .systemOrange
         badge.setContentCompressionResistancePriority(.required, for: .horizontal)
         let heading = title
-        let excerpt = s.provider == .codex && !s.prompts.hasPrefix(s.title) ? String(s.prompts.prefix(160)) : s.recap
-        let sub = NSTextField(labelWithString: [s.name.map { "[\($0)]" }, recent ? shortPath(s.cwd) : nil, excerpt.nonEmpty].compactMap { $0 }.joined(separator: " · "))
+        let excerpt = s.pickerExcerpt
+        let sub = NSTextField(labelWithString: [s.name.map { "[\($0)]" }, excerpt, recent ? shortPath(s.cwd) : nil].compactMap { $0 }.joined(separator: " · "))
         if let ref = references.first {
             sub.stringValue = ref.action.label + " · " + shortPath(ref.path) + (references.count > 1 ? " (+\(references.count - 1))" : "")
             toolTip = references.map { $0.action.label + " · " + $0.path }.joined(separator: "\n")
@@ -153,8 +194,13 @@ final class SessionCell: NSTableCellView {
             age.trailingAnchor.constraint(equalTo: action.leadingAnchor, constant: -3), age.centerYAnchor.constraint(equalTo: centerYAnchor), age.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
             stats.trailingAnchor.constraint(equalTo: detailEdge, constant: -10), stats.centerYAnchor.constraint(equalTo: centerYAnchor)])
         stats.setContentCompressionResistancePriority(.required, for: .horizontal)
-        setAccessibilityLabel((possibleDraft ? "Draft, likely unsent input, " : "") + (references.isEmpty ? "" : sub.stringValue + ", ") + "\(s.displayTitle), \(s.provider.title), \(status), \(shortPath(s.cwd))\(s.provider == .claude ? ", \(s.turns) prompts" : "")")
+        let accessibility: [String?] = [
+            possibleDraft ? "Draft, likely unsent input" : nil,
+            s.displayTitle, s.provider.title, status,
+            references.isEmpty ? excerpt : sub.stringValue, shortPath(s.cwd),
+            s.provider == .claude ? "\(s.turns) prompts" : nil
+        ]
+        setAccessibilityLabel(accessibility.compactMap { $0 }.joined(separator: ", "))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
-private extension String { var nonEmpty: String? { isEmpty ? nil : self } }

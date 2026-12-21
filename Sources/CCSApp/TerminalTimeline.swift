@@ -111,11 +111,11 @@ final class TerminalTimeline: NSView {
     // Coalesce output bursts. Re-index after a resize since wrapping changes
     // the row numbers. No work runs while both navigation views are hidden.
     func refreshLog() {
-        guard log != nil || pointer != nil, window != nil, pendingRefresh == nil else { return }
+        guard !isHiddenOrHasHiddenAncestor, log != nil || pointer != nil, window != nil, pendingRefresh == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingRefresh = nil
-            if self.log != nil || self.pointer != nil { self.loadStops() }
+            if !self.isHiddenOrHasHiddenAncestor, self.log != nil || self.pointer != nil { self.loadStops() }
         }
         pendingRefresh = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: work)

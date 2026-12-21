@@ -104,6 +104,11 @@ final class ReportCodexIntegrationTests: XCTestCase {
                 captureWindow(window, to: base + "-" + style.rawValue + ".png")
             }
         }
+        XCTAssertFalse(web.hasDraft, "The Ask Codex placeholder is empty")
+        client.send(txt: "x")
+        XCTAssertTrue(waitUntil { web.hasDraft })
+        client.send(txt: "\u{7F}")
+        XCTAssertTrue(waitUntil { !web.hasDraft && screen().contains("Ask Codex") })
         // Context injected into the provider is not a visible turn. Ask the local
         // TUI for its own session ID to verify the identity of the attached client.
         client.send(txt: "/status")
@@ -164,6 +169,7 @@ final class ReportCodexIntegrationTests: XCTestCase {
             windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
         XCTAssertTrue(other.terminal.attachNotes(other.notes, for: enter))
         XCTAssertTrue(waitUntil { String(decoding: composer.getBufferAsData(), as: UTF8.self).contains("Explain this number") })
+        XCTAssertTrue(waitUntil { store.draftKeys == [other.key] })
         let restoredMarker = try XCTUnwrap(other.terminal.subviews.compactMap { $0 as? TerminalPromptMarker }.first)
         for style in [TerminalPromptStyle.plain, .colors, .uni] {
             store.promptStyle = style
@@ -172,6 +178,7 @@ final class ReportCodexIntegrationTests: XCTestCase {
         }
 
         store.close(other)
+        XCTAssertTrue(store.draftKeys.isEmpty)
         let remaining = try XCTUnwrap(store.running.first?.key)
         XCTAssertEqual(WorkspaceSessionHistory(defaults: defaults).sessions.map(\.key), [remaining])
         let desk = ReportDesk(engine: engine, defaults: defaults, sessions: store)

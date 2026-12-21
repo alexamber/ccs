@@ -72,6 +72,10 @@ final class TerminalTranscriptOverlay: NSView {
     weak var source: LocalProcessTerminalView?
     let prompt = TerminalPromptMarker()
     var displaySnapshot: ((CGFloat) -> TerminalContentSnapshot?)?
+    private(set) var hasDraft = false
+    var onDraftChange: (() -> Void)?
+    private var recentInputUntil = 0.0
+    var hasRecentInput: Bool { CACurrentMediaTime() < recentInputUntil }
     private var refreshPending = false
     private var resumePromptAt = 0.0
     private var typingUntil = 0.0
@@ -110,10 +114,12 @@ final class TerminalTranscriptOverlay: NSView {
         let now = CACurrentMediaTime()
         if typingDeadline == 0 { typingDeadline = now + 0.24 }
         typingUntil = min(now + 0.10, typingDeadline)
+        recentInputUntil = now + 0.5
+        scheduleRefresh()
     }
 
     func scheduleRefresh() {
-        guard !refreshPending, window?.isVisible == true, !isHiddenOrHasHiddenAncestor else { return }
+        guard !refreshPending, (window?.isVisible == true && !isHiddenOrHasHiddenAncestor) || hasRecentInput else { return }
         refreshPending = true
         let delay = max(0.045, max(resumePromptAt, typingUntil) - CACurrentMediaTime())
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -147,8 +153,15 @@ final class TerminalTranscriptOverlay: NSView {
     }
 
     func refresh() {
-        guard let source, window?.isVisible == true, !isHiddenOrHasHiddenAncestor else { return }
+        guard let source else { return }
         typingDeadline = 0
+        guard window?.isVisible == true, !isHiddenOrHasHiddenAncestor else {
+            // If we switched before the PTY echoed, finish that last edit.
+            if hasRecentInput, let live = source.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0)) {
+                updateDraft(in: live, position: Self.promptPosition(live))
+            }
+            return
+        }
         let size = source.getWindowSize()
         let scale = window?.backingScaleFactor ?? 1
         guard size.ws_row > 0, size.ws_col > 0, scale > 0 else { return }
@@ -160,7 +173,12 @@ final class TerminalTranscriptOverlay: NSView {
         if selected && prompt.style == .plain && !firstVisibleFrame { return }
         let current = selected ? source.terminalContentSnapshot(region: .viewport) : displaySnapshot?(metrics.height)
         guard let snapshot = current else { hidePrompt(); return }
-        updatePrompt(in: snapshot, metrics: metrics, source: source, selected: selected)
+        let position = Self.promptPosition(snapshot)
+        // Do not infer input from older messages while reading scrollback.
+        if snapshot.capturedRange.contains(snapshot.cursorRow) {
+            updateDraft(in: snapshot, position: position)
+        }
+        updatePrompt(in: snapshot, position: position, metrics: metrics, source: source, selected: selected)
         if firstVisibleFrame && snapshot.rows.contains(where: { $0.cells.contains(where: { !$0.isBlank }) }) {
             firstVisibleFrame = false
             source.requestRedraw()
@@ -169,9 +187,37 @@ final class TerminalTranscriptOverlay: NSView {
         }
     }
 
+    private typealias PromptPosition = (cursor: Int, row: Int, column: Int)
+
+    // Reuse the prompt snapshot. Only the presence of a draft leaves this view.
+    private func updateDraft(in snapshot: TerminalContentSnapshot, position: PromptPosition?) {
+        let pending = position.map { containsInput(in: snapshot, at: $0) } ?? false
+        guard pending != hasDraft else { return }
+        hasDraft = pending
+        onDraftChange?()
+    }
+
+    private func containsInput(in snapshot: TerminalContentSnapshot, at position: PromptPosition) -> Bool {
+        guard snapshot.inputState.bracketedPasteMode,
+              position.cursor > position.row || snapshot.cursorColumn > position.column else { return false }
+        for index in position.row...position.cursor {
+            let cells = snapshot.rows[index].cells
+            let start = index == position.row ? position.column + 1 : 0
+            for column in cells.indices.dropFirst(start) {
+                let cell = cells[column]
+                guard !cell.isBlank, !cell.text.allSatisfy(\.isWhitespace), !cell.attribute.style.contains(.invisible) else { continue }
+                if index < position.cursor || column < snapshot.cursorColumn { return true }
+                // Placeholders and ghost completions begin at the caret.
+                // Keep an existing draft when Home moves before its text.
+                if hasDraft, cell.attribute.fg == .defaultColor, cell.attribute.style.isDisjoint(with: [.dim, .inverse]) { return true }
+            }
+        }
+        return false
+    }
+
     // Locate the prompt from the cursor, never from an arbitrary previous
     // turn. Both normal and alternate buffers can contain positioned lines.
-    private static func promptPosition(_ snapshot: TerminalContentSnapshot) -> (cursor: Int, row: Int, column: Int)? {
+    private static func promptPosition(_ snapshot: TerminalContentSnapshot) -> PromptPosition? {
         guard var index = snapshot.rows.firstIndex(where: { $0.absoluteRow == snapshot.cursorRow }) else { return nil }
         let cursor = index
         func isRule(_ index: Int) -> Bool {
@@ -228,8 +274,9 @@ final class TerminalTranscriptOverlay: NSView {
         return last + 1
     }
 
-    private func updatePrompt(in snapshot: TerminalContentSnapshot, metrics: CGSize, source: LocalProcessTerminalView, selected: Bool) {
-        guard prompt.style != .plain, let position = Self.promptPosition(snapshot) else {
+    private func updatePrompt(in snapshot: TerminalContentSnapshot, position: PromptPosition?, metrics: CGSize,
+                              source: LocalProcessTerminalView, selected: Bool) {
+        guard prompt.style != .plain, let position else {
             prompt.isHidden = true
             return
         }

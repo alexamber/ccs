@@ -36,13 +36,36 @@ One paired release-mode run on the 14-inch M1 Pro running macOS 27.0.1 used the 
 
 Windowed presentation p95 was 37.0 ms before and 27.3 ms in the preview. The changes help both modes in this sample. The wheel timings are similar. This comparison cannot establish whether the intermittent stalls on the 16-inch M4 Pro have stopped.
 
+## Terminal input with four-pane workspaces
+
+The terminal requests up to 120 Hz during full-screen interaction on adaptive displays. Its display link pauses when idle or obscured. The Metal worker waits for a drawable before it reads the grid, so keystrokes and scroll events during that wait can appear in the next frame. The first complete output batch after input can request an immediate frame, including when a synchronized update spans multiple PTY reads.
+
+Run on an unlocked desktop, with the temporary workspace in front throughout.
+
+```sh
+CCS_TEST_REPORT_SPACES=1 CCS_BENCHMARK=1 CCS_DISABLE_METAL=0 swift test -c release --arch arm64 --filter WorkspacePerformanceTests.testWorkspaceInFullScreen
+```
+
+The test dispatches 32 keystrokes to a local echo process in each window mode. It measures the first reported Metal presentation of a draw started after the echo. This approximates when a glyph appears. A separate local terminal receives 120 pixel wheel events through the workspace window. With Sessions open, four activity snapshots update a list of 5,000 saved sessions during that scroll.
+
+### Full screen on a 14-inch M1 Pro
+
+| Measurement | Previous debug preview | Previous optimized build | Revised optimized build |
+| --- | ---: | ---: | ---: |
+| Key to presentation, p95 | 33.6 ms | 36.1 ms | 28.3 ms |
+| Longest frame interval with Sessions closed | 16.7 ms | 16.7 ms | 16.7 ms |
+| Longest frame interval with Sessions open | 41.7 ms | 25.0 ms | 16.7 ms |
+| Intervals over 16.7 ms with Sessions open | 4 | 4 | 0 |
+
+These measurements preceded the build 31 refresh workaround. Each column represents one run on the built-in display. All three recorded 32 full-screen key presentation timestamps. The wheel test measures local scrollback. Physical trackpad behavior, alternate-screen scrolling inside Codex or Claude, and provider response time require separate testing.
+
 ## Full-screen input in 2.0.0 build 29
 
 The follow-up profile from the 16-inch M4 Pro attributed much of build 28’s main-thread work during Claude output to Core Graphics. The reported comparison with the build 27 lock fix showed only 3–10 frame-buffer wait samples per nine seconds during steady full-screen Metal use. That changes the tradeoff behind build 28. A transition stall alone is a poor reason to move the rest of the session onto the main thread.
 
 Build 29 selects Metal once, when a terminal first appears. It keeps the same surface through full-screen transitions and keeps the build 27 input lock fix. Core Graphics is available when Metal setup fails or when launching with `CCS_DISABLE_METAL=1`. The two renderers still share transcript colors.
 
-Opening ⌘K used to detach the terminal. Detaching waits for the render worker to release its frame lock, which it can hold while acquiring a drawable. The chooser keeps the terminal mounted, preserving the process and its render loop. The terminal resizes beside the chooser in wide workspaces and hides temporarily when there is too little space or a document is already visible. Switching to a different session still releases the old pane. Session lookups use an index built per history snapshot. The chooser reuses formatted saved rows when a running session changes and no saved row is affected.
+Opening ⌘K used to detach the terminal. Detaching waits for the render worker to release its frame lock, which it can hold while acquiring a drawable. The chooser keeps the terminal mounted, preserving the process and its render loop. The terminal resizes beside the chooser in wide workspaces and above it in narrower ones. Both views stay mounted when the split changes direction. The document and sidebar remain available in either layout. Switching to a different session still releases the old pane. Session lookups use an index built per history snapshot. The chooser reuses formatted saved rows when a running session changes and no saved row is affected.
 
 Run `python3 scripts/checks.py desktop` in a graphical macOS session. The checks exercise both renderers in separate processes, use a local echo terminal, scroll 5,000 synthetic saved sessions during activity updates, and open the chooser while a worker holds the same lock as an in-flight Metal frame. The test verifies focus, content, process and render-loop identity after returning. No account or real conversation is needed for the benchmark.
 
@@ -88,7 +111,7 @@ Build 28 switches to Core Graphics before entering full screen and when attachin
 
 These timings are from one optimized run on the signing Mac. The 5,000-session list took 3.43 ms windowed and 3.59 ms full screen to process a wheel event at p95, with zero intervals over 16.7 ms in either mode. This covers AppKit event handling. The affected 16-inch Mac needs its own measurement of frames presented on screen.
 
-The session list detaches the terminal and stops its render loop. It draws four labels in a single cell, keeps accessible labels and native action buttons, and reuses section headers. On adaptive high-refresh displays, both views request up to 120 Hz during full-screen scrolling, dragging and typing. The request pauses after 250 ms of inactivity. macOS controls the actual cadence.
+In build 28, opening the session list detached the terminal and stopped its render loop. The current workspace keeps the terminal mounted alongside the list. On adaptive high-refresh displays, both views request up to 120 Hz during full-screen scrolling, dragging and typing. The request pauses after 250 ms of inactivity. macOS controls the actual cadence.
 
 ## Session work outside the drawing loop
 
@@ -157,7 +180,7 @@ The second pass with `CCS_DISABLE_METAL=1` starts with a live terminal. The nati
 
 The 2.1 test called `scrollRowToVisible` on a standalone table. Its 9.4 ms full-screen result covered row jumps and synchronous display requests. It missed the wheel event path, Space transitions in the workspace, and work between requests. The current test reports synchronous event time, intervals including the event loop, and process CPU time. These measurements exclude provider calls, physical trackpad input and display scanout. They cannot establish the frame rate on another Mac.
 
-CCS leaves wheel handling to AppKit. The session table uses native responsive scrolling and fixed-height rows with a single drawing layer for their labels and controls. A wheel event over the session list delays pending history and activity refreshes until 120 ms after the last event. Live gestures also wait for AppKit's end notification. Filtering and explicit selections remain available during that interval.
+CCS leaves wheel handling to AppKit. The session table uses native responsive scrolling and fixed-height rows with a single drawing layer for their labels and controls. A wheel event over the session list or terminal delays background updates to the list until 120 ms after the last event. Typing in the adjacent terminal extends the same deadline. Live gestures also wait for AppKit's end notification. Filtering and explicit selections remain available during that interval.
 
 One optimized 2.0.1 run on Apple Silicon produced the following results. Each mode received 180 events with a target interval of 8.33 ms.
 

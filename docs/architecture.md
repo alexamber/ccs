@@ -45,9 +45,10 @@ into AppleScript source.
 
 `ReportDeskRegistry` coordinates windows. `ReportSessionStore` owns the running
 clients and reserves provider and session IDs during launch. Closing a window
-detaches the view. Closing the terminal stops its client and records the session
+detaches the view. Ending a session stops its client and records the session
 in recently closed history. `WorkspaceSessionHistory` stores identifiers and
-focus order across launches. Drafts and pending review comments stay in memory.
+focus order across launches. Review comments for stable provider IDs persist
+locally and reopen unchecked. Other sessions keep comments in memory.
 
 `WorkspaceSessionCatalog` indexes each history snapshot by provider and
 session ID. It groups saved, external and embedded sessions using current
@@ -57,11 +58,20 @@ is independent of the query string, so editing the query reuses prior work.
 
 `ReportEmbeddedTerminal` owns a SwiftTerm PTY. The first window attachment
 attempts Metal rendering and falls back to Core Graphics. Full-screen changes
-preserve that choice. `WorkspaceSessionPane` keeps the terminal mounted while
-⌘K or the global picker shortcut opens Sessions. With at least 800 points
-and no visible document, the terminal and list share the available width.
-Otherwise the list temporarily covers the terminal. Switching to another session
-detaches the previous view. The [local SwiftTerm package](../Vendor/SwiftTerm/README.md)
+preserve that choice.
+
+`WorkspaceHeader` groups Topic, Artifact and Session in the title bar. The
+session icon and title share one button. `WorkspacePane` defines the four
+commands used by the Workspace menu and keyboard shortcuts.
+`ReportDesk` keeps terminal ownership independent of visibility. Its hidden
+terminal stays mounted and receives no focus or pasted files. `ReportDivider`
+expands a lone document to fill the window. `WorkspaceSessionPane` places
+Sessions beside Terminal when their combined area is at least 740 points wide,
+and below otherwise. Explicitly opening Sessions keeps it visible across
+selections. A quick switch with Option-Space returns to the previous layout.
+Switching to another session detaches the previous view.
+
+The [local SwiftTerm package](../Vendor/SwiftTerm/README.md)
 classifies changed rows and applies transcript colors when it batches glyphs for
 both renderers. The PTY keeps its original attributes. Only the prompt icon and
 grid alignment wait for scrolling to settle. At a live
@@ -83,7 +93,11 @@ terminal width. See [measurements](workspace-performance.md).
 temporary index of names and relative paths on a serial queue. Changing the
 root, refreshing or closing the pane invalidates the index. Revealing a
 match expands its parent folders in the regular tree.
-The file viewer reads large text in pages. Each running session owns its review
+The file viewer reads large text in pages. `TopicReadingHistory` stores a relative
+document path, display mode, visibility and optional reading position per topic.
+The reader compares the saved file metadata with the open descriptor before
+restoring a section and character offset. The bookmark holds no document text.
+Each running session owns its review
 notes. Only checked notes enter the next eligible prompt, via bracketed paste.
 
 ## External terminals
