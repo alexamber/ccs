@@ -323,6 +323,10 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         if isViewLoaded { applyFilter(); view.needsLayout = true }
     }
 
+    func useDefaultScope(hasTopic: Bool) {
+        if hasTopic { useRelatedScope() } else { useAllSessionsScope() }
+    }
+
     func useRelatedScope() { scope.selectedSegment = 0 }
     func useAllSessionsScope() { scope.selectedSegment = 1 }
 

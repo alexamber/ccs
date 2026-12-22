@@ -497,8 +497,8 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private func configureDock() {
         dockButton.wantsLayer = true
         dockButton.target = self
-        dockButton.action = #selector(showSessions)
-        dockButton.setAccessibilityLabel("Show active sessions")
+        dockButton.action = #selector(toggleWorkspaceSessions)
+        dockButton.setAccessibilityLabel("Toggle Sessions pane")
         dockBadge.image = updateIndicator.image
         dockBadge.imageScaling = .scaleProportionallyUpOrDown
         dockBadge.setAccessibilityElement(false)
@@ -535,7 +535,10 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         let desk = window?.delegate as? ReportDesk
         let shouldDock = persistent && NSApp.isActive && desk?.isOpen == true && window?.isVisible == true &&
             window?.isMiniaturized == false && window?.isOnActiveSpace == true
-        let next = shouldDock ? desk : nil
+        setDockedDesk(shouldDock ? desk : nil)
+    }
+
+    func setDockedDesk(_ next: ReportDesk?) {
         guard next !== dockedDesk else { return }
         firstClick = nil
         onLauncherMove?()
@@ -630,7 +633,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         let unread = updateCount == 0 ? nil : "\(updateCount) unread session update\(updateCount == 1 ? "" : "s")."
         mark.toolTip = lookupHelp ?? [unread, action, "Drag to move."].compactMap { $0 }.joined(separator: " ")
         mark.setAccessibilityHelp(mark.toolTip)
-        dockButton.toolTip = [unread, "Active sessions (⌥Tab)"].compactMap { $0 }.joined(separator: " ")
+        dockButton.toolTip = [unread, "Toggle Sessions pane (⌘K)"].compactMap { $0 }.joined(separator: " ")
         dockButton.setAccessibilityHelp(dockButton.toolTip)
     }
     func setBrowserLookupIndicator(_ state: BrowserLookupIndicator) {
@@ -719,6 +722,11 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         setPhase(.collapsed)
     }
     func windowDidResignKey(_ notification: Notification) { displayedMenu?.close() }
+
+    @objc private func toggleWorkspaceSessions() {
+        speech.hide()
+        dockedDesk?.toggleChooser()
+    }
 
     @objc func showSessions() { onShowSessions?(prepareSessionMenu()) }
     func prepareSessionMenu() -> NSView {

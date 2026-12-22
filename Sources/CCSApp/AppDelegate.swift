@@ -59,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         reportDesks.onWorkspacePresenceChange = Self.setWorkspacePresentation
         reportDesks.sessions.history = WorkspaceSessionHistory(defaults: .standard)
         reportDesks.sessions.reviewRecovery = ReviewNoteRecovery()
+        reportDesks.sessions.draftRecovery = PromptDraftRecovery()
         popup = Popup(engine: engine, settings: settings)
         let embeddedDrafts = { [weak self] in self?.reportDesks.sessions.draftKeys ?? [] }
         popup.embeddedDrafts = embeddedDrafts
@@ -297,7 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let showLast = explicit != nil || (!login && report == nil && !args.contains("--provider"))
         store.restore(references, engine: engine, settings: settings) { [weak self] item in
             guard let self, showLast, !self.reportDesks.hasWorkspace, !self.popup.panel.isVisible else { return }
-            if let item { _ = self.reportDesks.focusEmbedded(sessionKey: item.key) }
+            if let item { _ = self.reportDesks.focusEmbedded(sessionKey: item.key, restoring: explicit == nil) }
             else { self.popup.show() }
         }
         if explicit != nil { return }
@@ -554,7 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if count > 0 {
             let alert = NSAlert()
             alert.messageText = count == 1 ? "Quit CCS and close 1 embedded terminal?" : "Quit CCS and close \(count) embedded terminals?"
-            alert.informativeText = "Work in these terminals may stop. CCS will reopen saved conversations next time. Unsent terminal input will be lost."
+            alert.informativeText = "Work in these terminals may stop. CCS will reopen saved conversations next time. Some unfinished prompts may be lost. Complete single-line drafts may be saved locally."
             let reviews = reportDesks.sessions.running.map(\.notes).filter { !$0.notes.isEmpty }
             if !reviews.isEmpty {
                 alert.informativeText += reviews.allSatisfy(\.isSavedLocally)

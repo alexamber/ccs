@@ -133,16 +133,18 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private struct Visit {
         let place: TopicReadingHistory.Place?
         let session: String?
-        let terminalVisible: Bool
-        let sessionsVisible: Bool
+        let layout: TopicWorkspaceHistory.Layout
     }
     private var visited = [String: Visit]()
+    private var workspaceHistory: TopicWorkspaceHistory { TopicWorkspaceHistory(defaults: defaults) }
+    private var pendingTopicSession: String?
+    private var scopeTopic: String?
     private var readingHistory: TopicReadingHistory { TopicReadingHistory(defaults: defaults) }
 
     private var currentPlace: TopicReadingHistory.Place? {
         guard let document, !temporaryPreview else { return nil }
         return .init(document: document, source: showingSource, visible: artifactVisible,
-                     bookmark: documentPreview.reader?.readingBookmark)
+                     bookmark: web?.readingBookmark ?? documentPreview.reader?.readingBookmark)
     }
 
     @discardableResult
@@ -153,7 +155,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     func saveReadingPosition() {
-        rememberTopicDocument()
+        rememberVisit()
         if let active, let place = currentPlace, active.report == place.document {
             sessionHistory.remember(place, for: active)
         }
@@ -161,8 +163,45 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     private func rememberVisit() {
         guard isOpen, let key = workspacePath else { return }
-        visited[key] = Visit(place: rememberTopicDocument(), session: active?.key,
-                             terminalVisible: displayedSession != nil, sessionsVisible: showingPicker)
+        guard pendingTopicSession == nil else { return }
+        let layout = TopicWorkspaceHistory.Layout(
+            terminal: displayedSession != nil, sessions: showingPicker,
+            browser: browser.isHidden ? nil : browser.section.rawValue,
+            documentWidth: divider.fraction, pairedWidth: divider.pairedFraction, stackedWidth: divider.stackedFraction,
+            listWidth: sidebar.columnWidth, listHeight: sidebar.rowHeight)
+        visited[key] = Visit(place: rememberTopicDocument(), session: active?.key, layout: layout)
+        if let topic = workspaceTopic {
+            workspaceHistory.remember(in: topic.folder, session: active?.key, layout: layout)
+        }
+    }
+
+    private func restoreLayout(_ layout: TopicWorkspaceHistory.Layout, showingSession: Bool = false) {
+        divider.restore(layout)
+        sidebar.restore(layout)
+        let terminal = active != nil && (showingSession || layout.terminal)
+        // Missing files and closed sessions must always leave a usable pane.
+        let list = layout.sessions || (!terminal && !artifactVisible)
+        keepSessionsOpen = layout.sessions
+        if list && !showingPicker {
+            showChooser(focus: false, keepOpen: keepSessionsOpen)
+            if history == nil { loadHistory() }
+        }
+        sidebar.show(terminal: active?.terminal, chooser: list ? picker.view : nil, terminalVisible: terminal)
+        if !list { stopSearches() }
+        if let section = layout.browser.flatMap(WorkspaceBrowser.Section.init(rawValue:)) {
+            if browser.isHidden || browser.section != section { presentBrowser(section) }
+        } else { dismissBrowser() }
+        updateChoices()
+        focusVisiblePane()
+    }
+
+    private func restoreTopicSession(_ key: String, root: String, layout: TopicWorkspaceHistory.Layout) -> Bool {
+        guard let item = sessions.session(key), item.owner == nil, let record = record(for: item),
+              (record.topic?.folder ?? physicalPath(record.cwd)) == root,
+              record.topic?.folder == workspaceTopic?.folder else { return false }
+        display(item, reveal: layout.terminal)
+        restoreLayout(layout)
+        return true
     }
 
     private var workspacePath: String? { workspaceTopic?.folder ?? folder.map { physicalPath($0.path) } }
@@ -227,6 +266,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             guard let self, self.displayedSession != nil else { return }
             self.showComments(nil, anchor: self.footer.comments, index: index)
         }
+        footer.draft.target = self
+        footer.draft.action = #selector(recoveredDraftMenu)
         footer.comments.target = self
         footer.comments.action = #selector(reviewComments)
         picker.filters.onSave = { [weak self] value in try self?.onSaveSettings?(value) }
@@ -381,6 +422,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
             guard let self, self.isOpen, event.window === self.window else { return event }
+            self.pendingTopicSession = nil
             if event.type == .keyDown {
                 if self.lastPane == .terminal, self.window.isKeyWindow,
                    self.window.firstResponder == nil || self.window.firstResponder === self.window {
@@ -598,7 +640,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         browser.setFileRoot(folder)
         initialFolder = folder
         scratch = false
-        picker.useRelatedScope()
+        pendingTopicSession = nil
         reloadTopics()
         showDocument(url)
         lastHistoryRead = Date()
@@ -618,7 +660,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     enum TerminalDestination {
         case chooser
-        case running(ReportRunningSession)
+        case running(ReportRunningSession, restoring: Bool = false)
         case launch(WorkspaceLaunch, attachHere: Bool)
     }
 
@@ -632,14 +674,19 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         sharedRoot = nil
         self.scratch = scratch
         browser.setFileRoot(scratch ? nil : directory)
-        if scratch { picker.useAllSessionsScope() } else { picker.useRelatedScope() }
+        pendingTopicSession = nil
         reloadTopics()
         candidates = []; origins = [:]; history = nil
         resetDocument()
         window.title = directory.lastPathComponent
         lastHistoryRead = Date()
         switch destination {
-        case .running(let item): bringForward(); display(item)
+        case .running(let item, let restoring):
+            bringForward()
+            let prior = record(for: item)?.topic.flatMap { workspaceHistory.entry(in: $0.folder) }
+            let reveal = prior?.revealTerminal(for: item.key, restoring: restoring) ?? true
+            display(item, reveal: reveal)
+            if let prior { restoreLayout(prior.layout, showingSession: reveal) }
         case .chooser: bringForward(); showChooser(); loadHistory()
         case .launch(let action, let attachHere):
             // Only a cancellable confirmation needs a chooser behind it.
@@ -661,12 +708,13 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             self.populateFiles()
             if showFirstArtifact, self.document == nil {
                 guard !self.selecting, self.active == nil, !self.picker.hasInteracted else { return }
-                let prior = self.visited[physicalPath(directory.path)]
-                if let prior, let key = prior.session, let item = self.sessions.session(key), item.owner == nil,
-                   let record = self.record(for: item),
-                   (record.topic?.folder ?? physicalPath(record.cwd)) == physicalPath(directory.path) {
-                    self.display(item, reveal: prior.terminalVisible)
-                    return
+                let root = physicalPath(directory.path)
+                let prior = self.visited[root]
+                let persisted = self.workspaceTopic?.folder == root ? self.workspaceHistory.entry(in: root) : nil
+                let layout = prior?.layout ?? persisted?.layout
+                if let layout, let key = prior?.session ?? persisted?.session {
+                    if self.restoreTopicSession(key, root: root, layout: layout) { return }
+                    if self.sessions.pending.contains(key) { self.pendingTopicSession = key }
                 }
                 let saved = prior == nil && !scratch
                     ? self.readingHistory.place(in: directory.path, candidates: self.candidates) : nil
@@ -684,10 +732,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                                       restoring: place?.bookmark, chosen: false)
                     if place?.visible == false { self.setArtifactVisible(false) }
                 }
-                if let prior, !prior.terminalVisible, !prior.sessionsVisible, !self.keepSessionsOpen,
-                   self.artifactVisible, self.showingPicker {
-                    self.toggleChooser()
-                }
+                if let layout { self.restoreLayout(layout) }
             }
         }
         if scratch { restore(ArtifactSnapshot()) }
@@ -734,6 +779,10 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     private func populateTopics(issue: String? = nil) {
         let current = workspaceTopic
+        if scopeTopic != current?.folder {
+            scopeTopic = current?.folder
+            if !picker.hasInteracted { picker.useDefaultScope(hasTopic: current != nil) }
+        }
         header.topic.title = current?.name ?? "No topic"
         updateNewSessionLabel(topic: current)
         let activeRecord = active?.target.session.map { catalog?.applying(to: $0) ?? $0 }
@@ -778,7 +827,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         guard let screen = window.screen else { return }
         if selection?.path == workspaceTopic?.folder {
             if selection != nil && !selecting {
-                picker.useRelatedScope()
                 showChooser()
                 loadHistory()
             }
@@ -1155,7 +1203,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         let html = ext == "html" || ext == "htm"
         let asText = (source && html) || !ArtifactDocumentPreview.supportedExtensions.contains(ext)
         // Two sessions can keep different modes and positions in the same file.
-        let restoreReader = bookmark != nil && bookmark != documentPreview.reader?.readingBookmark
+        let restoreReader = bookmark != nil && bookmark != (web?.readingBookmark ?? documentPreview.reader?.readingBookmark)
         if !restoreReader, document == url, showingSource == asText, !artifactPane.subviews.isEmpty {
             setArtifactVisible(true); populateFiles(); refreshMarkers(); updateChoices(); return
         }
@@ -1190,7 +1238,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if let web = view as? ReportDocumentView {
             documentPreview.clear()
             web.pageZoom = artifactZoom
-            web.show(url: url)
+            web.show(url: url, restoring: bookmark)
         } else {
             closeWebDocument()
             documentPreview.setZoom(artifactZoom)
@@ -1313,8 +1361,10 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         refreshMarkers()
     }
 
-    private func showChooser(focus: Bool = true, keepOpen: Bool = false) {
+    private func showChooser(focus: Bool = true, keepOpen: Bool = false, global: Bool = false) {
         reviewPopover?.close()
+        scopeTopic = workspaceTopic?.folder
+        picker.useDefaultScope(hasTopic: !global && scopeTopic != nil)
         if !showingPicker { keepSessionsOpen = keepOpen }
         active?.terminal.timeline.hide()
         sidebar.show(terminal: active?.terminal, chooser: picker.view, terminalVisible: displayedSession != nil)
@@ -1341,7 +1391,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             }
             else { picker.focus() }
         } else {
-            picker.useAllSessionsScope()
             openSessions(keepOpen: false)
         }
         return true
@@ -1422,7 +1471,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     private func openSessions(keepOpen: Bool) {
-        showChooser(keepOpen: keepOpen)
+        showChooser(keepOpen: keepOpen, global: !keepOpen)
         if history == nil || Date().timeIntervalSince(lastHistoryRead) > 10 { loadHistory() }
     }
 
@@ -1463,7 +1512,15 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     @objc private func sessionsChanged(_ notification: Notification) {
-        if notification.object as? ReportSessionStore === sessions, showingPicker { refreshActivity() }
+        guard notification.object as? ReportSessionStore === sessions else { return }
+        if let key = pendingTopicSession, !sessions.pending.contains(key) {
+            pendingTopicSession = nil
+            if let root = workspaceTopic?.folder, let prior = workspaceHistory.entry(in: root),
+               prior.session == key, active == nil, !selecting, !picker.hasInteracted {
+                _ = restoreTopicSession(key, root: root, layout: prior.layout)
+            }
+        }
+        if showingPicker { refreshActivity() }
     }
 
     func draftChanged() {
@@ -1722,6 +1779,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     private func display(_ item: ReportRunningSession, reveal: Bool = true, opening: URL? = nil,
                          related: Bool = false, startingNew: Bool = false) {
+        pendingTopicSession = nil
         if let previous = item.owner, previous !== self {
             previous.releaseSession()
             previous.showChooser(focus: false)
@@ -1819,6 +1877,28 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: selection == nil ? .maxY : .minY)
     }
 
+    @objc private func recoveredDraftMenu() {
+        guard let item = displayedSession, item.recoveredDraft != nil else { return }
+        let menu = NSMenu()
+        for (index, title) in ["Copy Draft", "Discard Draft"].enumerated() {
+            let action = menu.addItem(withTitle: title, action: #selector(handleDraft(_:)), keyEquivalent: "")
+            action.target = self
+            action.tag = index
+            action.representedObject = item
+        }
+        menu.popUp(positioning: nil, at: .zero, in: footer.draft)
+    }
+
+    @objc private func handleDraft(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? ReportRunningSession, item === displayedSession,
+              let text = item.recoveredDraft else { return }
+        if sender.tag == 0 {
+            NSPasteboard.general.clearContents()
+            if !NSPasteboard.general.setString(text, forType: .string) { NSSound.beep(); return }
+        }
+        do { try sessions.discardDraft(item) } catch { NSSound.beep() }
+    }
+
     func updateFooter() {
         guard let item = displayedSession else { return }
         let record = item.metadata?.transcriptURL != nil ? item.metadata : history?.session(for: item.key)
@@ -1864,7 +1944,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         guard let item = active, !selecting else { return }
         let alert = NSAlert()
         alert.messageText = "End “" + item.title + "”?"
-        alert.informativeText = "Closing this terminal may interrupt work or discard unsent input. Saved conversation history stays available."
+        alert.informativeText = "Closing this terminal may interrupt work. CCS may save a complete single-line draft locally. Other unsent input may be lost."
         if !item.notes.notes.isEmpty {
             alert.informativeText += item.notes.isSavedLocally
                 ? " Saved comments will reopen unchecked." : " Unsent review comments may be lost."
@@ -1987,9 +2067,9 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         inFullScreen = false
         header.layoutTitlebar(fullScreen: false)
         stopRefresh()
-        dismissBrowser()
         guard isOpen else { return }
         saveReadingPosition()
+        dismissBrowser()
         keepSessionsOpen = false
         generation += 1
         cancelLaunch()

@@ -3,7 +3,7 @@ import AppKit
 /// AppKit tracks the native divider. Resizing the whole window preserves the
 /// preferred split, even after the panes temporarily reach their minimums.
 final class ReportDivider: NSSplitView, NSSplitViewDelegate {
-    private var fraction: CGFloat = 0.6
+    private(set) var fraction: CGFloat = 0.6
     private var positioning = false
     var onChange: ((CGFloat) -> Void)?
     private var available: CGFloat { max(0, bounds.width - dividerThickness) }
@@ -21,8 +21,8 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
         arrange()
     }
     private var columns: Bool { sessionsVisible && available >= 1100 }
-    private var pairedFraction: CGFloat?
-    private var stackedFraction: CGFloat?
+    private(set) var pairedFraction: CGFloat?
+    private(set) var stackedFraction: CGFloat?
     private var minimum: CGFloat {
         min(320, floor(available * (sessionsVisible ? 0.42 : 0.5)))
     }
@@ -79,6 +79,13 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
         else if sessionsVisible { proportion = stackedFraction ?? 0.50 }
         else { proportion = fraction }
         return max(minimum, min(maximum, round(available * proportion)))
+    }
+
+    func restore(_ layout: TopicWorkspaceHistory.Layout) {
+        fraction = (0...1).contains(layout.documentWidth) ? layout.documentWidth : 0.6
+        pairedFraction = layout.pairedWidth.flatMap { (0...1).contains($0) ? $0 : nil }
+        stackedFraction = layout.stackedWidth.flatMap { (0...1).contains($0) ? $0 : nil }
+        arrange()
     }
 
     private func arrange() {

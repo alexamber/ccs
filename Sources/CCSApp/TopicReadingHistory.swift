@@ -11,6 +11,7 @@ struct TopicReadingHistory {
         let section: Int64
         let offset: Int
         let rendered: Bool
+        var htmlScroll: CGPoint? = nil
     }
 
     struct Place: Codable {

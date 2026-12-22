@@ -263,6 +263,29 @@ final class TerminalTranscriptOverlay: NSView {
         return fallback
     }
 
+    /// Recovery is deliberately stricter than the draft indicator. Only
+    /// take a complete, plainly rendered composer with the caret at its end.
+    static func recoverableLine(_ snapshot: TerminalContentSnapshot) -> String? {
+        guard snapshot.inputState.bracketedPasteMode, snapshot.inputState.mouseMode == .off,
+              let p = promptPosition(snapshot), p.row == p.cursor, p.column <= 2,
+              snapshot.rows.indices.contains(p.row + 1) else { return nil }
+        let row = snapshot.rows[p.row], next = snapshot.rows[p.row + 1]
+        let end = snapshot.cursorColumn, start = p.column + 2
+        let below = next.text.trimmingCharacters(in: .whitespaces)
+        guard !row.isWrapped, !next.isWrapped, end > start, end < row.cells.count,
+              ["›", "❯"].contains(row.cells[p.column].text),
+              row.cells[p.column + 1].isBlank || row.cells[p.column + 1].text == " ",
+              below.isEmpty || below.hasPrefix("──") || below.hasPrefix("━━"),
+              row.cells[end...].allSatisfy({ $0.isBlank || $0.text == " " }) else { return nil }
+        let input = row.cells[start..<end]
+        guard input.allSatisfy({ $0.attribute.style.isDisjoint(with: [.invisible, .dim, .inverse]) }) else { return nil }
+        let text = input.filter { $0.width > 0 }.map { $0.isBlank ? " " : $0.text }.joined()
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.hasPrefix("!"),
+              !text.contains("[Pasted"), !text.contains("[Image"), !text.contains("…") else { return nil }
+        return text
+    }
+
     static func promptRowCount(_ snapshot: TerminalContentSnapshot) -> Int? {
         guard snapshot.bufferKind == .normal, snapshot.inputState.bracketedPasteMode,
               snapshot.capturedRange.lowerBound == snapshot.liveTopRow,

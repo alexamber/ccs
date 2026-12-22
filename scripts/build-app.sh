@@ -125,11 +125,12 @@ ln -s /Applications "$stage/Applications"
 cat > "$stage/Read Me.txt" <<'TEXT'
 Drag CCS.app into Applications, then open it.
 CCS lives in the menu bar. Option-Space opens the session picker.
-Press Option-Space again to start a session in the open topic or a new dated folder.
+Press Option-Space again to start a session in a new dated folder.
 To install the terminal picker, choose Install Command-Line Tool from CCS's menu.
 Install Claude Code or Codex before starting a session.
 New sessions open inside CCS. Choose Apple Terminal in Settings > Picker to switch.
-CCS reopens saved conversations after you quit. Unsent input and comments are discarded.
+CCS can reopen saved conversations and queued comments after you quit.
+Save unfinished work before updating. Only some single-line drafts can be recovered.
 TEXT
 artifact="$PWD/dist/CCS-$version-macos-universal$suffix"
 hdiutil create -volname CCS -srcfolder "$stage" -ov -format UDZO "$artifact.dmg"

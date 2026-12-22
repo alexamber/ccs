@@ -294,11 +294,20 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         liveEdge != nil && !readingScrollback && !timeline.isReadingHistory
     }
 
+    private var editedPrompt = false
+
+    var recoverableDraft: String? {
+        guard editedPrompt, hasDraft, let terminal, !terminal.hasMarkedText(),
+              let live = terminal.terminalContentSnapshot(region: .history(maximumScrollbackRows: 0)) else { return nil }
+        return TerminalTranscriptOverlay.recoverableLine(live)
+    }
+
     func prepareForInput(_ event: NSEvent) {
         guard let terminal, terminal.window?.firstResponder === terminal,
               !event.modifierFlags.contains(.function),
               !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v",
               event.characters?.isEmpty == false else { return }
+        editedPrompt = ![36, 76, 53].contains(event.keyCode) && !event.modifierFlags.contains(.control)
         returnToInput(terminal)
     }
 

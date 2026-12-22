@@ -4,6 +4,40 @@ import XCTest
 @testable import CCSApp
 
 final class ReportSpacesTests: XCTestCase {
+    func testDockedUniTogglesSessionsWithoutOpeningTheFloatingOverview() throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let engine = Engine(environment: { ["HOME": home.path, "PATH": ""] }, makeService: { env in
+            SessionService(runner: { _, _, _, _ in CommandResult(out: "[]") },
+                           codex: CodexProvider(environment: env, enabled: false), environment: env)
+        })
+        let desk = ReportDesk(engine: engine)
+        let window = try XCTUnwrap(desk.header.window)
+        let divider = try XCTUnwrap(window.contentView?.subviews.compactMap { $0 as? ReportDivider }.first)
+        let pane = try XCTUnwrap(divider.subviews.compactMap { $0 as? WorkspaceSessionPane }.first)
+        let popup = TerminalSessionPopup()
+        var menus = 0
+        popup.onShowSessions = { _ in menus += 1 }
+        popup.setDockedDesk(desk)
+        defer { popup.setDockedDesk(nil) }
+        let button = try XCTUnwrap(desk.header.arrangedSubviews.last as? NSButton)
+        let action = try XCTUnwrap(button.action)
+        popup.setUpdateCount(1)
+        XCTAssertTrue(button.toolTip?.contains("1 unread") == true)
+        XCTAssertTrue(button.toolTip?.contains("⌘K") == true)
+        XCTAssertFalse(pane.hasChooser)
+        XCTAssertTrue(NSApp.sendAction(action, to: button.target, from: button))
+        XCTAssertTrue(pane.hasChooser)
+        XCTAssertTrue(NSApp.sendAction(action, to: button.target, from: button))
+        XCTAssertFalse(pane.hasChooser)
+        XCTAssertEqual(menus, 0)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertFalse(popup.panel.isVisible)
+        popup.setDockedDesk(nil)
+        popup.showSessions()
+        XCTAssertEqual(menus, 1)
+    }
+
     func testUnicornDocksInActiveWorkspaceAndRestoresItsFloatingPosition() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["CCS_TEST_REPORT_SPACES"] == "1")
         _ = NSApplication.shared
@@ -92,7 +126,7 @@ final class ReportSpacesTests: XCTestCase {
         XCTAssertFalse(window.styleMask.contains(.fullScreen))
         XCTAssertTrue(pump { !popup.panel.isVisible })
         let button = try XCTUnwrap(desk.header.arrangedSubviews.last as? NSButton)
-        XCTAssertEqual(button.accessibilityLabel(), "Show active sessions")
+        XCTAssertEqual(button.accessibilityLabel(), "Toggle Sessions pane")
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_DOCK_CAPTURE"] {
             captureWindow(window, to: path + ".windowed.png")
         }
@@ -116,9 +150,12 @@ final class ReportSpacesTests: XCTestCase {
         }
         window.contentView?.layoutSubtreeIfNeeded()
         try click(1)
-        XCTAssertTrue(pump { overview.isShown })
+        XCTAssertTrue(pump { desk.header.session.toolTip?.hasPrefix("Hide Sessions") == true })
+        XCTAssertFalse(overview.isShown)
+        XCTAssertTrue(desk.displayedSession === session)
         try click(2)
-        XCTAssertTrue(pump { !overview.isShown })
+        XCTAssertTrue(pump { desk.header.session.toolTip?.hasPrefix("Show Sessions") == true })
+        XCTAssertFalse(overview.isShown)
         XCTAssertNil(focused)
         XCTAssertTrue(pump { window.isKeyWindow })
         let count = desk.header.arrangedSubviews.count
@@ -160,11 +197,14 @@ final class ReportSpacesTests: XCTestCase {
         popup.notify(SessionUpdate(target: session.target, kind: .finished), bubble: true, wiggle: false, sound: false)
         XCTAssertTrue(popup.speech.panel.parent === window)
         try click(1)
-        XCTAssertTrue(pump { overview.isShown })
+        XCTAssertTrue(pump { desk.header.session.toolTip?.hasPrefix("Hide Sessions") == true })
+        XCTAssertFalse(overview.isShown)
+        XCTAssertTrue(desk.displayedSession === session)
         XCTAssertFalse(popup.panel.isVisible)
         XCTAssertFalse(popup.speech.panel.isVisible)
         try click(2)
-        XCTAssertTrue(pump { !overview.isShown })
+        XCTAssertTrue(pump { desk.header.session.toolTip?.hasPrefix("Show Sessions") == true })
+        XCTAssertFalse(overview.isShown)
         XCTAssertNil(focused)
         XCTAssertFalse(button.toolTip?.contains("Double-click") == true)
         XCTAssertFalse(button.toolTip?.contains("Right-click") == true)

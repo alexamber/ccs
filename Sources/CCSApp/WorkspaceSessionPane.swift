@@ -9,8 +9,8 @@ final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
     private weak var terminal: ReportEmbeddedTerminal?
     private weak var chooser: NSView?
     private var positioning = false
-    private var columnWidth: CGFloat?
-    private var rowHeight: CGFloat?
+    private(set) var columnWidth: CGFloat?
+    private(set) var rowHeight: CGFloat?
     var onLayoutChange: ((_ hasContent: Bool, _ split: Bool) -> Void)?
     var hasChooser: Bool { chooser != nil }
     private(set) var showsTerminal = false
@@ -88,6 +88,12 @@ final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
             if isVertical { columnWidth = size } else { rowHeight = size }
         }
         layoutContents()
+    }
+
+    func restore(_ layout: TopicWorkspaceHistory.Layout) {
+        columnWidth = layout.listWidth
+        rowHeight = layout.listHeight
+        arrange()
     }
 
     private func arrange() {

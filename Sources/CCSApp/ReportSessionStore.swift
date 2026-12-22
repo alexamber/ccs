@@ -4,7 +4,8 @@ import CCSCore
 /// The app owns the process and its scrollback. A desk only hosts its view.
 final class ReportRunningSession {
     let terminal: ReportEmbeddedTerminal
-    var hasDraft: Bool { terminal.hasDraft }
+    var recoveredDraft: String?
+    var hasDraft: Bool { terminal.hasDraft || recoveredDraft != nil }
     let notes = ReviewNotes()
     let key: String, folder: String, provider: String
     private let initialTitle: String
@@ -63,6 +64,22 @@ final class ReportSessionStore {
     // must not write to the user's list.
     var history: WorkspaceSessionHistory?
     var reviewRecovery: ReviewNoteRecovery?
+    var draftRecovery: PromptDraftRecovery?
+
+    private func saveDraft(_ item: ReportRunningSession) {
+        guard let draftRecovery, let text = item.terminal.recoverableDraft else { return }
+        do { try draftRecovery.save(text, for: item.key) }
+        catch { NSLog("CCS could not save an unfinished prompt.") }
+    }
+
+    func discardDraft(_ item: ReportRunningSession) throws {
+        guard session(item.key) === item, item.recoveredDraft != nil else { return }
+        try draftRecovery?.save(nil, for: item.key)
+        item.recoveredDraft = nil
+        item.owner?.updateFooter()
+        item.owner?.draftChanged()
+        changed()
+    }
     var onTerminalNotice: ((TerminalSwitchTarget, String) -> Void)?
     private(set) var finished = Set<String>()
     private(set) var running = [ReportRunningSession]()
@@ -146,6 +163,7 @@ final class ReportSessionStore {
                 item?.owner?.updateFooter()
             }
         }
+        item.recoveredDraft = try? draftRecovery?.load(item.key)
         running.insert(item, at: 0)
         history?.opened(item.key)
     }
@@ -162,6 +180,7 @@ final class ReportSessionStore {
     /// Keep the key reserved until SwiftTerm has reaped this client.
     func close(_ item: ReportRunningSession) {
         guard session(item.key) === item, pending.insert(item.key).inserted else { return }
+        saveDraft(item)
         closing.insert(item.key)
         reaping.enter()
         item.terminal.onExit = nil
@@ -254,6 +273,7 @@ final class ReportSessionStore {
                     self.changed()
                 } catch {
                     self.cancel(ref.key)
+                    self.changed()
                     // A temporarily offline provider must not erase the user's list.
                     NSLog("CCS could not restore a %@ session: %@", ref.provider.title, error.localizedDescription)
                 }
@@ -322,6 +342,7 @@ final class ReportSessionStore {
         guard !clients.isEmpty || !closing.isEmpty else { return false }
         let group = reaping
         for item in clients {
+            saveDraft(item)
             group.enter()
             item.terminal.onExit = nil
             item.terminal.stop { item.cleanup?(); group.leave() }

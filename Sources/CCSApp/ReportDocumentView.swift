@@ -31,6 +31,25 @@ final class ReportDocumentView: WKWebView, WKNavigationDelegate {
     private var assets: ReportAssets?
     private var checking = false
     private var scrollPosition: CGPoint?
+    private let scrollObserver = ScrollObserver()
+
+    // WebKit retains its message handler. Keep only offsets and a navigation
+    // token here, so a late scroll event cannot change a different document.
+    private final class ScrollObserver: NSObject, WKScriptMessageHandler {
+        var token = UUID().uuidString
+        var point: CGPoint?
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame, let data = message.body as? [String: Any],
+                  data["id"] as? String == token, let x = data["x"] as? Double, let y = data["y"] as? Double,
+                  x.isFinite, y.isFinite else { return }
+            point = CGPoint(x: x, y: y)
+        }
+    }
+
+    var readingBookmark: TopicReadingHistory.Bookmark? {
+        guard let stamp, let point = scrollPosition ?? scrollObserver.point else { return nil }
+        return .init(stamp: stamp, section: 0, offset: 0, rendered: true, htmlScroll: point)
+    }
     private let placeholder = NSBox()
     private let unavailable = NSTextField(wrappingLabelWithString: "This report is unavailable. It will reopen when the file returns.")
 
@@ -59,6 +78,7 @@ final class ReportDocumentView: WKWebView, WKNavigationDelegate {
             }
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         super.init(frame: .zero, configuration: configuration)
+        configuration.userContentController.add(scrollObserver, contentWorld: .defaultClient, name: "reportScroll")
         navigationDelegate = self
         review.install(in: self)
         placeholder.boxType = .custom; placeholder.borderWidth = 0; placeholder.fillColor = .windowBackgroundColor
@@ -84,11 +104,13 @@ final class ReportDocumentView: WKWebView, WKNavigationDelegate {
         if review.canBegin { review.button.addToMenu(menu) }
     }
 
-    func show(url: URL) {
+    func show(url: URL, restoring bookmark: TopicReadingHistory.Bookmark? = nil) {
         stopWatching()
         review.reset(file: url)
         document = url.standardizedFileURL
         stamp = ArtifactStamp(url)
+        if let bookmark, bookmark.stamp == stamp, let point = bookmark.htmlScroll,
+           point.x.isFinite, point.y.isFinite { scrollPosition = point }
         canRetryOpen = stamp != nil
         placeholder.isHidden = stamp != nil
         unavailable.stringValue = "This report is unavailable. It will reopen when the file returns."
@@ -140,9 +162,19 @@ final class ReportDocumentView: WKWebView, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard navigation === loadingDocument, let document else { return }
-        if let position = scrollPosition, position != .zero {
-            evaluateJavaScript("window.scrollTo(\(position.x), \(position.y))", in: nil, in: .defaultClient)
-        }
+        scrollObserver.token = UUID().uuidString
+        scrollObserver.point = scrollPosition
+        let restore = scrollPosition.map { "window.scrollTo({left: \($0.x), top: \($0.y), behavior: 'instant'})" } ?? ""
+        evaluateJavaScript("""
+            (() => {
+                if (window.lastInteraction == null) { \(restore) }
+                const report = () => window.webkit.messageHandlers.reportScroll.postMessage({
+                    id: '\(scrollObserver.token)', x: scrollX, y: scrollY
+                });
+                addEventListener('scroll', report, {passive: true});
+                report();
+            })()
+            """, in: nil, in: .defaultClient)
         scrollPosition = nil
         review.loaded()
         // Inspect the DOM once after load. The periodic refresh only compares file metadata.
@@ -170,6 +202,8 @@ final class ReportDocumentView: WKWebView, WKNavigationDelegate {
 
     func stopWatching() {
         review.reset(file: nil)
+        scrollObserver.token = UUID().uuidString
+        scrollObserver.point = nil
         assets = nil; checking = false; scrollPosition = nil
         document = nil; stamp = nil; loadingDocument = nil; stopLoading()
     }

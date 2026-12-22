@@ -75,6 +75,7 @@ struct SessionUsage: Equatable {
 /// A slim footer below the terminal leaves the provider's input and status rows untouched.
 final class SessionFooter: NSView {
     let comments = PlainButton()
+    let draft = PlainButton()
     private let label = NSTextField(labelWithString: "")
     private var measurement = SessionUsage()
     private var key: String?
@@ -96,18 +97,25 @@ final class SessionFooter: NSView {
         comments.title = ""
         comments.font = .systemFont(ofSize: 11, weight: .medium)
         comments.isHidden = true
-        for view in [label, comments] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
+        draft.controlSize = .small
+        draft.isHidden = true
+        draft.toolTip = "Copy or discard an unfinished prompt from this session"
+        let actions = NSStackView(views: [draft, comments])
+        actions.spacing = 6
+        for view in [label, actions] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view) }
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            comments.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            comments.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: comments.leadingAnchor, constant: -6),
+            actions.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            actions.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -6),
             label.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
 
     func display(_ item: ReportRunningSession, record: Session?) {
+        draft.isHidden = item.recoveredDraft == nil
+        if !draft.isHidden { draft.title = "Recovered draft" }
         let total = item.notes.notes.count, selected = item.notes.count
         comments.isHidden = total == 0
         let count = selected == total ? "\(total)" : "\(selected) of \(total)"

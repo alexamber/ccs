@@ -26,16 +26,16 @@ final class ReportDeskRegistry {
 
     /// A selection during restoration should focus the verified client as
     /// soon as it starts, without launching a second copy.
-    func focusEmbedded(sessionKey: String) -> Bool {
+    func focusEmbedded(sessionKey: String, restoring: Bool = false) -> Bool {
         if sessions.deferFocusIfPending(sessionKey, activate: { [weak self] in
-            _ = self?.focusEmbedded(sessionKey: sessionKey)
+            _ = self?.focusEmbedded(sessionKey: sessionKey, restoring: restoring)
         }) { return true }
         guard let item = sessions.session(sessionKey) else { return false }
         if let desk, desk.isOpen {
             desk.focusEmbedded(item)
         } else if let screen = NSScreen.main {
             terminalDesk()?.openTerminal(folder: URL(fileURLWithPath: item.folder, isDirectory: true),
-                                         screen: screen, destination: .running(item))
+                                         screen: screen, destination: .running(item, restoring: restoring))
         }
         return true
     }
