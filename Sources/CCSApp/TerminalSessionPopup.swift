@@ -2,6 +2,12 @@ import AppKit
 import CCSCore
 import QuartzCore
 
+/// AppKit can activate CCS while a menu is tracking. Keep the original app
+/// on that menu so a separate hotkey or another menu cannot reuse its focus.
+final class PaletteMenu: NSMenu {
+    var selectionSource: NSRunningApplication?
+}
+
 /// All state lives on the main thread. Polls and metadata work are asynchronous;
 /// each permits only one in-flight request, even during rapid tab switching.
 final class TerminalSessionMonitor {
@@ -122,7 +128,7 @@ final class TerminalSessionMonitor {
     }
 }
 
-final class TerminalSessionPopup: NSObject, NSWindowDelegate {
+final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
     /// Fade only the material, keeping the text sharp over Terminal content.
     private final class Surface: NSView {
         private let material = NSVisualEffectView()
@@ -130,7 +136,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         private var displayObserver: NSObjectProtocol?
         private var hoverArea: NSTrackingArea?
         var onHover: ((Bool) -> Void)?
-        var onContextMenu: (() -> Void)?
+        var onContextMenu: ((NSEvent) -> Void)?
         var onPointerDown: ((NSEvent) -> Void)?, onPointerMove: ((NSEvent) -> Void)?, onPointerUp: ((NSEvent) -> Void)?
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -161,9 +167,9 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         override func mouseEntered(with event: NSEvent) { onHover?(true) }
         override func mouseExited(with event: NSEvent) { onHover?(false) }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func rightMouseDown(with event: NSEvent) { onContextMenu?() }
+        override func rightMouseDown(with event: NSEvent) { onContextMenu?(event) }
         override func mouseDown(with event: NSEvent) {
-            if event.modifierFlags.contains(.control) { onContextMenu?() } else { onPointerDown?(event) }
+            if event.modifierFlags.contains(.control) { onContextMenu?(event) } else { onPointerDown?(event) }
         }
         override func mouseDragged(with event: NSEvent) { onPointerMove?(event) }
         override func mouseUp(with event: NSEvent) { onPointerUp?(event) }
@@ -179,14 +185,14 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         }
     }
     private final class BubbleButton: PlainButton {
-        var onContextMenu: (() -> Void)?
+        var onContextMenu: ((NSEvent) -> Void)?
         var onPointerDown: ((NSEvent) -> Void)?, onPointerMove: ((NSEvent) -> Void)?
         var onPointerUp: ((NSEvent) -> Bool)?
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func rightMouseDown(with event: NSEvent) { onContextMenu?() }
+        override func rightMouseDown(with event: NSEvent) { onContextMenu?(event) }
         override func mouseDown(with event: NSEvent) {
             guard isEnabled else { return }
-            if event.modifierFlags.contains(.control) { onContextMenu?(); return }
+            if event.modifierFlags.contains(.control) { onContextMenu?(event); return }
             highlight(true)
             onPointerDown?(event)
         }
@@ -295,7 +301,11 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private let lookupBadge = UpdateIndicator()
     private(set) var clearLookupBadge: DispatchWorkItem?
     private var lookupHelp: String?
-    private static let clickHelp = "Click for active sessions. Double-click to focus the first session. Right-click for session files or Chrome report matches."
+    private var clickHelp: String {
+        onPalette == nil
+            ? "Click for active sessions. Double-click to focus the first session. Right-click for session files or Chrome report matches."
+            : "Click to toggle Search. Double-click for the first active session. Right-click for options."
+    }
     private var doubleClickMonitor: Any?
     private var firstClick: (point: NSPoint, time: TimeInterval)?
     private var updateCount = 0
@@ -303,6 +313,16 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private let saveAnchor: (NSPoint) -> Void
     private var placement: NSPoint?
     private var screenObserver: NSObjectProtocol?
+    var onPalette: (() -> Void)? {
+        didSet { firstClick = nil; updateMarkHelp() }
+    }
+    var addPaletteCommands: ((NSMenu) -> Void)?
+    var onPaletteSettings: (() -> Void)? {
+        didSet {
+            dockButton.menu = onPaletteSettings == nil ? nil : launcherMenu(frontmostID: ReportRunningSession.hostID, source: .current)
+            dockButton.menu?.delegate = self
+        }
+    }
     var onBrowseFiles: ((Session) -> Void)?
     var onChromeReport: ((NSView) -> Void)?
     var onShowSessions: ((NSView) -> Void)?
@@ -329,10 +349,10 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
         panel.contentView = surface
         surface.onHover = { [weak self] in self?.setHovering($0) }
-        surface.onContextMenu = { [weak self] in self?.openContext() }
+        surface.onContextMenu = { [weak self] in self?.openContext($0) }
         for button in [intro, bubble] {
             button.font = .systemFont(ofSize: 13, weight: .semibold)
-            button.target = self; button.action = #selector(toggleCard)
+            button.target = self; button.action = #selector(activateLauncher)
             button.translatesAutoresizingMaskIntoConstraints = false; surface.addSubview(button)
             let leading = button.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 16)
             let trailing = button.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -10)
@@ -347,8 +367,6 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
             button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
         intro.cell?.wraps = true; intro.cell?.usesSingleLineMode = false; intro.cell?.lineBreakMode = .byWordWrapping
-        bubble.setAccessibilityLabel("Show active sessions")
-        bubble.toolTip = Self.clickHelp
         title.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(focusSession)))
         title.setAccessibilityHelp("Focus this conversation")
         title.font = .systemFont(ofSize: 13, weight: .semibold); title.maximumNumberOfLines = 2
@@ -413,7 +431,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         dockButton.restingOpacity = 0.9
         dockButton.imageScaling = .scaleProportionallyUpOrDown
         mark.imageScaling = .scaleProportionallyUpOrDown
-        mark.target = self; mark.action = #selector(toggleCard)
+        mark.target = self; mark.action = #selector(activateLauncher)
         mark.translatesAutoresizingMaskIntoConstraints = false; surface.addSubview(mark)
         mark.wantsLayer = true
         for button in [intro, bubble, mark] {
@@ -431,7 +449,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         surface.onPointerDown = mark.onPointerDown; surface.onPointerMove = mark.onPointerMove
         surface.onPointerUp = { [weak self] _ in
             guard let self else { return }
-            if self.endPointerInteraction(at: NSEvent.mouseLocation) { self.toggleCard() }
+            if self.endPointerInteraction(at: NSEvent.mouseLocation) { self.activateLauncher() }
         }
         updateIndicator.image = BrandIcon.resource("Firefly")
         updateIndicator.imageScaling = .scaleProportionallyUpOrDown
@@ -465,22 +483,27 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         NSLayoutConstraint.activate([surfaceWidth, surfaceHeight])
         setPhase(.collapsed, animate: false)
         configureDock()
-        // The card expands under the pointer on the first click. Catch the
-        // second press before it can hit a different control inside the card.
+        // A new window or card can appear under the first click. Consume the
+        // second press before it can reopen Uni or activate another control.
         doubleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            guard let self, self.dockedDesk == nil, let window = event.window else { return event }
-            guard self.firstClick != nil || window === self.panel else { return event }
+            guard let self, let window = event.window else { return event }
+            guard self.firstClick != nil || window === self.launcher.window else { return event }
             let point = window.convertPoint(toScreen: event.locationInWindow)
             let first = self.firstClick
             self.firstClick = nil
             guard !event.modifierFlags.contains(.control) else { return event }
-            if event.clickCount == 1, window === self.panel, self.phase != .expanded {
-                self.firstClick = (point, event.timestamp)
+            if event.clickCount == 1, window === self.launcher.window {
+                let floating = self.dockedDesk == nil && self.phase != .expanded
+                let hitIcon = self.launcher.bounds.contains(self.launcher.convert(event.locationInWindow, from: nil))
+                if floating || (self.onPalette != nil && hitIcon) {
+                    self.firstClick = (point, event.timestamp)
+                }
             }
             guard let first, event.clickCount == 2,
                   event.timestamp - first.time <= NSEvent.doubleClickInterval,
-                  hypot(point.x - first.point.x, point.y - first.point.y) <= 8,
-                  let focus = self.onQuickFocus else { return event }
+                  hypot(point.x - first.point.x, point.y - first.point.y) <= 8 else { return event }
+            guard let focus = self.onQuickFocus else { return self.onPalette == nil ? event : nil }
+            if self.onPalette != nil { self.leaveLauncher() }
             focus()
             return nil
         }
@@ -497,8 +520,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     private func configureDock() {
         dockButton.wantsLayer = true
         dockButton.target = self
-        dockButton.action = #selector(toggleWorkspaceSessions)
-        dockButton.setAccessibilityLabel("Toggle Sessions pane")
+        dockButton.action = #selector(activateLauncher)
         dockBadge.image = updateIndicator.image
         dockBadge.imageScaling = .scaleProportionallyUpOrDown
         dockBadge.setAccessibilityElement(false)
@@ -540,7 +562,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
 
     func setDockedDesk(_ next: ReportDesk?) {
         guard next !== dockedDesk else { return }
-        firstClick = nil
+        if onPalette == nil { firstClick = nil }
         onLauncherMove?()
         overviewPresented = false
         filePopover.close()
@@ -627,13 +649,19 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         updateMarkHelp()
     }
     private func updateMarkHelp() {
-        let expanded = phase == .expanded
-        mark.setAccessibilityLabel(expanded ? "Close card" : "Show active sessions")
-        let action = expanded ? "Click to close." : Self.clickHelp
-        let unread = updateCount == 0 ? nil : "\(updateCount) unread session update\(updateCount == 1 ? "" : "s")."
+        let expanded = phase == .expanded && onPalette == nil
+        let label = onPalette == nil ? "Show active sessions" : "Toggle CCS palette"
+        mark.setAccessibilityLabel(expanded ? "Close card" : label)
+        bubble.setAccessibilityLabel(label)
+        bubble.toolTip = clickHelp
+        intro.toolTip = session.map { $0.terminalTitle + "\n" + path.stringValue + "\n" + clickHelp } ?? clickHelp
+        let action = expanded ? "Click to close." : clickHelp
+        let unread = updateCount == 0 ? nil : "\(updateCount) session update\(updateCount == 1 ? "" : "s")."
         mark.toolTip = lookupHelp ?? [unread, action, "Drag to move."].compactMap { $0 }.joined(separator: " ")
         mark.setAccessibilityHelp(mark.toolTip)
-        dockButton.toolTip = [unread, "Toggle Sessions pane (⌘K)"].compactMap { $0 }.joined(separator: " ")
+        dockButton.setAccessibilityLabel(onPalette == nil ? "Toggle Sessions pane" : label)
+        let dockHelp = onPalette == nil ? "Toggle Sessions pane (⌘K)" : clickHelp
+        dockButton.toolTip = [unread, dockHelp].compactMap { $0 }.joined(separator: " ")
         dockButton.setAccessibilityHelp(dockButton.toolTip)
     }
     func setBrowserLookupIndicator(_ state: BrowserLookupIndicator) {
@@ -688,7 +716,6 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         stopLoading()
         if clearSession { session = nil; tab = nil }
         intro.title = session?.terminalTitle ?? "CCS · Your active work"
-        intro.toolTip = Self.clickHelp
         setPhase(.collapsed, animate: false)
         if dockedDesk == nil { panel.orderFrontRegardless() }
     }
@@ -723,11 +750,6 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     }
     func windowDidResignKey(_ notification: Notification) { displayedMenu?.close() }
 
-    @objc private func toggleWorkspaceSessions() {
-        speech.hide()
-        dockedDesk?.toggleChooser()
-    }
-
     @objc func showSessions() { onShowSessions?(prepareSessionMenu()) }
     func prepareSessionMenu() -> NSView {
         filePopover.close()
@@ -746,7 +768,6 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         path.stringValue = session.cwd.isEmpty ? "Folder unavailable" : shortPath(session.cwd)
         detail.stringValue = [session.provider.title, session.status].filter { !$0.isEmpty }.joined(separator: " · ")
         intro.title = session.terminalTitle
-        intro.toolTip = session.terminalTitle + "\n" + path.stringValue + "\n" + Self.clickHelp
         updateMarkHelp()
         guard !overviewPresented, displayedMenu == nil else { return }
         stopLoading()
@@ -755,12 +776,64 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
         if dockedDesk == nil && !panel.isVisible && panel.isOnActiveSpace { panel.orderFrontRegardless() }
         hovering = false
     }
-    @objc private func toggleCard() {
+    @objc private func activateLauncher() {
+        if let onPalette { leaveLauncher(); onPalette(); return }
+        if let dockedDesk { speech.hide(); dockedDesk.toggleChooser(); return }
         guard phase == .expanded else { showSessions(); return }
         if !persistent && filePopover.isShown { hide() } else { collapse() }
     }
-    private func openContext() {
-        if filePopover.isShown { toggleCard() } else { expand() }
+    private func leaveLauncher() {
+        hoverDelay?.cancel()
+        hovering = false
+        speech.hide()
+        if phase != .collapsed || filePopover.isShown { collapse(restoreFocus: false) }
+    }
+    private func openContext(_ event: NSEvent) {
+        guard onPalette != nil || onPaletteSettings != nil else {
+            if filePopover.isShown { activateLauncher() } else { expand() }
+            return
+        }
+        hoverDelay?.cancel()
+        speech.hide()
+        let source = NSWorkspace.shared.frontmostApplication
+        let menu = launcherMenu(frontmostID: source?.bundleIdentifier, source: source)
+        if !menu.items.isEmpty { NSMenu.popUpContextMenu(menu, with: event, for: surface) }
+    }
+    func launcherMenu(frontmostID: String?, source: NSRunningApplication? = nil) -> PaletteMenu {
+        let menu = PaletteMenu()
+        menu.selectionSource = source
+        addLauncherItems(to: menu, frontmostID: frontmostID)
+        return menu
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        // The active embedded terminal can change while Uni stays docked.
+        menu.removeAllItems()
+        addLauncherItems(to: menu, frontmostID: ReportRunningSession.hostID)
+    }
+    private func addLauncherItems(to menu: NSMenu, frontmostID: String?) {
+        addPaletteCommands?(menu)
+        if frontmostID == BrowserReportPopover.chromeID, onChromeReport != nil {
+            menu.addItem(withTitle: "Find Sessions for Chrome Tab", action: #selector(showChromeMatches), keyEquivalent: "").target = self
+        } else if terminalContextActive, let session, let tab, tab.terminalID == frontmostID, !filePopover.isShown {
+            let files = menu.addItem(withTitle: "Session Files…", action: #selector(showSessionFiles(_:)), keyEquivalent: "")
+            files.target = self
+            files.representedObject = session.key
+        }
+        if onPaletteSettings != nil {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            menu.addItem(withTitle: "Settings…", action: #selector(openPaletteSettings), keyEquivalent: "").target = self
+        }
+    }
+    @objc private func openPaletteSettings() {
+        leaveLauncher()
+        onPaletteSettings?()
+    }
+    @objc private func showChromeMatches() {
+        onChromeReport?(prepareSessionMenu())
+    }
+    @objc private func showSessionFiles(_ sender: NSMenuItem) {
+        guard let session, session.key == sender.representedObject as? String else { return }
+        showFiles(for: session)
     }
     @objc private func focusSession() {
         guard let session, let tab else { return }
@@ -790,10 +863,13 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     }
 
     @objc func expand() {
-        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == BrowserReportPopover.chromeID, let onChromeReport {
-            onChromeReport(prepareSessionMenu()); return
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == BrowserReportPopover.chromeID, onChromeReport != nil {
+            showChromeMatches(); return
         }
         guard terminalContextActive, let session else { onUnresolvedSession?(); return }
+        showFiles(for: session)
+    }
+    private func showFiles(for session: Session) {
         speech.hide()
         hoverDelay?.cancel(); hovering = false
         previousApplication = NSWorkspace.shared.frontmostApplication
@@ -813,7 +889,6 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
     }
     func collapse(restoreFocus: Bool = true) {
         intro.title = session?.terminalTitle ?? "CCS · Your active work"
-        intro.toolTip = Self.clickHelp
         let previous = previousApplication
         let wasKey = filePopover.contentViewController?.view.window?.isKeyWindow == true
         if filePopover.isShown { filePopover.close() }
@@ -928,7 +1003,17 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate {
             }
         }
         if animate, panel.isVisible, frame != startFrame, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            morph = Morph(update: update); morph?.start()
+            let animation = Morph(update: update)
+            morph = animation
+            animation.start()
+            // AppKit can suspend display-driven animations while a Space is hidden.
+            // Settle the current transition if it missed its final frame.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self, weak animation] in
+                guard let self, let animation, self.morph === animation,
+                      self.morphRevision == revision, animation.currentProgress < 1 else { return }
+                animation.stop()
+                animation.currentProgress = 1
+            }
         } else { update(1) }
     }
     func setHovering(_ value: Bool) {

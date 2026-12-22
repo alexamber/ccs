@@ -21,13 +21,28 @@ extension NSColor {
 /// Owns one PTY independently of which report window currently displays it.
 /// SwiftTerm handles rendering, input methods, job control, resizing and reaping.
 final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
-    private final class SessionView: LocalProcessTerminalView {
+    // SwiftTerm owns the highlighted cells. Read exactly the active responder
+    // before showing the palette, without using AX or altering the clipboard.
+    static func selectedText(in window: NSWindow?) -> String? {
+        guard let view = window?.firstResponder as? TerminalView, view.window === window,
+              !view.isHiddenOrHasHiddenAncestor, let text = view.getSelection(),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+
+    final class SessionView: LocalProcessTerminalView {
+        private enum PrimaryGesture {
+            case forwarding, pending(NSEvent), selecting
+        }
+        private var primaryGesture = PrimaryGesture.forwarding
+
         // A Space transition can briefly delay drawable acquisition. Keep
         // the same renderer and let SwiftTerm wait off the input path. Never
         // allocate a GPU surface for a restored session until it is visible.
         private var attemptedMetal = false
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            primaryGesture = .forwarding
             guard window != nil, !attemptedMetal else { return }
             attemptedMetal = true
             guard ProcessInfo.processInfo.environment["CCS_DISABLE_METAL"] != "1" else { return }
@@ -46,7 +61,45 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
 
         override func mouseDown(with event: NSEvent) {
             if let window, window.firstResponder !== self { window.makeFirstResponder(self) }
-            super.mouseDown(with: event)
+            // Folded Codex requests mouse reports. Hold an ordinary press until
+            // we can distinguish an app click from a native text selection.
+            if event.clickCount == 1, allowMouseReporting,
+               event.modifierFlags.intersection([.shift, .control, .option, .command, .function]).isEmpty,
+               let input = terminalInputStateSnapshot(), input.mouseMode != .off {
+                if selectionActive { selectNone() }
+                primaryGesture = .pending(event)
+            } else {
+                primaryGesture = .forwarding
+                super.mouseDown(with: event)
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) { continueGesture(with: event) }
+        override func mouseUp(with event: NSEvent) { continueGesture(with: event) }
+
+        private func continueGesture(with event: NSEvent) {
+            let released = event.type == .leftMouseUp
+            let reporting = allowMouseReporting
+            defer {
+                if allowMouseReporting != reporting { allowMouseReporting = reporting }
+                if released { primaryGesture = .forwarding }
+            }
+            switch primaryGesture {
+            case .pending(let press):
+                let start = press.locationInWindow, end = event.locationInWindow
+                if hypot(end.x - start.x, end.y - start.y) >= 3 {
+                    primaryGesture = .selecting
+                    allowMouseReporting = false
+                } else if !released { return }
+                super.mouseDown(with: press)
+            case .selecting:
+                // Scope the override to this event. Wheels still reach the app
+                // and a lost mouse-up cannot leave reporting disabled.
+                allowMouseReporting = false
+            case .forwarding: break
+            }
+            if released { super.mouseUp(with: event) }
+            else { super.mouseDragged(with: event) }
         }
 
         override func paste(_ sender: Any) {
@@ -221,8 +274,8 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         let output = DispatchSource.makeUserDataAddSource(queue: .main)
         output.setEventHandler { [weak self] in
             guard let self else { return }
-            self.transcript.scheduleRefresh()
-            if self.window != nil { self.timeline.refreshLog() }
+            self.transcript.outputChanged()
+            if self.window != nil { self.timeline.refresh() }
         }
         output.activate()
         terminal?.setProcessOutputHandler {
@@ -241,7 +294,8 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     override func layout() {
         super.layout()
         guard !bounds.isEmpty else { return }
-        let area = gridArea(in: timeline.place(in: bounds))
+        timeline.place(in: bounds)
+        let area = gridArea(in: bounds)
         guard terminalArea != area || terminal?.frame.size != area.size else { return }
         terminalArea = area
         if terminal?.frame != area { terminal?.frame = area }
@@ -291,7 +345,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     }
 
     var atPromptEdge: Bool {
-        liveEdge != nil && !readingScrollback && !timeline.isReadingHistory
+        liveEdge != nil && !readingScrollback
     }
 
     private var editedPrompt = false
@@ -303,8 +357,9 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
     }
 
     func prepareForInput(_ event: NSEvent) {
-        guard let terminal, terminal.window?.firstResponder === terminal,
-              !event.modifierFlags.contains(.function),
+        guard let terminal, terminal.window?.firstResponder === terminal else { return }
+        timeline.cancelScroll()
+        guard !event.modifierFlags.contains(.function),
               !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v",
               event.characters?.isEmpty == false else { return }
         editedPrompt = ![36, 76, 53].contains(event.keyCode) && !event.modifierFlags.contains(.control)
@@ -313,8 +368,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
 
     private func returnToInput(_ terminal: LocalProcessTerminalView) {
         // SwiftTerm already follows the caret. Only force a jump for a
-        // user browsing history. Both scroll getters lock the parser.
-        if timeline.isReadingHistory { timeline.dismissReader() }
+        // user browsing scrollback. Both scroll getters lock the parser.
         if readingScrollback {
             readingScrollback = false
             terminal.scroll(toPosition: 1)
@@ -537,7 +591,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         else { transcript.refresh() }
     }
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
-        transcript.scheduleRefresh()
-        timeline.refreshLog()
+        transcript.outputChanged()
+        timeline.refresh()
     }
 }

@@ -21,8 +21,7 @@ final class TimelineHistoryTests: XCTestCase {
         let next = try codex("user", "Second question")
         try (input + next.dropLast()).write(to: file)
         let first = await history.read(file, provider: .codex)
-        XCTAssertEqual(first.map(\.text), ["First question", "A long\nanswer"])
-        XCTAssertEqual(first.last?.summary, "A long answer")
+        XCTAssertEqual(first.map(\.text), ["First question", "A long answer"])
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd()
         try handle.write(contentsOf: Data([10]) + codex("assistant", "Final"))
@@ -50,35 +49,6 @@ final class TimelineHistoryTests: XCTestCase {
         try input.write(to: file, atomically: true, encoding: .utf8)
         let messages = await TimelineHistory().read(file, provider: .claude)
         XCTAssertEqual(messages.map(\.text), ["Visible", "Answer"])
-    }
-
-    func testDuplicatePromptMapsToNewestAndOlderTextIsReadable() throws {
-        _ = NSApplication.shared
-        let messages = [TimelineHistory.Message(prompt: true, text: "Repeat", turn: 1),
-                        .init(prompt: false, text: "Archived answer", turn: 1),
-                        .init(prompt: true, text: "Repeat", turn: 2),
-                        .init(prompt: false, text: "**New** answer", turn: 2)]
-        let stops = [TerminalTimeline.Stop(row: 8, kind: .prompt, text: "Repeat", turn: 1),
-                     .init(row: 10, kind: .reply, text: "New answer", turn: 1),
-                     .init(row: 12, kind: .live, text: "Live", turn: 1)]
-        let merged = TerminalTimeline.merge(messages, stops)
-        XCTAssertEqual(merged.map(\.row), [nil, nil, 8, 10, 12])
-        XCTAssertEqual(merged[1].text, "Archived answer")
-        let delayed = TerminalTimeline.merge(Array(messages.dropLast()), stops)
-        XCTAssertEqual(delayed.map(\.row), [nil, nil, 8, 10, 12])
-        XCTAssertEqual(delayed[3].turn, 2)
-        let log = TerminalLog(frame: NSRect(x: 0, y: 0, width: 280, height: 520))
-        var jumps = [Int]()
-        log.onJump = { jumps.append($0) }
-        log.display(merged, selected: 2)
-        let table = try XCTUnwrap(log.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTableView }.first)
-        XCTAssertEqual(table.numberOfRows, 4)
-        XCTAssertEqual(table.selectedRow, 2)
-        XCTAssertTrue(jumps.isEmpty)
-        table.selectRowIndexes([1], byExtendingSelection: false)
-        XCTAssertEqual(jumps, [1])
-        table.selectRowIndexes([3], byExtendingSelection: false)
-        XCTAssertEqual(jumps, [1, 3])
     }
 
     func testMissingPathResolvesOnlyExactSession() async throws {

@@ -83,7 +83,7 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle; table.intercellSpacing = NSSize(width: 0, height: 2)
         table.rowHeight = 32
         table.dataSource = self; table.delegate = self; table.target = self; table.action = #selector(openClicked)
-        table.onOpen = { [weak self] in self?.openSelected() }; table.onClose = { [weak self] in self?.cancelSearchOrClose() }
+        table.onOpen = { [weak self] in self?.openSelected() }; table.onClose = { [weak self] in self?.cancel() }
         table.onInteract = { [weak self] in self?.noteInteraction() }
         table.onSearch = { [weak self] in
             guard let self else { return }
@@ -157,6 +157,11 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
             openFirst()
         }
     }
+    func firstActive(in snapshot: TerminalActivitySnapshot, finished: Set<String>) -> TerminalSwitchTarget? {
+        SessionActivity.sorted(snapshot.context.targets, finished: finished,
+                               drafts: drafts.keys.union(embeddedDrafts())).first
+    }
+
     private func sorted(_ snapshot: TerminalActivitySnapshot) -> [TerminalSwitchTarget] {
         SessionActivity.sorted(snapshot.context.targets, finished: finished, drafts: drafts.keys)
     }
@@ -211,18 +216,19 @@ final class SessionOverview: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.moveDown(_:)) { focusList(); return true }
         if selector == #selector(NSResponder.insertNewline(_:)) { openSelected(); return true }
-        if selector == #selector(NSResponder.cancelOperation(_:)) { cancelSearchOrClose(); return true }
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            guard !textView.hasMarkedText() else { return false }
+            cancel()
+            return true
+        }
         return false
     }
-    func cancelSearchOrClose() {
-        if isSwitching {
-            let previous = previousApplication
-            close()
-            if previous?.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous?.activate(options: []) }
-            return
+    private func cancel() {
+        let previous = previousApplication
+        close()
+        if let previous, previous.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            previous.activate(options: [])
         }
-        if search.stringValue.isEmpty { close() }
-        else { search.stringValue = ""; applyFilter(); popover.contentViewController?.view.window?.makeFirstResponder(search) }
     }
     func fail(_ error: Error, generation: Int) {
         guard isShown, self.generation == generation else { return }

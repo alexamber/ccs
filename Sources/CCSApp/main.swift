@@ -1,6 +1,21 @@
+import CCSAskUni
 import AppKit
+import AVFoundation
 import CCSCore
 
+if CommandLine.arguments.contains("--check-uni-access") {
+    // A read-only preflight. Never ask for microphone consent at startup.
+    let microphone: String
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .notDetermined: microphone = "notDetermined"
+    case .restricted: microphone = "restricted"
+    case .denied: microphone = "denied"
+    case .authorized: microphone = "authorized"
+    @unknown default: microphone = "unknown"
+    }
+    print(MainActor.assumeIsolated { UniController.accessDescription } + " Microphone=" + microphone)
+    exit(0)
+}
 let app = NSApplication.shared
 #if DEBUG
 if let i = CommandLine.arguments.firstIndex(of: "--peek-file"), i + 3 < CommandLine.arguments.count,

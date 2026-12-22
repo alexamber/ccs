@@ -36,7 +36,7 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertNil(reopened.place(in: root, candidates: [report]))
     }
 
-    func testHeaderKeepsThreeAdjacentNamesWhenTheWindowNarrows() {
+    func testHeaderKeepsSessionAtRightBesideDockAcrossWindowWidths() {
         _ = NSApplication.shared
         let header = WorkspaceHeader()
         header.topic.title = "Quarterly customer research and discovery"
@@ -55,12 +55,19 @@ final class ReportDeskTests: XCTestCase {
                 XCTAssertTrue(button.superview === header && !button.isHidden)
                 XCTAssertGreaterThanOrEqual(button.frame.width, 56)
             }
-            XCTAssertEqual(header.artifact.frame.minX - header.topic.frame.maxX, 21, accuracy: 1)
-            XCTAssertEqual(header.previewToggle.frame.minX - header.artifact.frame.maxX, 3, accuracy: 1)
-            XCTAssertEqual(header.session.frame.minX - header.previewToggle.frame.maxX, 21, accuracy: 1)
-            XCTAssertGreaterThan(dock.frame.minX, header.session.frame.maxX)
-            XCTAssertEqual(dock.frame.maxX, CGFloat(width) - 10, accuracy: 1)
+            let controls = [header.topic, header.artifact, header.previewToggle, header.session, dock]
+            for (left, right) in zip(controls, controls.dropFirst()) {
+                XCTAssertLessThanOrEqual(left.frame.maxX, right.frame.minX)
+            }
+            XCTAssertGreaterThanOrEqual(header.session.frame.width, 76)
+            XCTAssertEqual(header.session.frame.maxX + header.spacing, dock.frame.minX, accuracy: 1)
+            XCTAssertEqual(dock.frame.maxX, header.bounds.maxX - header.edgeInsets.right, accuracy: 1)
         }
+        dock.removeFromSuperview()
+        header.layoutTitlebar(fullScreen: true)
+        header.updateBrowser(section: nil, topicPath: nil, topicHelp: "", document: nil, visible: false)
+        header.layoutSubtreeIfNeeded()
+        XCTAssertEqual(header.session.frame.maxX, header.bounds.maxX - header.edgeInsets.right, accuracy: 1)
     }
 
     func testHTMLFormatCanSwitchFromPreviewToSourceWithoutChangingTheReport() throws {
@@ -262,17 +269,10 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertTrue(win.title.contains("Notes"))
         XCTAssertTrue(web.window === win && term.window === win)
         let switcher = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.action == NSSelectorFromString("toggleChooser") })
-        switcher.performClick(nil)
-        XCTAssertTrue(win.childWindows?.isEmpty ?? true)
-        switcher.performClick(nil)
-        XCTAssertTrue(term.window === win)
         let labels = views(root).compactMap { $0 as? NSButton }
         let topics = try XCTUnwrap(labels.first { $0.accessibilityLabel() == "Workspace topic" })
         let files = try XCTUnwrap(labels.first { $0.accessibilityLabel() == "Files" })
-        let controls = desk.header.arrangedSubviews.compactMap { $0 as? NSButton }
         let paneButton = desk.header.previewToggle
-        XCTAssertEqual(controls, [topics, files, paneButton, switcher])
-        XCTAssertTrue(controls.allSatisfy { $0.image != nil && !$0.isBordered })
         XCTAssertEqual(switcher.title, running.title)
         let sidebar = NSMenuItem(title: "", action: #selector(ReportDesk.toggleSidebar), keyEquivalent: "b")
         sidebar.target = desk
@@ -281,19 +281,15 @@ final class ReportDeskTests: XCTestCase {
         let filter = try XCTUnwrap(views(browser).compactMap { $0 as? NSSearchField }.first)
         let entries = try XCTUnwrap(views(browser).compactMap { $0 as? NSTableView }.first)
         let width = term.frame.width
-        let shownIcon = try XCTUnwrap(paneButton.image)
         paneButton.performClick(nil)
         XCTAssertFalse(desk.artifactVisible)
         XCTAssertTrue(browser.isHidden)
         XCTAssertEqual(files.title, "Notes.html")
         XCTAssertTrue(paneButton.toolTip?.hasPrefix("Show Document") == true)
-        XCTAssertNotNil(paneButton.image)
-        XCTAssertFalse(paneButton.image === shownIcon)
         files.performClick(nil)
         XCTAssertFalse(desk.artifactVisible)
         XCTAssertFalse(browser.isHidden)
         XCTAssertTrue(files.toolTip?.hasPrefix("Hide Files") == true)
-        XCTAssertEqual(desk.header.artifact.restingTint, .controlAccentColor)
         paneButton.performClick(nil)
         XCTAssertTrue(desk.artifactVisible)
         XCTAssertFalse(browser.isHidden)
@@ -308,9 +304,6 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertEqual((0..<sections.segmentCount).compactMap { sections.label(forSegment: $0) }, ["Topics", "Files"])
         XCTAssertEqual(browser.section, .files)
         XCTAssertTrue(waitUntil { entries.numberOfRows > 4 })
-        XCTAssertTrue(browser.tableView(entries, isGroupRow: 0))
-        XCTAssertTrue(browser.tableView(entries, isGroupRow: 3))
-        XCTAssertTrue((1...2).allSatisfy { browser.tableView(entries, pasteboardWriterForRow: $0) != nil })
         XCTAssertLessThan(term.frame.width, width)
         XCTAssertEqual(divider.frame.minX, browser.frame.maxX, accuracy: 1)
         XCTAssertTrue(waitUntil { web.title == "Notes.html" })
@@ -488,7 +481,9 @@ final class ReportDeskTests: XCTestCase {
         desk.openTerminal(folder: home, screen: try XCTUnwrap(NSScreen.main), destination: .running(item))
         let window = try XCTUnwrap(desk.header.window)
         window.setContentSize(NSSize(width: 940, height: 600))
-        window.center()
+        // CGEvent wheel events have no window. Place this fixture at the
+        // screen origin so its screen and window coordinates coincide.
+        window.setFrameOrigin(.zero)
         let root = try XCTUnwrap(window.contentView)
         root.layoutSubtreeIfNeeded()
         let view = try XCTUnwrap(item.terminal.terminal)
@@ -508,7 +503,7 @@ final class ReportDeskTests: XCTestCase {
         desk.toggleFiles()
         guard window.isKeyWindow else { return XCTFail("Could not activate the test workspace") }
         XCTAssertTrue(browser.hasFocus)
-        func mouse(_ type: NSEvent.EventType, _ fraction: CGFloat, inset: CGFloat = 25) throws -> NSEvent {
+        func mouse(_ type: NSEvent.EventType, _ fraction: CGFloat, inset: CGFloat = 40) throws -> NSEvent {
             let at = view.convert(NSPoint(x: view.bounds.maxX - inset, y: view.bounds.maxY - 48 - (view.bounds.height - 74) * fraction), to: nil)
             return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
@@ -565,20 +560,22 @@ final class ReportDeskTests: XCTestCase {
         NSApp.sendEvent(crossing)
         XCTAssertFalse(root.hitTest(root.convert(crossing.locationInWindow, from: nil)) === timeline)
         NSApp.sendEvent(try mouse(.mouseMoved, 0.3, inset: 1))
-        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         XCTAssertTrue(timeline.stops.isEmpty)
+        // Moving along the strip is a deliberate scrub. It should take a click
+        // synchronously, without waiting for the stationary hover timer.
+        NSApp.sendEvent(try mouse(.mouseMoved, 0.25))
         NSApp.sendEvent(crossing)
+        XCTAssertTrue(root.hitTest(root.convert(crossing.locationInWindow, from: nil)) === timeline)
         guard waitUntil({ !timeline.stops.isEmpty }) else { return XCTFail("No conversation stops") }
         XCTAssertEqual(timeline.stops.count, 21)
         XCTAssertEqual(timeline.stops.first?.text, "Review request routing")
         XCTAssertEqual(timeline.stops.last?.kind, .live)
         XCTAssertEqual(timeline.selected, 6)
-        let edge = try mouse(.mouseMoved, 0.3, inset: 1).locationInWindow
+        let edge = try mouse(.mouseMoved, 0.3, inset: 22).locationInWindow
         XCTAssertFalse(root.hitTest(root.convert(edge, from: nil)) === timeline)
-        let toolbar = timeline.convert(NSPoint(x: timeline.bounds.maxX - 25, y: 18), to: nil)
+        let toolbar = timeline.convert(NSPoint(x: timeline.bounds.maxX - 40, y: 18), to: nil)
         XCTAssertFalse(root.hitTest(root.convert(toolbar, from: nil)) === timeline)
         XCTAssertFalse(timeline.subviews.contains { $0 is NSButton })
-        XCTAssertFalse(timeline.logVisible)
         NSApp.sendEvent(try mouse(.mouseMoved, 0.35))
         XCTAssertEqual(timeline.selected, 7)
         XCTAssertEqual(timeline.preview, "Failure recovery")
@@ -594,117 +591,31 @@ final class ReportDeskTests: XCTestCase {
         NSApp.sendEvent(try mouse(.leftMouseUp, 0.3))
         XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("Review failure recovery"))
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_TIMELINE_CAPTURE"] { captureWindow(window, to: path) }
-        let expand = try XCTUnwrap(desk.header.session.menu?.item(withTitle: "Show Timeline"))
-        XCTAssertTrue(desk.validateMenuItem(expand))
-        XCTAssertEqual(view.frame, item.terminal.terminalArea)
-        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(expand.action), to: expand.target, from: expand))
-        let log = try XCTUnwrap(timeline.subviews.compactMap { $0 as? TerminalLog }.first)
-        XCTAssertFalse(timeline.frame.intersects(view.frame))
-        let table = try XCTUnwrap(views(log).compactMap { $0 as? NSTableView }.first)
-        XCTAssertTrue(waitUntil { table.numberOfRows == 20 })
-        if let path = ProcessInfo.processInfo.environment["CCS_TEST_TIMELINE_CAPTURE"] { captureWindow(window, to: path + ".log.png") }
-        table.selectRowIndexes([2], byExtendingSelection: false)
-        XCTAssertTrue(table.sendAction(table.action, to: table.target))
-        XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("Review rate limits"),
-                      "Visible rows \(view.visibleRowsText(0..<3)), selected \(table.selectedRow), stops \(timeline.stops.prefix(3))")
-        let close = try XCTUnwrap(views(log).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Close timeline" })
-        close.performClick(nil)
-        root.layoutSubtreeIfNeeded()
-        XCTAssertEqual(view.frame, item.terminal.terminalArea)
         NSApp.sendEvent(try mouse(.mouseMoved, 0, inset: 160))
         XCTAssertTrue(timeline.stops.isEmpty)
         try typeAndCheck("xx")
 
-        let shortcut = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
-            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "L", charactersIgnoringModifiers: "L",
-            isARepeat: false, keyCode: 37))
-        XCTAssertTrue(window.performKeyEquivalent(with: shortcut))
-        let keyboardList = try XCTUnwrap(views(timeline).compactMap { $0 as? NSTableView }.first)
-        XCTAssertTrue(waitUntil { keyboardList.numberOfRows == 20 })
-        XCTAssertTrue(window.firstResponder === keyboardList)
-        keyboardList.selectRowIndexes([1], byExtendingSelection: false)
-        XCTAssertTrue(window.firstResponder === keyboardList)
-        XCTAssertTrue(window.performKeyEquivalent(with: shortcut))
-        XCTAssertFalse(timeline.logVisible)
-        XCTAssertTrue(window.firstResponder === view)
-        root.layoutSubtreeIfNeeded()
-
-        // Both views reach the full conversation. Strip clicks never open the log.
+        // Saved messages older than the PTY must not replace the live grid.
         let file = home.appendingPathComponent("saved.jsonl")
-        var saved = ""
-        for turn in 1...80 {
-            saved += """
-            {"type":"user","message":{"content":"Earlier question \(turn)"}}
-            {"type":"assistant","message":{"content":"Earlier answer \(turn)"}}
+        try """
+        {"type":"user","message":{"content":"Expired question"}}
+        {"type":"assistant","message":{"content":"Expired answer"}}
 
-            """
-        }
-        for topic in topics {
-            saved += """
-            {"type":"user","message":{"content":"Review \(topic.lowercased())"}}
-            {"type":"assistant","message":{"content":"\(topic)"}}
-
-            """
-        }
-        try saved.write(to: file, atomically: true, encoding: .utf8)
+        """.write(to: file, atomically: true, encoding: .utf8)
         var session = try XCTUnwrap(item.target.session)
         session.transcriptURL = file
         timeline.session = session
+        let frame = view.frame
         NSApp.sendEvent(try mouse(.mouseMoved, 0))
-        guard waitUntil({ timeline.stops.count == 181 }) else { return XCTFail("Missing saved milestones") }
-        XCTAssertEqual(timeline.preview, "Earlier question 1")
-        XCTAssertNil(timeline.stops.first?.row)
-        XCTAssertNotNil(timeline.stops[162].row)
-        let terminalSize = view.frame.size
+        guard waitUntil({ timeline.preview != nil }) else { return XCTFail("No terminal marks") }
+        XCTAssertEqual(timeline.preview, "Review request routing")
         NSApp.sendEvent(try mouse(.leftMouseDown, 0))
         NSApp.sendEvent(try mouse(.leftMouseUp, 0))
-        XCTAssertTrue(timeline.isReadingHistory)
-        XCTAssertEqual(view.frame.size, terminalSize)
-        XCTAssertFalse(timeline.subviews.contains { $0 is TerminalLog })
-        let inline = try XCTUnwrap(item.terminal.subviews.compactMap { $0 as? TimelineReader }.first)
-        let back = try XCTUnwrap(inline.subviews.compactMap { $0 as? NSButton }.first)
-        back.performClick(nil)
-        XCTAssertFalse(timeline.isReadingHistory)
-        XCTAssertEqual(view.scrollPosition, 1)
-        NSApp.sendEvent(try mouse(.mouseMoved, 0.9))
-        NSApp.sendEvent(try mouse(.leftMouseDown, 0.9))
-        NSApp.sendEvent(try mouse(.leftMouseUp, 0.9))
-        XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("Review rate limits"))
-        XCTAssertFalse(timeline.isReadingHistory)
-        XCTAssertFalse(timeline.subviews.contains { $0 is TerminalLog })
-        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(expand.action), to: expand.target, from: expand))
-        let list = try XCTUnwrap(views(timeline).compactMap { $0 as? NSTableView }.first)
-        XCTAssertTrue(waitUntil { list.numberOfRows == 180 })
-        XCTAssertNil(timeline.stops.first?.row)
-        XCTAssertNotNil(timeline.stops[162].row)
-        list.selectRowIndexes([0], byExtendingSelection: false)
-        let reader = try XCTUnwrap(item.terminal.subviews.compactMap { $0 as? TimelineReader }.first)
-        let history = try XCTUnwrap(views(reader).compactMap { $0 as? NSTextView }.first)
-        XCTAssertFalse(history.isEditable)
-        XCTAssertTrue(history.string.contains("Earlier answer 80"))
-        XCTAssertEqual(history.visibleRect.minY, 0, accuracy: 1)
-        list.selectRowIndexes([80], byExtendingSelection: false)
-        XCTAssertGreaterThan(history.visibleRect.minY, 1000)
-        let offset = (history.string as NSString).range(of: "Earlier question 41").location
-        let box = history.firstRect(forCharacterRange: NSRange(location: offset, length: 1), actualRange: nil)
-        let viewport = window.convertToScreen(history.convert(history.visibleRect, to: nil))
-        XCTAssertTrue(viewport.intersects(box))
-        XCTAssertLessThan(viewport.maxY - box.maxY, 55)
-        list.scrollRowToVisible(80)
-        // Select as soon as the list is available, before any screenshot delay.
-        list.selectRowIndexes([162], byExtendingSelection: false)
-        XCTAssertNil(reader.superview)
-        XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("Review rate limits"))
-        list.selectRowIndexes([80], byExtendingSelection: false)
-        XCTAssertTrue(item.terminal.subviews.contains { $0 is TimelineReader })
-        if let path = ProcessInfo.processInfo.environment["CCS_TEST_TIMELINE_CAPTURE"] { captureWindow(window, to: path + ".history.png") }
-        // Opening via the menu focuses the list for keyboard navigation.
-        // Clicking an entry sends its action and returns focus to the prompt.
-        XCTAssertTrue(window.firstResponder === list)
-        XCTAssertTrue(list.sendAction(list.action, to: list.target))
+        XCTAssertEqual(view.scrollPosition, 0)
+        XCTAssertEqual(view.frame, frame)
         XCTAssertTrue(window.firstResponder === view)
+        XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("Review request routing"))
         try typeAndCheck("xxx")
-        XCTAssertFalse(item.terminal.subviews.contains { $0 is TimelineReader })
 
         view.feed(text: "\u{1b}[?2004h\u{1b}[10;1H\u{1b}[J› Draft\r\nShortcuts\u{1b}[10;3H")
         let overlay = try XCTUnwrap(item.terminal.subviews.compactMap { $0 as? TerminalTranscriptOverlay }.first)
@@ -935,6 +846,55 @@ final class ReportDeskTests: XCTestCase {
         desk.choose(first.key)
         XCTAssertEqual(desk.header.artifact.fileURL?.standardizedFileURL.path, source.standardizedFileURL.path)
         XCTAssertFalse(views(root).contains { $0 is WKWebView })
+    }
+
+    func testNewAndSwitchedSessionsNeverExpandAPinnedSessionList() throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let cli = home.appendingPathComponent("claude")
+        try "#!/bin/sh\nexec /bin/cat\n".write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        let env = ["PATH": home.path + ":/usr/bin:/bin", "HOME": home.path, "CCS_NEW_DIR": home.appendingPathComponent("quick").path]
+        let desk = ReportDesk(engine: Engine(environment: { env }))
+        var settings = Settings()
+        settings.newProvider = .claude
+        desk.applySettings(settings)
+        let registry = ReportDeskRegistry { desk }
+        defer { _ = desk.prepareForTermination {} }
+        let screen = try XCTUnwrap(NSScreen.main)
+        registry.openFromPicker(.new(.dated(.claude)), screen: screen)
+        let window = try XCTUnwrap(desk.header.window)
+        let root = try XCTUnwrap(window.contentView)
+        window.setContentSize(NSSize(width: 1180, height: 660))
+        XCTAssertTrue(waitUntil { desk.displayedSession != nil })
+        let first = try XCTUnwrap(desk.displayedSession)
+        desk.toggleChooser()
+        root.layoutSubtreeIfNeeded()
+        let split = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceSessionPane }.first)
+        let list = try XCTUnwrap(split.subviews.last)
+        split.setPosition(split.bounds.width - split.dividerThickness - 332, ofDividerAt: 0)
+        XCTAssertEqual(list.frame.width, 332, accuracy: 1)
+        list.postsFrameChangedNotifications = true
+        let token = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: list, queue: nil) { note in
+            guard let list = note.object as? NSView, !list.isHidden else { return }
+            XCTAssertLessThanOrEqual(list.frame.width, 333, "The list expanded during terminal replacement")
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        let command = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "n",
+            charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45))
+        XCTAssertTrue(window.performKeyEquivalent(with: command))
+        XCTAssertEqual(list.frame.width, 332, accuracy: 1)
+        XCTAssertTrue(waitUntil { desk.displayedSession != nil && desk.displayedSession !== first })
+        XCTAssertEqual(list.frame.width, 332, accuracy: 1)
+        desk.focusEmbedded(first)
+        XCTAssertEqual(list.frame.width, 332, accuracy: 1)
+        desk.openTerminal(folder: URL(fileURLWithPath: first.folder), screen: screen, destination: .running(first))
+        XCTAssertEqual(list.frame.width, 332, accuracy: 1)
+        XCTAssertTrue(split.hasChooser)
+        XCTAssertTrue(desk.displayedSession === first)
     }
 
     func testQuickStartAndNewSessionMountTheDestinationTerminalImmediately() throws {

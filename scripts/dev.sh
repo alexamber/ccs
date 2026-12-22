@@ -2,8 +2,9 @@
 # Keep local checks incremental. Use the normal release script for shipping.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-case "${1:-timeline}" in
-    bg|status|check|desktop) exec python3 scripts/checks.py "$1" ;;
+action="${1:-changed}"
+case "$action" in
+    changed|plan|bg|status|check|desktop|screen|benchmark) exec python3 scripts/checks.py "$action" ;;
     timeline|rerun)
         filter='TimelineHistoryTests|TerminalTranscriptStyleTests|ReportDeskTests.testScrollFocus'
         if [ -n "${CCS_TEST_REPORT_CODEX:-}" ]; then filter="$filter|ReportCodexIntegrationTests"; fi
@@ -25,5 +26,5 @@ case "${1:-timeline}" in
         export CCS_DEV_QUICK=1
         exec bash scripts/build-app.sh --development --app-only
         ;;
-    *) echo "Usage: bash scripts/dev.sh [bg|status|check|desktop|timeline|rerun|workspace|test [swift test flags]|app]" >&2; exit 2 ;;
+    *) echo "Usage: bash scripts/dev.sh [changed|plan|bg|status|check|desktop|screen|benchmark|timeline|rerun|workspace|test [swift test flags]|app]" >&2; exit 2 ;;
 esac

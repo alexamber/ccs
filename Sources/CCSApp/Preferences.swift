@@ -16,6 +16,12 @@ final class Preferences: NSObject {
     var onSave: ((Settings) throws -> Void)?
     private let engine: Engine
     private let shortcut = ShortcutRecorder()
+    private let askShortcut = NSTextField(labelWithString: "⌥⇧Space")
+    var askShortcutAvailable = true {
+        didSet { askShortcut.stringValue = askShortcutAvailable ? "⌥⇧Space" : "Unavailable · use Ask" }
+    }
+    private let contentSearch = NSSwitch()
+    var onContentSearchChange: (() -> Void)?
     private let terminals: TerminalRegistry
     private let terminalChoice = NSPopUpButton()
     private let days = NSPopUpButton()
@@ -100,7 +106,7 @@ final class Preferences: NSObject {
         cleanup.state = settings.cleanup ? .on : .off; cleanup.setAccessibilityLabel("Clean up empty session folders")
         terminalPopups.setAccessibilityLabel("Floating unicorn")
         iconSize.setAccessibilityLabel("Floating icon size")
-        terminalPopups.toolTip = "Click for active sessions. Right-click for session files or Chrome report matches. Drag to move. Uses Terminal Automation permission."
+        terminalPopups.toolTip = "Click to toggle Search. Double-click for the first active session. Right-click for settings, session files or Chrome report matches. Drag to move. Uses Terminal Automation permission."
         allSpaces.setAccessibilityLabel("Show on every desktop")
         notifyAttention.setAccessibilityLabel("Notify when a session needs attention")
         notifyCompletion.setAccessibilityLabel("Notify when a session finishes working")
@@ -186,12 +192,18 @@ final class Preferences: NSObject {
             note.textColor = .secondaryLabelColor
         }
         setupHint.preferredMaxLayoutWidth = 292
+        contentSearch.controlSize = .small
+        contentSearch.setAccessibilityLabel("Search file contents")
+        contentSearch.state = (UserDefaults.standard.object(forKey: "CCS.searchFileContents") as? Bool ?? true) ? .on : .off
+        contentSearch.target = self; contentSearch.action = #selector(setContentSearch)
         pages[.picker] = page([
             section("Open CCS", rows: [
-                row(title("Picker shortcut", "Press again for a new dated session."), shortcut),
+                row(title("Search", "Press again for a new dated session."), shortcut),
+                row(title("Ask", "Attach selected text for review."), askShortcut),
                 row(label("Start at login"), login)
             ]),
             section("Session list", rows: [
+                row(title("Search file contents", "In memory on this Mac. File names stay searchable."), contentSearch),
                 row(label("Default view"), grouping),
                 row(title("Date range", "Running sessions always appear."), days)
             ]),
@@ -224,7 +236,7 @@ final class Preferences: NSObject {
 
         pages[.unicorn] = page([
             section("Floating unicorn", compact: true, rows: [
-                row(title("Show unicorn", "Click for active sessions. Drag to move."), terminalPopups),
+                row(title("Show unicorn", "Click to toggle Search. Drag to move."), terminalPopups),
                 row(label("Icon size"), iconSize),
                 row(label("Show on every desktop"), allSpaces)
             ]),
@@ -249,7 +261,7 @@ final class Preferences: NSObject {
             section("Session providers", rows: [
                 row(claudeToggle, claudeStatus),
                 row(codexToggle, codexStatus),
-                row(title("New sessions", "Used by ⌘N and ccs --new."), newChoice)
+                row(title("New sessions", "Used by New session and ccs --new."), newChoice)
             ]),
             caption("Enable at least one provider. After installing a command or changing your shell PATH, restart CCS to check again."),
             section("Command-line tool", rows: [row(cliLeading, cliAction)]),
@@ -295,6 +307,16 @@ final class Preferences: NSObject {
         ])
     }
 
+    @objc private func setContentSearch() {
+        UserDefaults.standard.set(contentSearch.state == .on, forKey: "CCS.searchFileContents")
+        onContentSearchChange?()
+    }
+
+    func installAsk(_ content: NSView) {
+        content.heightAnchor.constraint(equalToConstant: 396).isActive = true
+        pages[.ask] = page([content])
+    }
+
     func select(_ category: Page) {
         guard let stack = pages[category], stack.superview == nil else { return }
         popover?.close()
@@ -320,6 +342,7 @@ final class Preferences: NSObject {
         let first: NSView
         switch category {
         case .picker: first = shortcut
+        case .ask: first = stack
         case .sessions: first = choose.isEnabled ? choose : topicsFolder
         case .unicorn: first = terminalPopups
         case .providers: first = claudeToggle.isEnabled ? claudeToggle : codexToggle
@@ -437,7 +460,7 @@ final class Preferences: NSObject {
         newProvider.isHidden = value.enabledProviders.count == 1
         newProviderValue.isHidden = value.enabledProviders.count > 1
         newProviderValue.stringValue = value.newProvider.title
-        newProvider.toolTip = "Used by \(value.hotkeyLabel) again, ⌘N, and ccs --new. Shift-Return uses the selected session’s provider."
+        newProvider.toolTip = "Used by New session and ccs --new. Shift-Return uses the selected session’s provider."
         updateProviders()
         cleanup.state = value.cleanup ? .on : .off
         let custom = NSColor(terminalHex: value.terminalBackground)

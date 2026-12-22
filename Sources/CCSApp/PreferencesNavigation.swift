@@ -19,7 +19,7 @@ final class PreferencesWindow: NSWindow {
 
 extension Preferences: NSToolbarDelegate {
     enum Page: Int, CaseIterable {
-        case picker, sessions, unicorn, providers
+        case picker, sessions, unicorn, providers, ask
 
         var title: String {
             switch self {
@@ -27,6 +27,7 @@ extension Preferences: NSToolbarDelegate {
             case .sessions: return "Sessions"
             case .unicorn: return "Floating unicorn"
             case .providers: return "Providers"
+            case .ask: return "Ask"
             }
         }
 
@@ -36,6 +37,7 @@ extension Preferences: NSToolbarDelegate {
             case .sessions: return "macwindow"
             case .unicorn: return "sparkles"
             case .providers: return "terminal"
+            case .ask: return "bubble.left"
             }
         }
 

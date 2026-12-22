@@ -12,6 +12,16 @@ final class SessionOverviewTests: XCTestCase {
     private func snapshot(_ targets: [TerminalSwitchTarget]) -> TerminalActivitySnapshot {
         TerminalActivitySnapshot(context: TerminalSwitchContext(targets: targets, currentKey: nil))
     }
+    func testQuickFocusChoosesFirstActiveSessionWithoutOpeningOverview() {
+        _ = NSApplication.shared
+        let list = SessionOverview()
+        let data = snapshot([target("new", time: 20), target("attention", status: "waiting", time: 2)])
+        XCTAssertEqual(list.firstActive(in: data, finished: [])?.key, "codex:attention")
+        XCTAssertEqual(list.firstActive(in: snapshot([target("new", time: 20), target("done", status: "idle", time: 2)]),
+                                        finished: ["codex:done"])?.key, "codex:done")
+        XCTAssertNil(list.firstActive(in: snapshot([]), finished: []))
+        XCTAssertFalse(list.isShown)
+    }
     func testDoubleClickOpensTopRankedSessionAfterLauncherExpands() throws {
         _ = NSApplication.shared
         let popup = TerminalSessionPopup(), menu = SessionOverview()
@@ -242,12 +252,31 @@ final class SessionOverviewTests: XCTestCase {
         menu.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: menu.search))
         XCTAssertTrue(menu.visibleKeys.isEmpty)
         XCTAssertTrue(menu.control(menu.search, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:))))
-        XCTAssertEqual(menu.visibleKeys.count, 2); XCTAssertTrue(menu.isShown)
+        XCTAssertFalse(menu.isShown)
+        menu.show(anchor: bubble.panel.contentView!, cached: initial)
+        XCTAssertTrue(menu.search.stringValue.isEmpty)
+        XCTAssertEqual(menu.visibleKeys.count, 2)
         menu.search.stringValue = "auth"
         menu.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: menu.search))
         var selected: String?, contextCount = 0
         menu.onSelect = { selected = $0.key; contextCount = $1.count }
         XCTAssertTrue(menu.control(menu.search, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
         XCTAssertEqual(selected, "codex:Authentication"); XCTAssertEqual(contextCount, 2)
+    }
+    func testEscapeClosesUnfilteredOverviewAfterTextCompositionEnds() {
+        _ = NSApplication.shared
+        let bubble = TerminalSessionPopup(), menu = SessionOverview()
+        bubble.configureFloating(enabled: true, allSpaces: true)
+        defer { menu.close(); bubble.hide() }
+        menu.show(anchor: bubble.panel.contentView!, cached: snapshot([target("Report")]))
+        let editor = NSTextView()
+        editor.setMarkedText("あ", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        let escape = #selector(NSResponder.cancelOperation(_:))
+        XCTAssertFalse(menu.control(menu.search, textView: editor, doCommandBy: escape))
+        XCTAssertTrue(menu.isShown)
+        editor.unmarkText()
+        XCTAssertTrue(menu.control(menu.search, textView: editor, doCommandBy: escape))
+        XCTAssertFalse(menu.isShown)
     }
 }

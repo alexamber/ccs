@@ -1,4 +1,4 @@
-"""Non-windowed checks and opt-in desktop tests for a release."""
+"""Select local checks, run the release suite or measure an unlocked desktop."""
 import argparse
 import fcntl
 import json
@@ -14,8 +14,93 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "build/checks"
 STATE = OUT / "background.json"
 HEADLESS = ("CCSCoreTests|ArtifactSearchTests|SessionNotificationQueueTests|TimelineHistoryTests|"
-            "WorkspaceSessionHistoryTests|WorkspaceSessionCatalogTests|WorkspaceFileSearchTests.testSearch|"
+            "WorkspaceSessionHistoryTests|WorkspaceSessionCatalogTests|WorkspaceFileSearchTests.testSearchIncludes|"
             "WorkspaceFileSearchTests.testNewSearch")
+
+
+# Keep common UI edits local. Shared or unfamiliar app code gets the broader
+# app suite. Real Space transitions and timing trials are always explicit.
+SCREEN = "ReportSpacesTests|WorkspacePerformanceTests"
+AREAS = {
+    "TerminalTimeline TimelineHistory":
+        "TimelineHistoryTests|ReportDeskTests.testScrollFocus|WorkspaceSessionPaneTests.testSessionShortcut|ReportCodexIntegrationTests",
+    "WorkspaceBrowser WorkspaceFileTree WorkspaceFileSearch WorkspacePins":
+        "WorkspaceFileSearchTests|WorkspaceTreeTests|WorkspacePinsTests|WorkspaceSessionPaneTests.testFilesSidebar",
+    "WorkspaceSessionPane ReportDivider WorkspaceHeader":
+        "WorkspaceSessionPaneTests|ReportDeskTests.testHeader|ReportDeskTests.testScrollFocus|ReportEmbeddedTerminalTests.testLivePrompt",
+    "ReportDesk ReportDeskRegistry WorkspaceLaunch":
+        "ReportDeskTests|ReportDeskRegistryTests|WorkspaceSessionPaneTests|WorkspaceContinuityTests",
+    "ReportEmbeddedTerminal TerminalTranscriptStyle":
+        "ReportEmbeddedTerminalTests|TerminalTranscriptStyleTests|ReportDeskTests.testScrollFocus",
+    "TerminalSessionPopup BubbleDrag SessionSpeechBubble":
+        "TerminalSessionPopupTests|BubbleDragTests|SessionOverviewTests",
+}
+
+
+def changed_paths():
+    # Include the index, working tree, new files and both sides of renames.
+    for command in (["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"],
+                    ["ls-files", "--others", "--exclude-standard", "-z"]):
+        for path in subprocess.check_output(["git", *command]).split(b"\0"):
+            if path:
+                yield Path(os.fsdecode(path))
+
+
+def select(paths):
+    suites = {folder.name for folder in (ROOT / "Tests").glob("*Tests") if folder.is_dir()}
+    filters = set()
+    for path in paths:
+        if path.parts[0] in ("Vendor", "macOS") or path.name in ("Package.swift", "Package.resolved"):
+            return "|".join(sorted(suites))
+        if path.parts[0] not in ("Sources", "Tests"):
+            continue
+        name, module = path.stem, path.parts[1]
+        if path.parts[0] == "Tests":
+            if name in SCREEN.split("|"):
+                continue
+            classes = re.findall(r"class (\w+)\s*:\s*XCTestCase", path.read_text()) if path.suffix == ".swift" and path.is_file() else []
+            filters.update(classes or [module if module in suites else "CCSAppTests"])
+        elif module in ("CCSCLI", "CTerminal", "CCSCore"):
+            filters.add("CCSCoreTests")
+        elif module + "Tests" in suites and module != "CCSApp":
+            filters.add(module + "Tests")
+        else:
+            area = next((group for names, group in AREAS.items() if name in names.split()), None)
+            if area:
+                filters.update(area.split("|"))
+            elif (ROOT / "Tests/CCSAppTests" / (name + "Tests.swift")).is_file():
+                filters.add(name + "Tests")
+            else:
+                filters.add("CCSAppTests")
+    return "|".join(sorted(filters))
+
+
+def changed(preview):
+    paths = set(changed_paths())
+    selected = select(paths)
+    if any(p.parent == Path("scripts") and p.suffix in (".sh", ".py") for p in paths):
+        print("Offline script checks", flush=True)
+        if not preview:
+            offline()
+    if any(p.stem in ("ReportSpacesTests", "WorkspacePerformanceTests", "FullScreenRefreshPanel",
+                      "ReportEmbeddedTerminal", "ReportDesk", "WorkspaceSessionPane") for p in paths):
+        print("For full-screen or desktop behavior, run bash scripts/dev.sh screen.")
+    if not selected:
+        print("No regular Swift checks selected for the working tree.")
+        return
+    print("Selected:", selected, flush=True)
+    if preview:
+        return
+    env = {}
+    if "ReportCodexIntegrationTests" in selected or "CCSAppTests" in selected:
+        binary = os.environ.get("CCS_TEST_REPORT_CODEX") or shutil.which("codex")
+        if binary:
+            env["CCS_TEST_REPORT_CODEX"] = binary
+    tests("changed", "--filter", selected, "--skip", SCREEN, CCS_BENCHMARK="0", CCS_TEST_REPORT_SPACES="0", **env)
+
+
+def offline():
+    subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"], check=True)
 
 
 def tests(name, *args, **env):
@@ -31,33 +116,41 @@ def tests(name, *args, **env):
               for match in [re.search(r"Executed (\d+) tests?,", following)] if match]
     for line in lines:
         if "Test skipped" in line or line.startswith(("Claude list fullscreen", "Terminal fullscreen",
-                                                     "Chooser while frame locked", "Scroll Metal", "Scroll CoreGraphics")):
+                                                     "Chooser while frame locked", "Metal presentation",
+                                                     "Terminal wheel", "Metal wheel")):
             print(line)
     skipped = sum("Test skipped" in line for line in lines)
     passed = sum(counts) - skipped
     if result.returncode or passed < 1:
-        print("\n".join([line for line in lines if "error: -" in line or ": error:" in line][-10:] + lines[-10:]))
+        errors = [line for line in lines if "error: -" in line or ".swift:" in line and ": error:" in line]
+        print("\n".join(errors[-10:] + lines[-10:]))
         raise SystemExit(result.returncode or f"{name}: no tests passed")
     print(f"{name}: {passed} passed, {skipped} skipped in {time.monotonic() - start:.1f}s", flush=True)
 
 
-def desktop():
-    # Build once. Isolate real full-screen transitions from each other.
-    binary = os.environ.get("CCS_TEST_REPORT_CODEX") or shutil.which("codex")
-    if not binary:
-        raise SystemExit("Set CCS_TEST_REPORT_CODEX to the local Codex executable.")
+def desktop(command):
     base = ["-c", "release"]
-    tests("suite", *base, "--skip", "ReportSpacesTests|WorkspacePerformanceTests",
-          CCS_TEST_REPORT_CODEX=binary, CCS_DISABLE_METAL="0", CCS_BENCHMARK="0")
-    base.append("--skip-build")
-    # Only the live PTY path depends on the renderer. The native list and
-    # Codex restore, topic and history fixtures each run once.
+    if command == "desktop":
+        binary = os.environ.get("CCS_TEST_REPORT_CODEX") or shutil.which("codex")
+        if not binary:
+            raise SystemExit("Set CCS_TEST_REPORT_CODEX to the local Codex executable.")
+        tests("suite", *base, "--skip", SCREEN, CCS_TEST_REPORT_CODEX=binary,
+              CCS_DISABLE_METAL="0", CCS_BENCHMARK="0")
+        base.append("--skip-build")
+    # Compare renderers only for the live terminal. Do not let an inherited
+    # benchmark flag turn release checks into timing experiments.
+    benchmark = command == "benchmark"
     for name, disable_metal in (("picker", "0"), ("picker-cg", "1")):
-        tests(name, *base, "--filter", "WorkspacePerformanceTests.testWorkspaceInFullScreen",
-              CCS_TEST_REPORT_SPACES="1", CCS_DISABLE_METAL=disable_metal)
-    tests("scroll", *base, "--filter", "WorkspacePerformanceTests.testScrollResponsiveness",
-          CCS_BENCHMARK="1", CCS_DISABLE_METAL="0")
-    tests("spaces", *base, "--filter", "ReportSpacesTests", CCS_TEST_REPORT_SPACES="1")
+        tests(("benchmark-" if benchmark else "") + name, *base, "--filter", "WorkspacePerformanceTests",
+              CCS_TEST_REPORT_SPACES="1", CCS_DISABLE_METAL=disable_metal, CCS_BENCHMARK="1" if benchmark else "0")
+        if "--skip-build" not in base:
+            base.append("--skip-build")
+    if not benchmark:
+        # Keep the dock's activation and menu ownership independent of the
+        # temporary desktops created by the other cases.
+        dock = "ReportSpacesTests.testUnicornDocks"
+        tests("spaces", *base, "--filter", "ReportSpacesTests", "--skip", dock, CCS_TEST_REPORT_SPACES="1")
+        tests("dock", *base, "--filter", dock, CCS_TEST_REPORT_SPACES="1")
 
 
 def record(**fields):
@@ -100,14 +193,16 @@ def status():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["check", "bg", "status", "desktop", "worker"])
+    parser.add_argument("command", choices=["changed", "plan", "check", "bg", "status", "desktop", "screen", "benchmark", "worker"])
     command = parser.parse_args().command
     os.chdir(ROOT)
     OUT.mkdir(parents=True, exist_ok=True)
     if command in ("check", "desktop"):
-        subprocess.run([sys.executable, "scripts/test_release.py"], check=True)
-    if command == "desktop":
-        desktop()
+        offline()
+    if command in ("changed", "plan"):
+        changed(command == "plan")
+    elif command in ("desktop", "screen", "benchmark"):
+        desktop(command)
     elif command == "bg":
         background()
     elif command == "status":

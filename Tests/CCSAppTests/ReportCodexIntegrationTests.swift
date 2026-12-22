@@ -332,18 +332,30 @@ final class ReportCodexIntegrationTests: XCTestCase {
         XCTAssertEqual(probe.timeline.stops.filter { $0.kind == .prompt }.map(\.text), (1...8).map { "Review pass \($0)" })
         XCTAssertEqual(probe.timeline.stops.filter { $0.kind == .reply }.map(\.text), (1...8).map { "Report ready \($0)" })
         XCTAssertEqual(probe.timeline.stops.last?.kind, .live)
-        probe.timeline.toggleLog()
-        let log = try XCTUnwrap(probe.timeline.subviews.compactMap { $0 as? TerminalLog }.first)
-        let table = try XCTUnwrap(log.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSTableView)
-        XCTAssertFalse(probe.timeline.frame.intersects(resumed.frame))
-        XCTAssertTrue(waitUntil { table.numberOfRows == 16 })
-        table.selectRowIndexes([2], byExtendingSelection: false)
-        if mode == .folded {
-            XCTAssertTrue(probe.timeline.isReadingHistory)
-            XCTAssertEqual(probe.timeline.stops.filter { $0.row != nil && $0.kind != .live }.count, 0)
-        } else {
-            XCTAssertTrue(resumed.visibleRowsText(0..<3).joined().contains("Review pass 2"))
+        let original = resumed.frame
+        func jump(_ fraction: CGFloat) throws {
+            let strip = probe.timeline
+            let point = strip.convert(NSPoint(x: strip.bounds.maxX - 40, y: 48 + fraction * (strip.bounds.height - 74)), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let click = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: probeWindow.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                let hit = probeWindow.contentView?.hitTest(point)
+                guard hit === strip else { return XCTFail("The strip cannot receive the click") }
+                if type == .leftMouseDown { strip.mouseDown(with: click) }
+                else { strip.mouseUp(with: click) }
+            }
         }
+        func visible(_ text: String) -> Bool {
+            resumed.terminalContentSnapshot(region: .viewport)?.rows.contains { $0.text.contains(text) } == true
+        }
+        try jump(2.0 / 16)
+        guard waitForUI(timeout: 2, { visible("Review pass 2") }) else {
+            return XCTFail("No movement to pass 2 in \(mode). Key \(probeWindow.isKeyWindow), focus \(probeWindow.firstResponder === resumed), selected \(String(describing: probe.timeline.selected))")
+        }
+        XCTAssertEqual(resumed.frame, original)
+        XCTAssertTrue(probeWindow.firstResponder === resumed)
+        try jump(1)
+        XCTAssertTrue(waitForUI(timeout: 2) { visible("Report ready 8") })
     }
 
     private func verifyInlinePrompt(in probe: ReportEmbeddedTerminal, window probeWindow: NSWindow, capture: String?) throws {

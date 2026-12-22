@@ -35,7 +35,7 @@ public final class CodexProvider {
         var info = stat()
         return lstat(path, &info) == 0 || errno == EPERM || errno == EACCES
     }
-    private func client(allowMetadata: Bool = true) throws -> CodexConnection {
+    func client(allowMetadata: Bool = true) throws -> CodexConnection {
         if let connection {
             let defaultSocket = home.appendingPathComponent("app-server-control/app-server-control.sock").path
             if !connection.isShared && (socketMayExist(at: defaultSocket) || Date().timeIntervalSince(lastSharedProbe) >= 30) {
@@ -268,7 +268,11 @@ public final class CodexProvider {
         return "\(launch)\(remote)\(access) --cd \(shellQuote(session.cwd)) resume \(shellQuote(session.id))"
     }
     private func list(_ client: CodexConnection, archived: Bool, allSources: Bool) throws -> [[String: Any]] {
-        let sources = allSources ? ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"] : ["cli", "vscode", "appServer", "unknown"]
+        // Only include headless exec records from the dedicated Uni directory.
+        // Ordinary scripts and automation runs stay out of the session picker.
+        let uni = UniSessionVisibility(environment: environment)
+        var sources = allSources ? ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"] : ["cli", "vscode", "appServer", "unknown"]
+        if !allSources && FileManager.default.fileExists(atPath: uni.rootPath) { sources.append("exec") }
         var records = [[String: Any]](), cursor: String?, seen = Set<String>()
         let deadline = Date().addingTimeInterval(30)
         repeat {
@@ -277,7 +281,14 @@ public final class CodexProvider {
             if let cursor { params["cursor"] = cursor }
             let result = try client.request("thread/list", params)
             guard let page = result["data"] as? [[String: Any]] else { throw CCSError.message("Codex returned an invalid history list.") }
-            records += page
+            if allSources { records += page }
+            else {
+                records += page.filter { record in
+                    guard record["source"] as? String == "exec" else { return true }
+                    guard record["ephemeral"] as? Bool != true, let path = record["cwd"] as? String else { return false }
+                    return uni.ownsDirectory(path)
+                }
+            }
             if let next = result["nextCursor"], !(next is NSNull) {
                 guard let next = next as? String, !next.isEmpty, seen.insert(next).inserted else { throw CCSError.message("Codex returned an invalid history cursor.") }
                 cursor = next

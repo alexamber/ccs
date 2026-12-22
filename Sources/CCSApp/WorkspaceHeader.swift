@@ -44,6 +44,20 @@ final class WorkspaceTitleButton: PlainButton {
         return menu
     }
 
+    override var intrinsicContentSize: NSSize {
+        var size = super.intrinsicContentSize
+        if imagePosition == .imageLeading { size.width += 10 }
+        return size
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered && isEnabled && imagePosition == .imageLeading {
+            NSColor.labelColor.withAlphaComponent(0.08).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        }
+        super.draw(dirtyRect)
+    }
+
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func mouseDown(with event: NSEvent) {
@@ -74,21 +88,15 @@ final class WorkspaceHeader: NSStackView {
         artifact.title = "Files"
         artifact.setAccessibilityLabel("Files")
         artifact.image = NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+        artifact.symbolConfiguration = .init(paletteColors: [.systemGray])
         session.title = "Sessions"
         session.identifier = .init("pane.sessions")
         session.setAccessibilityLabel("Sessions")
         session.image = NSImage(systemSymbolName: "list.bullet.rectangle", accessibilityDescription: nil)
 
         func addName(_ button: PlainButton, minimum: CGFloat, maximum: CGFloat, compression: Float) {
-            if !arrangedSubviews.isEmpty {
-                let divider = NSBox()
-                divider.boxType = .separator
-                divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
-                divider.alphaValue = 0.65
-                divider.heightAnchor.constraint(equalToConstant: 12).isActive = true
-                addArrangedSubview(divider)
-            }
             button.imagePosition = .imageLeading
+            button.imageHugsTitle = true
             button.cell?.lineBreakMode = .byTruncatingMiddle
             button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
             button.setContentCompressionResistancePriority(.init(rawValue: compression), for: .horizontal)
@@ -98,17 +106,25 @@ final class WorkspaceHeader: NSStackView {
             addArrangedSubview(button)
         }
         addName(topic, minimum: 58, maximum: 210, compression: 252)
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        divider.alphaValue = 0.65
+        divider.heightAnchor.constraint(equalToConstant: 12).isActive = true
+        addArrangedSubview(divider)
         addName(artifact, minimum: 84, maximum: 290, compression: 251)
         previewToggle.identifier = .init("pane.document")
         previewToggle.widthAnchor.constraint(equalToConstant: 26).isActive = true
         previewToggle.heightAnchor.constraint(equalToConstant: 26).isActive = true
         addArrangedSubview(previewToggle)
         setCustomSpacing(3, after: artifact)
+
+        // Keep the session next to the unicorn when it docks at the trailing edge.
+        addArrangedSubview(NSView())
         addName(session, minimum: 76, maximum: 380, compression: 250)
         // Leave room for the session name when all three labels are long.
         topic.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.19).isActive = true
         artifact.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.26).isActive = true
-        addArrangedSubview(NSView())
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -130,7 +146,7 @@ final class WorkspaceHeader: NSStackView {
             button.toolTip = [action, path, help].compactMap { $0 }.joined(separator: "\n")
             button.setAccessibilityHelp(button.toolTip)
             button.setAccessibilityExpanded(open)
-            button.restingTint = open ? .controlAccentColor : .secondaryLabelColor
+            button.restingTint = open ? .labelColor : .secondaryLabelColor
         }
         if previewToggle.isHidden != (document == nil) {
             previewToggle.isHidden = document == nil
@@ -152,7 +168,7 @@ final class WorkspaceHeader: NSStackView {
         session.isEnabled = !starting
         session.setAccessibilityExpanded(open)
         session.setAccessibilityLabel(starting ? label : title.map { "Sessions, " + $0 } ?? label)
-        session.restingTint = open ? .controlAccentColor : .secondaryLabelColor
+        session.restingTint = open ? .labelColor : .secondaryLabelColor
         let action = open ? (canHide ? "Hide Sessions (⌘K)" : "Search Sessions") : "Show Sessions (⌘K)"
         let help = [starting ? "Opening a session…" : action, title, status?.title, "Right-click for session actions"]
             .compactMap { $0 }.joined(separator: "\n")

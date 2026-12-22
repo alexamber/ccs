@@ -1,5 +1,21 @@
 # Workspace performance review
 
+## Current checks
+
+Use an unlocked Mac and let the test windows stay in front. Discard interrupted runs, including unexpected changes of focus or Space. Close unrelated animations and avoid concurrent builds or screen capture during timing runs.
+
+- `bash scripts/dev.sh screen` checks behavior. The windowed list receives 30 wheel events with 200 saved sessions and one live session. It must scroll both ways, preserve selection and apply a deferred refresh. For each renderer and window mode, the test sends two keys to a local echo process. Each key must produce an echo and a redraw. Opening and closing Sessions must preserve the process and restore focus. The Metal worker check also opens Sessions while the frame lock is held. Separate tests exercise Spaces and the dock.
+- `bash scripts/dev.sh benchmark` measures both window modes with the default renderer and Core Graphics. It runs the native list trial once per mode with 5,000 saved sessions and 180 wheel events. Each terminal trial measures 32 echo keystrokes, then scrolls a separate terminal with 120 wheel events per configuration, with Sessions open and closed. See `build/checks/benchmark-picker.log` and `build/checks/benchmark-picker-cg.log`.
+
+In the Metal benchmark, the first key follows three seconds of idle. All 32 keys in each mode need a presentation timestamp for a draw started after the echo. Compare the first key separately from the median, p95 and maximum. A frame callback reports GPU completion or Core Graphics drawing. A Metal presentation timestamp estimates when the glyph appeared. None of these checks reads the pixels on the display.
+
+## Visual checks
+
+- **Live resize.** Put a bright preview beside a dark terminal with visible text. Drag the Files and Sessions dividers back and forth through wide and narrow layouts, including past the timeline control. Inspect the edges while the pointer is moving. Look for stale strips, duplicated text or overlapping controls. If needed, review individual frames recorded mid-drag in a separate run. A clean frame after release can hide a transient defect.
+- **Typing after idle.** On the affected display, compare a normal window with native full screen. Pause for at least three seconds, type one key and watch for the first glyph. Then type continuously and scroll with the trackpad. Repeat after another pause. Record the Mac, display, refresh setting and whether the first key or sustained input stalled. A running refresh panel alone cannot confirm smooth output.
+
+The measurements below are historical. Compare builds using the same display, workload and renderer.
+
 ## Full-screen refresh in 2.0.0 build 31
 
 On the affected 16-inch M4 Pro, a separate animated surface repeatedly stopped the stutter while a refresh request alone did not. Build 31 uses a 2-point, nearly transparent, nonactivating panel in the corner of the workspace display. Its display link changes only a layer color. The terminal still draws on demand.
@@ -15,15 +31,7 @@ Build 30 requested up to 120 Hz on the terminal frame driver on adaptive full-sc
 * Resetting an already visible cursor skips a redundant repaint. The first complete output batch after input can request a frame immediately. A synchronized redraw spanning multiple reads keeps that request until the update ends.
 * The Metal worker waits for a drawable before taking the terminal snapshot. Typing and scrolling can continue during the wait and affect the first frame after it. The blocked-drawable test checks that snapshot with a real PTY.
 
-### Measuring delivery
-
-Run this opt-in check in an unlocked desktop session. Leave the test window in front throughout. Turn off any refresh helper or other continuous animation before measuring.
-
-```sh
-CCS_TEST_REPORT_SPACES=1 CCS_BENCHMARK=1 swift test -c release --filter WorkspacePerformanceTests.testWorkspaceInFullScreen
-```
-
-The test uses 32 local echo keystrokes in each mode, including the first after three seconds of idle. It reports dispatch, parsed echo, GPU completion and the first reported Metal presentation for a draw that began after the echo. Presentation is a proxy for seeing the glyph. The test does not inspect screen pixels. Check the sample count alongside p95. Missing timestamps are excluded, and a missing first-key sample is printed as `-1`. Discard runs where the Space or foreground app changed unexpectedly. Session-list times measure AppKit event processing only.
+### Historical delivery measurements
 
 One paired release-mode run on the 14-inch M1 Pro running macOS 27.0.1 used the same built-in adaptive display, a local echo process and 5,000 synthetic sessions. Both versions recorded all 32 presentation timestamps in each mode. The test was in front at each one-second focus check.
 
@@ -40,13 +48,7 @@ Windowed presentation p95 was 37.0 ms before and 27.3 ms in the preview. The cha
 
 The terminal requests up to 120 Hz during full-screen interaction on adaptive displays. Its display link pauses when idle or obscured. The Metal worker waits for a drawable before it reads the grid, so keystrokes and scroll events during that wait can appear in the next frame. The first complete output batch after input can request an immediate frame, including when a synchronized update spans multiple PTY reads.
 
-Run on an unlocked desktop, with the temporary workspace in front throughout.
-
-```sh
-CCS_TEST_REPORT_SPACES=1 CCS_BENCHMARK=1 CCS_DISABLE_METAL=0 swift test -c release --arch arm64 --filter WorkspacePerformanceTests.testWorkspaceInFullScreen
-```
-
-The test dispatches 32 keystrokes to a local echo process in each window mode. It measures the first reported Metal presentation of a draw started after the echo. This approximates when a glyph appears. A separate local terminal receives 120 pixel wheel events through the workspace window. With Sessions open, four activity snapshots update a list of 5,000 saved sessions during that scroll.
+The Metal trial measured 32 keystrokes in each mode. With Sessions open, four activity snapshots updated the 5,000-session list during a 120-event terminal scroll.
 
 ### Full screen on a 14-inch M1 Pro
 
@@ -66,8 +68,6 @@ The follow-up profile from the 16-inch M4 Pro attributed much of build 28’s ma
 Build 29 selects Metal once, when a terminal first appears. It keeps the same surface through full-screen transitions and keeps the build 27 input lock fix. Core Graphics is available when Metal setup fails or when launching with `CCS_DISABLE_METAL=1`. The two renderers still share transcript colors.
 
 Opening ⌘K used to detach the terminal. Detaching waits for the render worker to release its frame lock, which it can hold while acquiring a drawable. The chooser keeps the terminal mounted, preserving the process and its render loop. The terminal resizes beside the chooser in wide workspaces and above it in narrower ones. Both views stay mounted when the split changes direction. The document and sidebar remain available in either layout. Switching to a different session still releases the old pane. Session lookups use an index built per history snapshot. The chooser reuses formatted saved rows when a running session changes and no saved row is affected.
-
-Run `python3 scripts/checks.py desktop` in a graphical macOS session. The checks exercise both renderers in separate processes, use a local echo terminal, scroll 5,000 synthetic saved sessions during activity updates, and open the chooser while a worker holds the same lock as an in-flight Metal frame. The test verifies focus, content, process and render-loop identity after returning. No account or real conversation is needed for the benchmark.
 
 ### Measurements on the affected Mac
 
@@ -102,7 +102,7 @@ On the affected 16-inch M4 Pro, the build 26 profile showed the Metal render thr
 
 Build 27 kept cursor blink updates independent of the renderer lock and acquired the drawable outside that lock. Its fallback needed three waits of at least 32 ms in four seconds. A full-screen display can miss several 120 Hz refreshes on shorter stalls without meeting this threshold. Users still reported lag in both the terminal and ⌘K.
 
-Build 28 switches to Core Graphics before entering full screen and when attaching another terminal there. Leaving full screen or cancelling the transition restores Metal when available. Both renderers use the same transcript colors. The blocked-drawable test still exercises the windowed input path. The full-screen test now changes sessions via ⌘K, repeats the transition, checks the process identity and sends 32 keystrokes to a local echo process in each mode.
+Build 28 switched to Core Graphics before entering full screen and when attaching another terminal there. Leaving full screen or cancelling the transition restored Metal when available. Both renderers used the same transcript colors. The full-screen trial changed sessions via ⌘K, repeated the transition, checked process identity and sent 32 keystrokes to a local echo process in each mode.
 
 | Mode | Key dispatch p95 | PTY echo p95 | Frame callback p95 |
 | --- | ---: | ---: | ---: |
@@ -128,18 +128,12 @@ The app’s physical footprint was about 340 MiB, with a reported peak of 516 Mi
 
 ## Changes and measurements
 
-The release benchmark runs three batches per operation. The table shows median batch time divided by the number of refreshes. The before and after runs used the same fixture on the same Mac.
+The historical benchmark ran three batches per operation. The table shows median batch time divided by the number of refreshes. The before and after runs used the same fixture on the same Mac.
 
 | Operation | Before | After | Reduction |
 | --- | ---: | ---: | ---: |
 | Refresh an unchanged 2,000-session chooser | 60.32 ms | 9.78 ms | 84% |
 | Refresh styling on a 1,500 × 900 point terminal | 0.453 ms | 0.322 ms | 29% |
-
-These refresh timings are historical. The live scroll check below exercises both renderers in a graphical macOS session.
-
-```sh
-CCS_BENCHMARK=1 swift test -c release --filter WorkspacePerformanceTests.testScrollResponsiveness
-```
 
 - **Chooser.** Read the home directory and enabled providers once per pass. Use a set of running conversation IDs to join embedded sessions to history. Reuse row storage.
 - **Terminal.** Inspect the first nonblank cell before constructing line text. Only bullet lines need the full text for classification. Preserve dimming layers when only ordinary spans changed.
@@ -153,7 +147,7 @@ A follow-up seven-second sample during active scrolling found 706 of 928 main-th
 
 A synthetic transcript on a built-in 120 Hz display showed three backdrop filters in the full-screen baseline and zero in the direct-color prototype. Metal display-link callbacks stayed near 8.3 ms in both cases. This checks callback timing and layer removal. It does not establish a frame-rate improvement on the affected 16-inch Mac.
 
-The scroll fixture generates 1,040 lines and requests 120 scroll steps at 120 Hz in a 1,400 × 850 point window. These results come from one Apple Silicon Mac with an active desktop.
+The former scroll fixture generated 1,040 lines and requested 120 scroll steps at 120 Hz in a 1,400 × 850 point window. These results come from one Apple Silicon Mac with an active desktop.
 
 | Build and renderer | Elapsed | Process CPU time | 95th percentile between callbacks | Draws |
 | --- | ---: | ---: | ---: | ---: |
@@ -162,23 +156,13 @@ The scroll fixture generates 1,040 lines and requests 120 scroll steps at 120 Hz
 | Optimized, Core Graphics | 1.017 s | 0.624 s | 8.55 ms | 119 |
 | Optimized, Metal | 1.001 s | 0.359 s | 8.36 ms | 118 |
 
-Both optimized renderers sustained the requested input rate. Metal used about 43% less process CPU time in this run. Timer intervals measure how promptly AppKit handles the next input. They do not measure display frame rate, GPU cost or keyboard latency. Run the benchmark with the display awake and an unlocked desktop. A zero-draw run provides no rendering measurement.
+Both optimized renderers sustained the requested input rate. Metal used about 43% less process CPU time in this run. Timer intervals measure how promptly AppKit handles the next input. They do not measure display frame rate, GPU cost or keyboard latency.
 
-The chooser now compares the complete ordered row data before rebuilding unchanged results. The latest optimized medians across three batches were 1.98 ms per unchanged 2,000-session update and 0.337 ms per styling refresh. The release suite now checks that unchanged cells are reused and that scrolling defers refresh until idle.
+The chooser now compares the complete ordered row data before rebuilding unchanged results. The optimized medians across three batches in this run were 1.98 ms per unchanged 2,000-session update and 0.337 ms per styling refresh. The release suite now checks that unchanged cells are reused and that scrolling defers refresh until idle.
 
 ## Full-screen session picker
 
-Run the following on an unlocked desktop. The test opens a temporary window and enters and exits full screen.
-
-```sh
-CCS_TEST_REPORT_SPACES=1 swift test -c release --filter WorkspacePerformanceTests.testWorkspaceInFullScreen
-```
-
-The default pass opens a real workspace with 5,000 synthetic saved Claude sessions and one interactive session. It sends 180 pixel wheel events through the window, first down and then up, in each window mode. A history snapshot changes the live status every 20 events. The test checks that the viewport moves both ways, selection survives, and a pending refresh runs after the final wheel event even when there is no gesture-end event.
-
-The second pass with `CCS_DISABLE_METAL=1` starts with a live terminal. The native table has no renderer dependency, so the first pass covers it once per window mode. Both passes check typing, resizing, opening Sessions and restoring focus. The dedicated Spaces test verifies the floating launcher and dock.
-
-The 2.1 test called `scrollRowToVisible` on a standalone table. Its 9.4 ms full-screen result covered row jumps and synchronous display requests. It missed the wheel event path, Space transitions in the workspace, and work between requests. The current test reports synchronous event time, intervals including the event loop, and process CPU time. These measurements exclude provider calls, physical trackpad input and display scanout. They cannot establish the frame rate on another Mac.
+The 2.1 test called `scrollRowToVisible` on a standalone table. Its 9.4 ms full-screen result covered row jumps and synchronous display requests. It missed the wheel event path, Space transitions in the workspace, and work between requests. The opt-in benchmark reports synchronous event time, intervals including the event loop, and process CPU time. These measurements exclude provider calls, physical trackpad input and display scanout. They cannot establish the frame rate on another Mac.
 
 CCS leaves wheel handling to AppKit. The session table uses native responsive scrolling and fixed-height rows with a single drawing layer for their labels and controls. A wheel event over the session list or terminal delays background updates to the list until 120 ms after the last event. Typing in the adjacent terminal extends the same deadline. Live gestures also wait for AppKit's end notification. Filtering and explicit selections remain available during that interval.
 
@@ -193,7 +177,7 @@ One optimized 2.0.1 run on Apple Silicon produced the following results. Each mo
 
 The workspace key monitor still handles focus recovery and comment submission. Ordinary typing uses the last scroll callback to decide whether to return to the prompt, avoiding synchronous scroll queries against the terminal parser. Embedded Codex starts with `-c disable_paste_burst=true`. The client can echo individual characters without waiting for a possible paste. Explicit bracketed paste remains available. This setting applies only to CCS-launched embedded clients.
 
-The terminal renders output as it arrives. CCS delays its extra viewport snapshot, prompt alignment and styling until a 100 ms pause, with a 240 ms deadline during continuous input. The scheduling timer and a busy main thread can add time beyond that deadline.
+The terminal renders output as it arrives. After a parsed output batch, CCS checks the previous prompt row. When its glyph moves, the cursor changes rows or the live grid scrolls, CCS realigns the prompt immediately. Ordinary edits on the same row still coalesce full viewport snapshots until a 100 ms pause, with a 240 ms deadline during continuous input.
 
 Run the offline Codex fixture with a visible macOS desktop. The second command reuses the optimized build.
 

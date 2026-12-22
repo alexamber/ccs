@@ -44,10 +44,10 @@ If an upload stops, rerun publish with the same commit and artifacts. It can sup
 
 ## Workspace checks
 
-- For timeline changes use `bash scripts/dev.sh timeline`. Use `rerun` for an unchanged binary. Use `bash scripts/dev.sh workspace` for terminal, focus, history, file review and navigation changes. `bash scripts/dev.sh app` builds a host-only debug app for UI iteration.
-- `bash scripts/dev.sh bg` starts low-priority tests in a detached process. It covers the core, artifact and file search, notification queue, timeline history, workspace session history, session catalog and offline release checks. It limits SwiftPM to four jobs. `bash scripts/dev.sh status` reports progress or the final exit code. Logs stay in `build/checks/`. Starting it twice while running leaves the first run in place.
-- `bash scripts/dev.sh desktop` builds once and reports elapsed time per stage. The ordinary suite runs the offline Codex fixture once. The desktop stages cover the native session list once, typing and scrolling with both renderers, and macOS Spaces. Each stage must run at least one test successfully. It can take focus. Inspect skips, particularly Accessibility-dependent desktop switching. Run it on an unlocked desktop before manual packaging. Compare the full-screen Metal and Core Graphics runs in `build/checks/picker.log` and `build/checks/picker-cg.log`. Collect screenshots in a separate run so capture work does not affect timing.
-- For a manual baseline, run `swift test -c release` on an unlocked desktop. Set `CCS_TEST_REPORT_CODEX` to an absolute Codex CLI path to include the offline integration fixture. Run the [scroll benchmarks](workspace-performance.md) separately from other CPU-intensive builds. Run the opt-in Spaces tests separately as described below.
+- Preview checks for uncommitted work with `bash scripts/dev.sh plan`. Run them with `bash scripts/dev.sh`. See [testing rules](testing.md) for narrower checks and background runs.
+- For manual packaging, run `bash scripts/dev.sh desktop` once on an unlocked Mac. Automated release preparation already includes this step. The command runs offline script checks and the regular suite with the offline Codex fixture, then reuses the release build for the screen checks.
+- Use `bash scripts/dev.sh screen` alone to investigate desktop behavior. It checks the session list once, exercises a live terminal with the default and fallback renderers, then runs the Spaces and dock checks in separate processes. Leave the test windows in front. Discard a run interrupted by an unexpected focus or Space change. Review failures and skips in `build/checks/`.
+- Use `bash scripts/dev.sh benchmark` separately for [typing and scrolling measurements](workspace-performance.md). Check [live resizing and the first key after idle](workspace-performance.md#visual-checks) on the affected display. Collect any screenshots separately from timing runs.
 - Test an upgrade from 1.7.1 with Automatic and with Apple Terminal selected. Check that picker launches use the expected destination and that existing tabs remain discoverable. Close one session with ⌘W and a different window with ⇧⌘W. Quit and reopen. Only the latter should restore. Verify ⇧⌘T recovers the first.
 - Resize a short and a long conversation. Check the last status line, typing after scroll, timeline jumps and return to live output. Repeat with `CCS_DISABLE_METAL=1` for the fallback renderer. Select a source passage, add a comment, jump back from the list and check the next prompt in a disposable session.
 - A full package starts in a fresh bundle. Check both architecture slices, the bundled CLI version, SwiftTerm and Sparkle licenses, DMG integrity and archive hashes. Exercise an Intel Mac before declaring Intel runtime compatibility verified. Keep the public cask and download link on the last published version until the signed artifacts are available.
@@ -81,9 +81,10 @@ bash scripts/make-cask.sh
 ```
 
 The script builds both architectures, generates the icon, signs the nested CLI
-and app with hardened runtime and the Apple-events entitlement, submits the app
-to notarization, staples its ticket, builds and signs the DMG, and notarizes and
-staples the DMG. The ZIP contains the already-stapled app. SHA-256 checksums are
+and app with hardened runtime and the Apple-events entitlement. Only the app
+receives the audio input entitlement for voice in embedded terminals. The script
+checks the microphone usage description and entitlement, notarizes and staples
+the app, then builds, signs, notarizes and staples the DMG. The ZIP contains the already-stapled app. SHA-256 checksums are
 written alongside the artifacts in `dist/`. Sparkle also signs the final ZIP and
 generates the signed `dist/appcast.xml` for the same build. Increment both the
 marketing version and the integer `CFBundleVersion` before each public release.
@@ -138,10 +139,11 @@ Claude/Codex versions and build number. Avoid testing with unsaved work at risk.
 2. **Terminal context and hover.** Enable Show unicorn, then switch tabs with
    Terminal's own shortcuts and by clicking. Pass: the icon stays compact until
    hovered. Hover reveals the selected conversation without taking keyboard focus;
-   leaving collapses it. Right-clicking opens the correct folder's files, which remain
-   open when the pointer leaves. On a plain shell tab or outside Terminal, hover
-   shows no name. A single click opens active
-   sessions from any app. Tab changes and desktop returns never announce names.
+   leaving collapses it. Right-click and choose **Session Files…** to open the
+   active session’s files. On a plain shell tab or outside Terminal, hover
+   shows no name. Click the unicorn or menu bar icon to toggle Search. Double-click
+   to focus the first active session in the Option-Tab list. With no active
+   sessions, check that a double-click opens Search.
 3. **Identity edge cases.** Rename a Codex tab, then separately change conversations
    inside a running Codex client. Pass: CCS either identifies the current
    conversation correctly or shows “Codex tab · Conversation unconfirmed” in
@@ -183,8 +185,8 @@ Claude/Codex versions and build number. Avoid testing with unsaved work at risk.
    older session outside the selected date range. Pass: global files respect the
    provider filter, show their folders, and open with Return/Right/Down as appropriate.
    ⌘F returns to search; clearing it restores the selected folder. Filter the
-   active-session menu by topic/status and verify Escape clears first,
-   then closes. Late results must not move a file row under the pointer.
+   active-session menu by topic/status and verify Escape closes the list.
+   Late results must not move a file row under the pointer.
 8. **First-run account.** In a fresh macOS user account with one supported provider
    installed, install and start CCS. Pass: provider detection, default shortcuts,
    optional popup/login settings, first permission request, and CLI installation
@@ -229,8 +231,22 @@ Claude/Codex versions and build number. Avoid testing with unsaved work at risk.
     path of the Codex executable and run `swift test --filter ReportCodexIntegrationTests`.
     This starts a temporary local server with an offline test provider.
     Exercise both **Codex transcript** choices. In **Fold commands**, check
-    scrolling and saved messages in the inline reader. In **Scrollback**,
-    check direct jumps to retained rows and prompt alignment after a resize.
+    milestone previews and in-place scrolling. In **Scrollback**, check direct
+    jumps to retained rows and prompt alignment after a resize. Resize Sessions,
+    start a new session, then switch back. The preferred pane size should hold.
+12. **Ask Uni.** Use disposable text and a test account. Compare Option-Space
+    with Option-Shift-Space from another app and an embedded terminal. Review
+    the attachment before submitting. Check paste with Accessibility denied,
+    the region shortcut with Screen Recording denied, and recovery after granting
+    access. Permission prompts must stay visible. A search must never send a
+    question or issue Copy. Leave automatic Google Docs copying disabled.
+    Test a quick edit, a typed follow-up and a temporary question. Verify
+    the saved conversation appears once under All and Asks, and that Temporary
+    writes no Uni archive entry. Move a selection with Web off to an existing
+    conversation and confirm public search stays off. For each configured
+    provider, check a read-only tool, interrupt a request, and resume a saved
+    session. With only an Ask running, choose Quit and then Keep CCS Open.
+    Confirm the request continues.
 
 Cases 3, 5 and 6 are particularly important: unit tests do not prove live provider
 identity, macOS Space behavior, or real privacy-permission recovery.

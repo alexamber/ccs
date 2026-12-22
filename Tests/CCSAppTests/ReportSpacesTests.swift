@@ -1,10 +1,16 @@
 import AppKit
 import CCSCore
 import XCTest
+import os
 @testable import CCSApp
 
 final class ReportSpacesTests: XCTestCase {
-    func testDockedUniTogglesSessionsWithoutOpeningTheFloatingOverview() throws {
+    private func sessionPane(in window: NSWindow) throws -> WorkspaceSessionPane {
+        let divider = try XCTUnwrap(window.contentView?.subviews.compactMap { $0 as? ReportDivider }.first)
+        return try XCTUnwrap(divider.subviews.compactMap { $0 as? WorkspaceSessionPane }.first)
+    }
+
+    func testDockedUniWithoutPaletteTogglesSessionsWithoutOpeningTheFloatingOverview() throws {
         _ = NSApplication.shared
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let engine = Engine(environment: { ["HOME": home.path, "PATH": ""] }, makeService: { env in
@@ -13,8 +19,7 @@ final class ReportSpacesTests: XCTestCase {
         })
         let desk = ReportDesk(engine: engine)
         let window = try XCTUnwrap(desk.header.window)
-        let divider = try XCTUnwrap(window.contentView?.subviews.compactMap { $0 as? ReportDivider }.first)
-        let pane = try XCTUnwrap(divider.subviews.compactMap { $0 as? WorkspaceSessionPane }.first)
+        let pane = try sessionPane(in: window)
         let popup = TerminalSessionPopup()
         var menus = 0
         popup.onShowSessions = { _ in menus += 1 }
@@ -23,7 +28,7 @@ final class ReportSpacesTests: XCTestCase {
         let button = try XCTUnwrap(desk.header.arrangedSubviews.last as? NSButton)
         let action = try XCTUnwrap(button.action)
         popup.setUpdateCount(1)
-        XCTAssertTrue(button.toolTip?.contains("1 unread") == true)
+        XCTAssertTrue(button.toolTip?.contains("1 session update") == true)
         XCTAssertTrue(button.toolTip?.contains("⌘K") == true)
         XCTAssertFalse(pane.hasChooser)
         XCTAssertTrue(NSApp.sendAction(action, to: button.target, from: button))
@@ -50,24 +55,14 @@ final class ReportSpacesTests: XCTestCase {
             NSApp.mainMenu = priorMenu
             NSApp.setActivationPolicy(priorPolicy)
         }
-        func pump(_ timeout: TimeInterval = 3, until condition: () -> Bool) -> Bool {
-            let deadline = Date().addingTimeInterval(timeout)
-            while !condition() && Date() < deadline {
-                if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.03), inMode: .default, dequeue: true) {
-                    NSApp.sendEvent(event)
-                }
-            }
-            return condition()
-        }
-        func assertMenuOwnership(file: StaticString = #filePath, line: UInt = #line) {
+        func ownsMenuBar() -> Bool {
             var since = Date()
-            XCTAssertTrue(pump {
+            return waitUntil(timeout: 3) {
                 if !NSApp.isActive || NSWorkspace.shared.menuBarOwningApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                     since = Date()
                 }
                 return Date().timeIntervalSince(since) >= 0.3
-            },
-                          "The workspace should own the macOS menu bar", file: file, line: line)
+            }
         }
         let screen = try XCTUnwrap(NSScreen.main)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -85,26 +80,28 @@ final class ReportSpacesTests: XCTestCase {
         }
         registry.onWorkspacePresenceChange = AppDelegate.setWorkspacePresentation
         let popup = TerminalSessionPopup()
-        let overview = SessionOverview()
+        popup.onShowSessions = { _ in XCTFail("Docked click opened the floating overview") }
+        popup.onQuickFocus = { XCTFail("Docked click switched sessions") }
         let desktop = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 440, height: 330),
                                styleMask: [.titled, .closable], backing: .buffered, defer: false)
         desktop.isReleasedWhenClosed = false
+        defer {
+            popup.configureFloating(enabled: false, allSpaces: true)
+            registry.desk?.header.window?.close()
+            _ = registry.prepareForTermination {}
+            desktop.close()
+        }
         desktop.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        XCTAssertTrue(pump { desktop.isMainWindow && NSApp.isActive })
+        guard waitUntil({ desktop.isMainWindow && NSApp.isActive }) else {
+            return XCTFail("Could not activate the test desktop")
+        }
         popup.configureFloating(enabled: true, allSpaces: true)
         popup.moveAnchor(to: NSPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
         let original = popup.panel.frame
         XCTAssertTrue(popup.panel.isVisible)
         registry.openWorkspace(on: screen)
         let desk = try XCTUnwrap(desks.first)
-        overview.onClose = { [weak popup] in popup?.sessionOverviewClosed() }
-        defer {
-            overview.close()
-            popup.configureFloating(enabled: false, allSpaces: true)
-            _ = desk.prepareForTermination {}
-            desktop.close()
-        }
         let session = ReportRunningSession(key: "codex:sample", title: "Workspace", folder: folder.path, provider: "codex", report: nil)
         XCTAssertTrue(desk.sessions.reserve(session.key))
         try desk.sessions.start(session, command: """
@@ -119,59 +116,26 @@ final class ReportSpacesTests: XCTestCase {
             NSApp.windows.compactMap { $0 as? FullScreenRefreshPanel }.first { $0.isVisible }
         }
         XCTAssertNil(activeRefreshPanel())
-        XCTAssertTrue(pump { window.isMainWindow && window.isKeyWindow })
+        guard waitUntil({ window.isMainWindow && window.isKeyWindow && !popup.panel.isVisible }), ownsMenuBar() else {
+            return XCTFail("Workspace did not activate and dock the launcher")
+        }
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
-        assertMenuOwnership()
         XCTAssertNotNil(NSApp.mainMenu?.item(withTitle: "Window"))
         XCTAssertFalse(window.styleMask.contains(.fullScreen))
-        XCTAssertTrue(pump { !popup.panel.isVisible })
         let button = try XCTUnwrap(desk.header.arrangedSubviews.last as? NSButton)
         XCTAssertEqual(button.accessibilityLabel(), "Toggle Sessions pane")
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_DOCK_CAPTURE"] {
             captureWindow(window, to: path + ".windowed.png")
         }
-        var focused: String?
-        let snapshot = TerminalActivitySnapshot(context: TerminalSwitchContext(targets: [session.target], currentKey: nil))
-        popup.onShowSessions = { anchor in
-            if overview.isShown { overview.close() }
-            else { overview.show(anchor: anchor, cached: snapshot) }
+        func docked() -> Bool {
+            window.isOnActiveSpace && window.isKeyWindow && button.window === window && !popup.panel.isVisible
         }
-        popup.onQuickFocus = { overview.openFirst() }
-        overview.onSelect = { target, _ in focused = target.key }
-        func click(_ count: Int) throws {
-            let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
-            func event(_ type: NSEvent.EventType) throws -> NSEvent {
-                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: count, clickCount: count, pressure: 1))
-            }
-            NSApp.postEvent(try event(.leftMouseUp), atStart: true)
-            NSApp.sendEvent(try event(.leftMouseDown))
+        guard transition(window, toFullScreen: true, until: docked), ownsMenuBar() else {
+            return XCTFail("Dock missing. Active \(NSApp.isActive), main \(NSApp.mainWindow === window), full screen \(window.styleMask.contains(.fullScreen)), on current Space \(window.isOnActiveSpace)")
         }
-        window.contentView?.layoutSubtreeIfNeeded()
-        try click(1)
-        XCTAssertTrue(pump { desk.header.session.toolTip?.hasPrefix("Hide Sessions") == true })
-        XCTAssertFalse(overview.isShown)
-        XCTAssertTrue(desk.displayedSession === session)
-        try click(2)
-        XCTAssertTrue(pump { desk.header.session.toolTip?.hasPrefix("Show Sessions") == true })
-        XCTAssertFalse(overview.isShown)
-        XCTAssertNil(focused)
-        XCTAssertTrue(pump { window.isKeyWindow })
-        let count = desk.header.arrangedSubviews.count
-        var entered = false
-        let observer = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification,
-            object: window, queue: .main) { _ in entered = true }
-        defer { NotificationCenter.default.removeObserver(observer) }
-        window.toggleFullScreen(nil)
-        guard pump(8, until: { entered && !popup.panel.isVisible && button.window === window }) else {
-            XCTFail("Dock missing. Active \(NSApp.isActive), main \(NSApp.mainWindow === window), full screen \(window.styleMask.contains(.fullScreen)), on current Space \(window.isOnActiveSpace)")
-            return
-        }
-        XCTAssertEqual(desk.header.arrangedSubviews.count, count)
         let adaptive = screen.maximumFramesPerSecond > 60 && screen.minimumRefreshInterval < screen.maximumRefreshInterval
         if adaptive {
-            guard pump(2, until: { activeRefreshPanel() != nil }), let panel = activeRefreshPanel() else {
+            guard waitUntil({ activeRefreshPanel() != nil }), let panel = activeRefreshPanel() else {
                 XCTFail("Missing refresh panel. Key \(window.isKeyWindow), active \(NSApp.isActive), Space \(window.isOnActiveSpace), visible \(window.occlusionState.contains(.visible)), panels \(NSApp.windows.compactMap { $0 as? FullScreenRefreshPanel }.count)")
                 return
             }
@@ -180,11 +144,8 @@ final class ReportSpacesTests: XCTestCase {
             XCTAssertEqual(panel.frame.size, NSSize(width: 2, height: 2))
             let layer = try XCTUnwrap(panel.contentView?.layer)
             let initial = try XCTUnwrap(layer.backgroundColor)
-            XCTAssertTrue(pump(1) { layer.backgroundColor != initial })
+            XCTAssertTrue(waitUntil(timeout: 1) { layer.backgroundColor != initial })
         }
-        XCTAssertEqual(button.imageScaling, .scaleProportionallyUpOrDown)
-        XCTAssertGreaterThanOrEqual(button.image?.size.height ?? 0, 26)
-        assertMenuOwnership()
         XCTAssertFalse(NSApp.currentSystemPresentationOptions.contains(.hideMenuBar))
         popup.contextEnded(.tabChanged)
         popup.show(try XCTUnwrap(session.target.session), tab: session.target.tab)
@@ -193,59 +154,53 @@ final class ReportSpacesTests: XCTestCase {
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_DOCK_CAPTURE"] {
             captureWindow(window, to: path)
         }
-        XCTAssertTrue(popup.canShowNotification)
+        let pane = try sessionPane(in: window)
+        XCTAssertFalse(pane.hasChooser)
         popup.notify(SessionUpdate(target: session.target, kind: .finished), bubble: true, wiggle: false, sound: false)
-        XCTAssertTrue(popup.speech.panel.parent === window)
-        try click(1)
-        XCTAssertTrue(pump { desk.header.session.toolTip?.hasPrefix("Hide Sessions") == true })
-        XCTAssertFalse(overview.isShown)
-        XCTAssertTrue(desk.displayedSession === session)
-        XCTAssertFalse(popup.panel.isVisible)
+        XCTAssertTrue(popup.speech.panel.parent === window && popup.speech.panel.isVisible)
+
+        // Exercise the real full-screen title bar. Sending the action directly
+        // would miss a button covered by another view or a draggable region.
+        window.contentView?.layoutSubtreeIfNeeded()
+        let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        guard docked(), window.contentView?.hitTest(point) === button else {
+            return XCTFail("The docked launcher cannot receive the full-screen click")
+        }
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let down = try event(.leftMouseDown)
+        NSApp.postEvent(try event(.leftMouseUp), atStart: true)
+        NSApp.sendEvent(down)
+        guard pane.hasChooser && desk.displayedSession === session else {
+            return XCTFail("Docked click failed to open Sessions alongside the live terminal")
+        }
         XCTAssertFalse(popup.speech.panel.isVisible)
-        try click(2)
-        XCTAssertTrue(pump { desk.header.session.toolTip?.hasPrefix("Show Sessions") == true })
-        XCTAssertFalse(overview.isShown)
-        XCTAssertNil(focused)
-        XCTAssertFalse(button.toolTip?.contains("Double-click") == true)
-        XCTAssertFalse(button.toolTip?.contains("Right-click") == true)
-        let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [],
-            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-        _ = try XCTUnwrap(desk.displayedSession)
-        XCTAssertTrue(pump { button.window === window && window.isMainWindow })
-        button.rightMouseDown(with: event)
-        XCTAssertFalse(popup.filePopover.isShown)
-        XCTAssertFalse(overview.isShown)
-        XCTAssertNil(focused)
-        popup.configureFloating(enabled: false, allSpaces: true)
-        XCTAssertNil(button.window)
         XCTAssertFalse(popup.panel.isVisible)
-        popup.configureFloating(enabled: true, allSpaces: true)
-        XCTAssertTrue(button.window === window)
+
         desktop.makeKeyAndOrderFront(nil)
-        XCTAssertTrue(pump(5) { !window.isOnActiveSpace && popup.panel.isVisible && popup.panel.isOnActiveSpace })
+        guard waitUntil(timeout: 5, { !window.isOnActiveSpace && popup.panel.isVisible && popup.panel.isOnActiveSpace }) else {
+            return XCTFail("Launcher did not return to the original desktop")
+        }
         XCTAssertNil(activeRefreshPanel())
         XCTAssertEqual(popup.panel.frame, original)
-        registry.openWorkspace(on: NSScreen.main)
-        XCTAssertTrue(pump(5) { window.isOnActiveSpace && window.isKeyWindow && button.window === window && !popup.panel.isVisible })
-        registry.openWorkspace(on: NSScreen.main)
+        registry.openWorkspace(on: screen)
+        guard waitUntil(timeout: 5, docked), window.styleMask.contains(.fullScreen), ownsMenuBar() else {
+            return XCTFail("Could not reactivate the full-screen workspace and its launcher")
+        }
         XCTAssertEqual(desks.count, 1)
-        XCTAssertTrue(window.styleMask.contains(.fullScreen))
-        assertMenuOwnership()
-        XCTAssertTrue(pump(2) { (activeRefreshPanel() != nil) == adaptive })
-        XCTAssertFalse(window.isMiniaturized)
-        XCTAssertTrue(desk.displayedSession === session)
-        var exited = false
-        let exitObserver = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification,
-            object: window, queue: .main) { _ in exited = true }
-        defer { NotificationCenter.default.removeObserver(exitObserver) }
-        window.toggleFullScreen(nil)
-        XCTAssertTrue(pump(8) { exited && button.window === window && !popup.panel.isVisible })
+        XCTAssertTrue(waitUntil { (activeRefreshPanel() != nil) == adaptive })
+        XCTAssertTrue(pane.hasChooser && desk.displayedSession === session)
+        guard transition(window, toFullScreen: false, until: docked) else {
+            return XCTFail("Workspace did not exit full screen with its launcher docked")
+        }
         XCTAssertNil(activeRefreshPanel())
-        XCTAssertEqual(desk.header.arrangedSubviews.count, count)
         window.close()
         XCTAssertFalse(registry.hasWorkspace)
         XCTAssertEqual(NSApp.activationPolicy(), .accessory)
-        XCTAssertTrue(pump { button.window == nil && popup.panel.isVisible })
+        XCTAssertTrue(waitUntil { button.window == nil && popup.panel.isVisible })
         XCTAssertEqual(popup.panel.frame, original)
         XCTAssertEqual(registry.sessions.running.count, 1)
     }
@@ -311,13 +266,8 @@ final class ReportSpacesTests: XCTestCase {
         other.center()
         other.makeKeyAndOrderFront(nil)
         defer { other.close() }
-        XCTAssertTrue(waitUntil { other.isKeyWindow && other.isOnActiveSpace })
-        var entered = false
-        let observation = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification,
-            object: other, queue: .main) { _ in entered = true }
-        defer { NotificationCenter.default.removeObserver(observation) }
-        other.toggleFullScreen(nil)
-        guard waitUntil(timeout: 8, { entered && !first.isOnActiveSpace }) else {
+        guard waitUntil({ other.isKeyWindow && other.isOnActiveSpace }),
+              transition(other, toFullScreen: true, until: { !first.isOnActiveSpace }) else {
             return XCTFail("Could not put the temporary window on its own Space")
         }
         XCTAssertTrue(registry.open(reports[1], nearby: [], screen: screen))
@@ -354,13 +304,29 @@ final class ReportSpacesTests: XCTestCase {
         other.collectionBehavior = [.fullScreenPrimary]
         other.center()
         other.makeKeyAndOrderFront(nil)
-        other.toggleFullScreen(nil)
-        let entered = waitUntil(timeout: 8) { other.styleMask.contains(.fullScreen) && !desk.isOnActiveSpace }
-        XCTAssertTrue(entered, "The original report should stay on its desktop while the full-screen Space is active")
+        guard transition(other, toFullScreen: true, until: { !desk.isOnActiveSpace }) else {
+            other.close()
+            return XCTFail("The original report should stay on its desktop while the full-screen Space is active")
+        }
         other.close()
         XCTAssertTrue(waitUntil(timeout: 8) { desk.isOnActiveSpace && reportWindow.isVisible },
                       "Closing the temporary full-screen window should return to the report's desktop")
         XCTAssertEqual(before, reportWindow.frame)
+    }
+
+    // The style mask changes during the animation. Wait for AppKit to finish
+    // before closing a temporary window or sending a click in the new Space.
+    private func transition(_ window: NSWindow, toFullScreen full: Bool, until ready: () -> Bool) -> Bool {
+        let completed = OSAllocatedUnfairLock(initialState: false)
+        let name = full ? NSWindow.didEnterFullScreenNotification : NSWindow.didExitFullScreenNotification
+        let observer = NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { _ in
+            completed.withLock { $0 = true }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        window.toggleFullScreen(nil)
+        return waitUntil(timeout: 8) {
+            completed.withLock { $0 } && window.styleMask.contains(.fullScreen) == full && ready()
+        }
     }
 
     private func waitUntil(timeout: TimeInterval = 2, _ condition: () -> Bool) -> Bool {

@@ -2,7 +2,7 @@ import AppKit
 
 /// Both hosts stay mounted when the split changes direction. In particular,
 /// resizing never replaces the PTY view or moves its first responder.
-final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
+final class WorkspaceSessionPane: WorkspaceSplitView, NSSplitViewDelegate {
     static let columnThreshold: CGFloat = 740
     // A native divider drag can expose the previous terminal surface under
     // the transparent search and filter controls before the next PTY redraw.
@@ -21,6 +21,8 @@ final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
     private var positioning = false
     private(set) var columnWidth: CGFloat?
     private(set) var rowHeight: CGFloat?
+    var preferredColumnWidth: CGFloat { columnWidth ?? 320 }
+    func setColumnWidth(_ width: CGFloat?) { columnWidth = width }
     var onLayoutChange: ((_ hasContent: Bool, _ split: Bool) -> Void)?
     var hasChooser: Bool { chooser != nil }
     private(set) var showsTerminal = false
@@ -86,7 +88,7 @@ final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
     private var minimumChooser: CGFloat { min(isVertical ? 310 : 182, floor(available * 0.47)) }
     private var chooserSize: CGFloat {
         let preferred = isVertical
-            ? columnWidth ?? min(340, round(available * 0.26))
+            ? preferredColumnWidth
             : rowHeight ?? min(240, round(available * 0.30))
         return min(available - minimumTerminal, max(minimumChooser, preferred))
     }
@@ -99,6 +101,7 @@ final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
         guard !positioning, split else { return }
         let size = isVertical ? chooserHost.frame.width : chooserHost.frame.height
         if abs(size - chooserSize) >= 0.5 {
+            guard adjustingDivider else { arrange(); return }
             if isVertical { columnWidth = size } else { rowHeight = size }
         }
         layoutContents()

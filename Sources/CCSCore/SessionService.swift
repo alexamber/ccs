@@ -7,6 +7,7 @@ public final class SessionService {
     public let codex: CodexProvider
     public let topicLibrary: TopicLibrary
     private let claudeSessionsDirectory: URL
+    private let uniVisibility: UniSessionVisibility
     private let arguments: (Int32) -> [String]?
     private var terminalSnapshot: (sessions: [Session], providers: [Provider], date: Date)?
     public var cachedTerminalMetadata: (sessions: [Session], updatedAt: Date)? {
@@ -19,6 +20,7 @@ public final class SessionService {
                 codex: CodexProvider = CodexProvider(), terminals: TerminalRegistry? = nil, arguments: @escaping (Int32) -> [String]? = ProcessArguments.read,
                 environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.topicLibrary = TopicLibrary(environment: environment)
+        self.uniVisibility = UniSessionVisibility(environment: environment)
         self.claudeSessionsDirectory = CCSPaths.claudeConfiguration(in: environment).appendingPathComponent("sessions")
         self.terminals = terminals ?? TerminalRegistry.system(runner: runner)
         self.index = index; self.runner = runner; self.codex = codex; self.arguments = arguments
@@ -81,6 +83,9 @@ public final class SessionService {
             }
             sessions = sessions.map(catalog.applying)
         }
+        // Ask supplies its own palette rows and activity. Filter only picker
+        // history, preserving provider inventories for resume and cleanup.
+        sessions.removeAll(where: uniVisibility.isAsksOnly)
         let sorted = sessions.sorted { $0.mtime == $1.mtime ? $0.key < $1.key : $0.mtime > $1.mtime }
         if days == 0, provider == .all { terminalSnapshot = (sorted, enabledProviders, Date()) }
         return sorted

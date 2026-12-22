@@ -103,9 +103,17 @@ codesign "${sign[@]}" --preserve-metadata=entitlements "$helpers/XPCServices/Dow
 codesign "${sign[@]}" "$helpers/Autoupdate"
 codesign "${sign[@]}" "$helpers/Updater.app"
 codesign "${sign[@]}" "$framework"
-codesign "${sign[@]}" --entitlements macOS/CCS.entitlements "$app/Contents/MacOS/ccs"
+codesign "${sign[@]}" --entitlements macOS/CCS-CLI.entitlements "$app/Contents/MacOS/ccs"
 codesign "${sign[@]}" --entitlements macOS/CCS.entitlements "$app"
 codesign --verify --deep --strict "$app"
+# A missing audio entitlement silently breaks voice in embedded terminals.
+test -n "$(/usr/bin/plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist")"
+audio=$(codesign -d --entitlements - --xml "$app" | /usr/bin/xmllint --xpath \
+    'boolean(/plist/dict/key[.="com.apple.security.device.audio-input"]/following-sibling::*[1][self::true])' -)
+[ "$audio" = true ] || {
+    echo 'Missing audio input entitlement on CCS.app' >&2
+    exit 1
+}
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
 if [ "$("$app/Contents/MacOS/ccs" --version)" != "ccs $version" ]; then
     printf 'Bundled CLI version does not match the app.\n' >&2
@@ -124,13 +132,15 @@ if [ "$app_only" = --app-only ]; then printf 'Built app: %s\n' "$app"; exit 0; f
 ln -s /Applications "$stage/Applications"
 cat > "$stage/Read Me.txt" <<'TEXT'
 Drag CCS.app into Applications, then open it.
-CCS lives in the menu bar. Option-Space opens the session picker.
-Press Option-Space again to start a session in a new dated folder.
+CCS lives in the menu bar. Option-Space searches conversations, topics and files.
+Press Option-Space twice to start a session in a new dated folder.
+Select text and press Option-Shift-Space to ask Uni. Review it before pressing Return.
+Press Shift-Option-4 to select a screen area instead.
 To install the terminal picker, choose Install Command-Line Tool from CCS's menu.
 Install Claude Code or Codex before starting a session.
 New sessions open inside CCS. Choose Apple Terminal in Settings > Picker to switch.
 CCS can reopen saved conversations and queued comments after you quit.
-Save unfinished work before updating. Only some single-line drafts can be recovered.
+Finish running Asks and save unfinished work before updating. Only some drafts can be recovered.
 TEXT
 artifact="$PWD/dist/CCS-$version-macos-universal$suffix"
 hdiutil create -volname CCS -srcfolder "$stage" -ov -format UDZO "$artifact.dmg"

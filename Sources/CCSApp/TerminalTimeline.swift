@@ -2,8 +2,8 @@ import AppKit
 import CCSCore
 import SwiftTerm
 
-/// The strip and list share one turn index. A retained row jumps in the
-/// terminal. Earlier turns use the inline reader without expanding the log.
+/// Milestones scroll the current terminal. Normal buffers have addressable
+/// rows. Folded Codex owns its viewport and accepts wheel reports instead.
 final class TerminalTimeline: NSView {
     struct Stop: Equatable {
         enum Kind { case prompt, reply, live }
@@ -17,19 +17,20 @@ final class TerminalTimeline: NSView {
     weak var source: LocalProcessTerminalView?
     var session: Session? {
         didSet {
-            if oldValue?.key != session?.key || oldValue?.transcriptURL != session?.transcriptURL { refreshLog() }
+            if oldValue?.key != session?.key { reset() }
+            else if oldValue?.transcriptURL != session?.transcriptURL { refresh() }
         }
     }
     private(set) var stops = [Stop]()
     private(set) var selected: Int?
     private let reader = TimelineHistory()
     var codexHome: URL?
-    private var archive: TimelineReader?
-    var isReadingHistory: Bool { archive != nil }
+    private var scrolling: Task<Void, Never>?
+    private var anchors = [String: Int]()
     private var tracking: NSTrackingArea?
     private var indexing: Task<Void, Never>?
     private var pointer: CGFloat?
-    private var pendingReveal: DispatchWorkItem?
+    private var pendingReveal: (origin: NSPoint, work: DispatchWorkItem)?
     private var stripVisible: Bool { pointer != nil && pendingReveal == nil }
     var preview: String? {
         guard stripVisible, let selected, stops.indices.contains(selected) else { return nil }
@@ -38,7 +39,6 @@ final class TerminalTimeline: NSView {
     private var dragging = false
     private var columns = 0
     private var lastFeedback = 0.0
-    private var log: TerminalLog?
     private var pendingRefresh: DispatchWorkItem?
 
     override init(frame: NSRect) {
@@ -48,74 +48,28 @@ final class TerminalTimeline: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    // Only an explicit expansion resizes the PTY. In narrow split views put
-    // the timeline under the terminal so long lines remain readable.
-    func place(in area: NSRect) -> NSRect {
-        if let log {
-            let narrow = area.width < 525
-            let parts = area.divided(atDistance: narrow ? min(230, floor(area.height * 0.45)) : min(282, floor(area.width * 0.38)),
-                                     from: narrow ? .minYEdge : .maxXEdge)
-            if frame != parts.slice { frame = parts.slice; refreshLog() }
-            log.frame = bounds
-            archive?.frame = parts.remainder
-            return parts.remainder
-        }
+    func place(in area: NSRect) {
         let overlay = area.divided(atDistance: min(336, area.width), from: .maxXEdge).slice
         if frame != overlay { hide(); frame = overlay }
-        archive?.frame = area
-        return area
     }
 
-    var logVisible: Bool { log != nil }
-
-    func toggleLog() {
-        if logVisible { closeLog() }
-        else { showLog(); log?.focusList() }
-    }
-
-    private func showLog() {
-        guard log == nil else { return }
-        reset()
-        let panel = TerminalLog()
-        panel.onClose = { [weak self] in self?.closeLog() }
-        panel.onJump = { [weak self] index in self?.jump(to: index) }
-        panel.onRead = { [weak self] index in self?.readMessage(index) }
-        log = panel
-        addSubview(panel)
-        superview?.needsLayout = true
-        superview?.layoutSubtreeIfNeeded()
-        // Expansion changes the terminal width. A click on a pre-resize row
-        // would open the saved reader instead of scrolling the live terminal.
-        // Publish the list only after indexing the new grid.
-        loadStops()
-    }
-
-    private func closeLog() {
-        log?.removeFromSuperview()
-        log = nil
-        reset()
-        superview?.needsLayout = true
-        window?.makeFirstResponder(source)
-    }
-
-    // Coalesce output bursts. Re-index after a resize since wrapping changes
-    // the row numbers. No work runs while both navigation views are hidden.
-    func refreshLog() {
-        guard !isHiddenOrHasHiddenAncestor, log != nil || stripVisible, window != nil, pendingRefresh == nil else { return }
+    // Only re-index while the strip is visible.
+    func refresh() {
+        guard stripVisible, !isHiddenOrHasHiddenAncestor, window != nil, pendingRefresh == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingRefresh = nil
-            if !self.isHiddenOrHasHiddenAncestor, self.log != nil || self.stripVisible { self.loadStops() }
+            if !self.isHiddenOrHasHiddenAncestor, self.stripVisible { self.loadStops() }
         }
         pendingRefresh = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: work)
     }
 
     override var isFlipped: Bool { true }
-    // Leave the terminal toolbar, reader controls, scrollbar and split divider
+    // Leave the terminal toolbar, scrollbar and split divider
     // accessible even while scrubbing. The first mark stays 48 pt from the top.
     private var strip: NSRect {
-        NSRect(x: bounds.maxX - 46, y: 36, width: 28, height: max(0, bounds.height - 46))
+        NSRect(x: bounds.maxX - 54, y: 36, width: 28, height: max(0, bounds.height - 46))
     }
     private var track: NSRect { strip.insetBy(dx: 3, dy: 0) }
 
@@ -129,18 +83,12 @@ final class TerminalTimeline: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if log != nil { return super.hitTest(point) }
         let local = convert(point, from: superview)
         return stripVisible && strip.contains(local) ? self : nil
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil {
-            dismissReader()
-            log?.removeFromSuperview()
-            log = nil
-            reset()
-        }
+        if newWindow == nil { reset() }
         super.viewWillMove(toWindow: newWindow)
     }
 
@@ -151,15 +99,24 @@ final class TerminalTimeline: NSView {
 
     override func mouseEntered(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
     override func mouseExited(with event: NSEvent) { if !dragging { hide() } }
-    override func scrollWheel(with event: NSEvent) { source?.scrollWheel(with: event) }
+    override func scrollWheel(with event: NSEvent) {
+        cancelScroll()
+        source?.scrollWheel(with: event)
+    }
 
     func hide() {
-        guard pointer != nil, log == nil else { return }
+        guard pointer != nil else { return }
         reset()
     }
 
+    func cancelScroll() {
+        scrolling?.cancel()
+        scrolling = nil
+    }
+
     private func reset() {
-        pendingReveal?.cancel()
+        cancelScroll()
+        pendingReveal?.work.cancel()
         pendingReveal = nil
         pendingRefresh?.cancel()
         pendingRefresh = nil
@@ -169,31 +126,39 @@ final class TerminalTimeline: NSView {
         dragging = false
         selected = nil
         stops = []
+        anchors.removeAll()
         needsDisplay = true
     }
 
     func pointerMoved(to windowPoint: NSPoint) {
-        guard log == nil, !dragging else { return }
+        guard !dragging else { return }
         let point = convert(windowPoint, from: nil)
         guard !inLiveResize, strip.contains(point), source != nil, track.height > 76 else { hide(); return }
         let entering = pointer == nil
         pointer = point.y
-        guard entering else {
-            if stripVisible { selectNearest() }
-            return
+        if entering {
+            // Give a horizontal pass to the divider time to clear the strip.
+            let work = DispatchWorkItem { [weak self] in self?.reveal() }
+            pendingReveal = (point, work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(60), execute: work)
+        } else if let pendingReveal {
+            // Vertical movement signals a scrub, even before the hover delay.
+            let dy = abs(point.y - pendingReveal.origin.y)
+            if dy >= 5 && dy > abs(point.x - pendingReveal.origin.x) {
+                pendingReveal.work.cancel()
+                reveal()
+            }
+        } else {
+            selectNearest()
         }
+    }
 
-        // Crossing the strip on the way to a divider must not intercept clicks.
-        let reveal = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.pendingReveal = nil
-            guard !self.inLiveResize, !self.isHiddenOrHasHiddenAncestor,
-                  NSEvent.pressedMouseButtons == 0 else { self.hide(); return }
-            self.needsDisplay = true
-            self.loadStops()
-        }
-        pendingReveal = reveal
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: reveal)
+    private func reveal() {
+        pendingReveal = nil
+        guard pointer != nil, !inLiveResize, !isHiddenOrHasHiddenAncestor,
+              NSEvent.pressedMouseButtons == 0 else { hide(); return }
+        needsDisplay = true
+        loadStops()
     }
 
     private func loadStops() {
@@ -201,40 +166,55 @@ final class TerminalTimeline: NSView {
         indexing?.cancel()
         indexing = Task { [weak self, weak source, session, reader, codexHome] in
             guard let source else { return }
-            async let history = reader.messages(for: session, codexHome: codexHome)
-            let result = await Self.read(source)
-            guard !Task.isCancelled else { return }
-            let combined = await Self.index(history, result.stops)
+            guard let input = source.terminalInputStateSnapshot() else { return }
+            let marks: [Stop]
+            let anchors: [String: Int]
+            if input.isAlternateBuffer, input.mouseMode != .off, source.allowMouseReporting {
+                let saved = await reader.messages(for: session, codexHome: codexHome)
+                (marks, anchors) = await Self.milestones(saved)
+            } else {
+                marks = await Self.read(source)
+                anchors = [:]
+            }
             guard !Task.isCancelled, let self else { return }
             self.indexing = nil
-            if result.columns != 0, let current = source.terminalContentSnapshot(region: .rows(0..<0)),
-               current.dimensions.cols != result.columns {
-                self.refreshLog()
+            guard let current = source.terminalInputStateSnapshot(),
+                  current.dimensions == input.dimensions, current.isAlternateBuffer == input.isAlternateBuffer else {
+                self.refresh()
                 return
             }
-            self.columns = result.columns
-            self.stops = combined
-            if let log = self.log {
-                if self.selected == nil, let top = source.terminalContentSnapshot(region: .viewport)?.capturedRange.lowerBound {
-                    self.selected = combined.lastIndex { ($0.row ?? Int.max) <= top + 1 }
-                }
-                log.display(combined, selected: self.selected)
-            } else { self.selectNearest() }
-            self.needsDisplay = true
+            self.columns = current.dimensions.cols
+            self.stops = marks
+            self.anchors = anchors
+            self.selectNearest()
         }
+    }
+
+    private nonisolated static func milestones(_ messages: [TimelineHistory.Message]) async -> ([Stop], [String: Int]) {
+        guard let last = messages.last else { return ([], [:]) }
+        var result = [Stop]()
+        var anchors = [String: Int]()
+        for message in messages {
+            if Task.isCancelled { return ([], [:]) }
+            let key = anchor(message.text)
+            if !key.isEmpty { anchors[key] = result.count }
+            result.append(Stop(row: nil, kind: message.prompt ? .prompt : .reply, text: message.text, turn: message.turn))
+        }
+        result.append(Stop(row: nil, kind: .live, text: "Jump to latest", turn: last.turn))
+        return (result, anchors)
     }
 
     // Take small snapshots off the UI thread, releasing the terminal lock
     // between batches so an active session can continue rendering.
-    private nonisolated static func read(_ source: LocalProcessTerminalView) async -> (columns: Int, stops: [Stop]) {
-        guard let info = source.terminalContentSnapshot(region: .rows(0..<0)), info.bufferKind == .normal else { return (0, []) }
+    private nonisolated static func read(_ source: LocalProcessTerminalView) async -> [Stop] {
+        guard let info = source.terminalContentSnapshot(region: .rows(0..<0)), info.bufferKind == .normal else { return [] }
         var stops = [Stop]()
         var turn = 0
         let end = info.liveTopRow + info.dimensions.rows
         for start in stride(from: info.capturedRange.lowerBound, to: end, by: 64) {
             guard !Task.isCancelled,
                   let batch = source.terminalContentSnapshot(region: .rows(start..<min(end, start + 64))),
-                  batch.dimensions == info.dimensions, batch.bufferKind == .normal else { return (0, []) }
+                  batch.dimensions == info.dimensions, batch.bufferKind == .normal else { return [] }
             for row in batch.rows where !row.isWrapped {
                 guard let first = row.cells.first(where: { !$0.isBlank && $0.text != " " }),
                       ["›", "❯", "•", "●"].contains(first.text) else { continue }
@@ -256,50 +236,7 @@ final class TerminalTimeline: NSView {
             }
         }
         if !stops.isEmpty { stops.append(Stop(row: end, kind: .live, text: "Jump to latest", turn: turn)) }
-        return (info.dimensions.cols, stops)
-    }
-
-    // Keep normalization and matching off the main actor for long sessions.
-    private nonisolated static func index(_ messages: [TimelineHistory.Message], _ stops: [Stop]) async -> [Stop] {
-        Task.isCancelled ? [] : merge(messages, stops)
-    }
-
-    nonisolated static func merge(_ messages: [TimelineHistory.Message], _ stops: [Stop]) -> [Stop] {
-        let visible = stops.dropLast()
-        guard let last = messages.last else { return stops }
-        // Match backwards so repeated prompts attach to the latest occurrence.
-        // Markdown decoration and line wrapping can differ from the saved text.
-        func key(_ text: String) -> String {
-            String(text.prefix(180).filter { $0.isLetter || $0.isNumber }.prefix(48)).lowercased()
-        }
-        let keys = visible.map { key($0.text) }
-        var end = keys.count
-        var tail: Int?
-        var result = messages.map { Stop(row: nil, kind: $0.prompt ? .prompt : .reply, text: $0.text, turn: $0.turn) }
-        for i in messages.indices.reversed() where end > 0 {
-            let item = messages[i], value = key(item.summary)
-            guard !value.isEmpty else { continue }
-            if let index = (0..<end).last(where: {
-                let other = keys[$0]
-                guard item.prompt == (visible[$0].kind == .prompt) else { return false }
-                return value == other || (min(value.count, other.count) >= 12 && (value.hasPrefix(other) || other.hasPrefix(value)))
-            }) {
-                result[i] = Stop(row: visible[index].row, kind: result[i].kind, text: item.text, turn: item.turn)
-                if i == messages.count - 1 { tail = index + 1 }
-                end = index
-            }
-        }
-        // The PTY may already show a turn the provider has yet to flush.
-        // Only append rows after a confirmed overlap with the saved tail.
-        var turn = last.turn
-        if let tail {
-            for stop in visible.dropFirst(tail) {
-                if stop.kind == .prompt { turn += 1 }
-                result.append(Stop(row: stop.row, kind: stop.kind, text: stop.text, turn: turn))
-            }
-        }
-        result.append(Stop(row: stops.last?.row, kind: .live, text: "Jump to latest", turn: turn))
-        return result
+        return stops
     }
 
     private func position(_ index: Int) -> CGFloat {
@@ -333,8 +270,7 @@ final class TerminalTimeline: NSView {
         pointer = convert(event.locationInWindow, from: nil).y
         selectNearest()
         guard let selected else {
-            dismissReader()
-            source?.scroll(toPosition: Double(stripFraction))
+            if source?.canScroll == true { source?.scroll(toPosition: Double(stripFraction)) }
             return
         }
         guard force || previous != selected else { return }
@@ -346,53 +282,75 @@ final class TerminalTimeline: NSView {
     }
 
     private func jump(to index: Int) {
-        guard stops.indices.contains(index), let source else { return }
-        selected = index
+        cancelScroll()
+        guard stops.indices.contains(index), let source,
+              let info = source.terminalContentSnapshot(region: .rows(0..<0)) else { return }
         let stop = stops[index]
-        if stop.kind == .live { returnToLive(); return }
-        guard let row = stop.row else { readMessage(index); return }
-        guard let info = source.terminalContentSnapshot(region: .rows(0..<0)),
-              info.bufferKind == .normal, info.dimensions.cols == columns,
-              row >= info.capturedRange.lowerBound else {
-            if log != nil {
-                readMessage(index)
-            } else {
-                // A resize or scrollback eviction can invalidate a mark
-                // between hover and click. Stay inside the live terminal.
-                dismissReader()
-                source.scroll(toPosition: Double(stripFraction))
-                refreshLog()
+        if info.bufferKind == .alt {
+            guard stop.row == nil else { refresh(); return }
+            scrollConversation(to: index, in: source, size: info.dimensions)
+        } else if stop.kind == .live {
+            source.scroll(toPosition: 1)
+        } else if let row = stop.row, info.dimensions.cols == columns, row >= info.capturedRange.lowerBound {
+            source.scrollTo(row: max(0, row - info.capturedRange.lowerBound - 1))
+        } else {
+            // Eviction or reflow invalidated the row between hover and click.
+            source.scroll(toPosition: Double(stripFraction))
+            refresh()
+        }
+    }
+
+    // Match the beginning of a rendered line even when Markdown is styled
+    // or the rest of the message wraps. Keep the work per frame bounded.
+    private nonisolated static func anchor(_ text: String) -> String {
+        String(text.prefix(120).filter { $0.isLetter || $0.isNumber }.prefix(24)).lowercased()
+    }
+
+    private func scrollConversation(to target: Int, in source: LocalProcessTerminalView, size: TerminalDimensions) {
+        let pid = source.process.shellPid
+        let live = stops[target].kind == .live
+        let anchors = self.anchors
+        // The provider exposes no absolute row offsets. Recheck its viewport
+        // after each small batch. Never send keys or paste text into the PTY.
+        scrolling = Task { [weak self, weak source] in
+            var previous = [String]()
+            var up = !live
+            var unchanged = 0
+            var reversed = false
+            // Stop on a stalled or unreachable target, even during live output.
+            for _ in 0..<90 {
+                guard !Task.isCancelled, let self, let source, self.source === source,
+                      source.window?.firstResponder === source, !source.isHiddenOrHasHiddenAncestor,
+                      source.process.running, source.process.shellPid == pid, source.allowMouseReporting,
+                      let input = source.terminalInputStateSnapshot(), input.isAlternateBuffer,
+                      input.mouseMode != .off, input.dimensions == size else { return }
+                let lines = source.visibleRowsText(0..<size.rows)
+                if lines == previous {
+                    unchanged += 1
+                    if unchanged >= 5 { return }
+                } else {
+                    unchanged = 0
+                    let visible = lines.compactMap { anchors[Self.anchor($0)] }
+                    if visible.contains(target) { return }
+                    let nearest = visible.min { abs($0 - target) < abs($1 - target) }
+                    if let nearest {
+                        let earlier = nearest > target
+                        if !previous.isEmpty && earlier != up {
+                            if reversed { return }
+                            reversed = true
+                        }
+                        up = earlier
+                    }
+                    previous = lines
+                    let distance = nearest.map { abs($0 - target) } ?? 1
+                    let count = live ? 10 : min(max(1, size.rows / 4), max(1, distance / 2))
+                    for _ in 0..<count {
+                        source.sendMouseEvent(button: up ? 4 : 5, release: false, col: size.cols / 2, row: size.rows / 3)
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 32_000_000)
             }
-            return
         }
-        dismissReader()
-        window?.makeFirstResponder(source)
-        source.scrollTo(row: max(0, row - info.capturedRange.lowerBound - 1))
-    }
-
-    private func readMessage(_ index: Int) {
-        guard stops.indices.contains(index), let source, let superview else { return }
-        let area = (superview as? ReportEmbeddedTerminal)?.terminalArea ?? source.frame
-        let view = archive ?? TimelineReader(frame: area)
-        if archive == nil {
-            archive = view
-            view.onReturn = { [weak self] in self?.returnToLive() }
-            superview.addSubview(view, positioned: .below, relativeTo: self)
-        }
-        selected = index
-        view.show(stops, at: index)
-        window?.makeFirstResponder(source)
-    }
-
-    func dismissReader() {
-        archive?.removeFromSuperview()
-        archive = nil
-    }
-
-    private func returnToLive() {
-        dismissReader()
-        window?.makeFirstResponder(source)
-        source?.scroll(toPosition: 1)
     }
 
     override func draw(_ dirtyRect: NSRect) {

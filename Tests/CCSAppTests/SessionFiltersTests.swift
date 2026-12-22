@@ -44,6 +44,8 @@ final class SessionFiltersTests: XCTestCase {
         popup.refresh()
         XCTAssertNil(popup.selected)
         XCTAssertTrue(popup.handle(try key(53)))
+        XCTAssertFalse(popup.panel.isVisible)
+        popup.show()
         XCTAssertEqual(popup.selected?.key, saved.key)
         XCTAssertTrue(saves.isEmpty)
         popup.selectFilter(.claude)

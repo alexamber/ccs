@@ -1,10 +1,19 @@
+@preconcurrency import CCSAskUni
 import AppKit
 import Carbon
 import CCSCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let uni = UniController()
+    private var uniNotice: NSPanel?
+    private var uniUnread = 0
+    private var statusSummary = ""
+    private var statusClicks = StatusItemClicks()
+    private var quickFocusRequest = 0
+    private var sessionUnread = 0
     private let terminals = TerminalRegistry.system()
     let engine = Engine(), hotkey = HotKey()
+    private let askKey = HotKey(id: 4)
     private let nextSessionKey = HotKey(id: 2), previousSessionKey = HotKey(id: 3)
     var settings = Settings.load()
     var popup: Popup!, preferences: Preferences!, status: NSStatusItem!
@@ -19,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desk.onProviderSetup = { [weak self] in self?.showProviderSettings() }
         desk.onSaveSettings = { [weak self] settings in try self?.updateSettings(settings) }
         desk.onTopicChange = { [weak self, weak desk] session, catalog in
+            self?.uni.refreshTopics()
             self?.popup.topicChanged(session, catalog: catalog)
             self?.terminalPopup.reflectTopic(session, catalog: catalog)
             if let current = self?.reportDesks.desk, current !== desk { current.reflectTopics(catalog, changed: session) }
@@ -40,8 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var terminalMonitor: TerminalSessionMonitor?
     var cliMenuItem: NSMenuItem?
     var newMenuItem: NSMenuItem?
-    private let statusMenu = NSMenu()
-    private weak var statusMenuOrigin: NSWindow?
+    private let statusMenu = PaletteMenu()
     private var updates: AppUpdates?
     static func setWorkspacePresentation(_ open: Bool) {
         let policy: NSApplication.ActivationPolicy = open ? .regular : .accessory
@@ -72,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(workspaceFocusChanged), name: NSWindow.didBecomeMainNotification, object: nil)
         popup.onFocus = { [weak self] session in
             guard let self else { return false }
+            if self.uni.openRunningThread(for: session.key) { return true }
             if self.reportDesks.focusEmbedded(sessionKey: session.key) { return true }
             if let target = self.popup.target(for: session.key) {
                 self.focus(target, sessions: self.popup.sessions)
@@ -109,11 +119,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.terminalPopup.collapse(restoreFocus: false); self.popup.show(); self.popup.openTopic(topic)
         }
         terminalPopup.filing.onChange = { [weak self] session, catalog in
+            self?.uni.refreshTopics()
             self?.terminalPopup.reflectTopic(session, catalog: catalog)
             self?.popup.topicChanged(session, catalog: catalog)
             self?.reportDesks.desk?.reflectTopics(catalog, changed: session)
         }
         popup.onTopicChange = { [weak self] session, catalog in
+            self?.uni.refreshTopics()
             self?.terminalPopup.reflectTopic(session, catalog: catalog)
             self?.reportDesks.desk?.reflectTopics(catalog, changed: session)
         }
@@ -129,12 +141,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }) { if case .failure(let error) = $0 { showError(error) } }
         }
         terminalPopup.onBrowseFiles = { [weak self] session in self?.popup.showFiles(for: session) }
-        terminalPopup.onShowSessions = { [weak self] anchor in self?.showSessionOverview(anchor: anchor) }
-        terminalPopup.onQuickFocus = { [weak self] in
-            guard let self else { return }
-            if !self.sessionOverview.isShown { self.terminalPopup.showSessions() }
-            self.sessionOverview.openFirst()
+        terminalPopup.onPalette = { [weak self] in self?.presentPalette() }
+        terminalPopup.addPaletteCommands = { [weak self] menu in self?.addPaletteCommands(to: menu) }
+        terminalPopup.onPaletteSettings = { [weak self] in
+            self?.sessionOverview.close()
+            self?.browserReports.close()
+            self?.showSettings()
         }
+        terminalPopup.onShowSessions = { [weak self] anchor in self?.showSessionOverview(anchor: anchor) }
+        terminalPopup.onQuickFocus = { [weak self] in self?.focusFirstSession() }
         terminalPopup.onChromeReport = { [weak self] anchor in
             guard let self else { return }
             if self.browserReports.isActive { self.browserReports.close(); return }
@@ -162,7 +177,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.terminalPopup.notify(update, bubble: self.settings.notificationBubble, wiggle: self.settings.notificationWiggle, sound: self.settings.notificationSound)
         }
         activity.onHide = { [weak self] in self?.terminalPopup.speech.hide() }
-        activity.onUnreadChange = { [weak self] in self?.terminalPopup.setUpdateCount($0) }
+        activity.onUnreadChange = { [weak self] count in
+            guard let self else { return }
+            self.sessionUnread = count
+            self.terminalPopup.setUpdateCount(count + self.uniUnread)
+        }
         activity.onEmbeddedSnapshot = { [weak self] snapshot in
             self?.reportDesks.sessions.reflectEmbedded(snapshot)
         }
@@ -185,6 +204,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         popup.onSettings = { [weak self] in self?.showSettings() }
         popup.onProviderSetup = { [weak self] in self?.showProviderSettings() }
         preferences = Preferences(settings: settings, engine: engine, terminals: terminals)
+        preferences.installAsk(uni.settingsContent)
+        preferences.onContentSearchChange = { [weak self] in self?.popup.resetContentSearch() }
+        uni.onSettings = { [weak self] in
+            self?.preferences.select(.ask)
+            self?.showSettings()
+        }
         preferences.onSave = { [weak self] value in try self?.updateSettings(value) }
         let terminalQueue = DispatchQueue(label: "io.github.alexamber.ccs.terminal", qos: .utility)
         terminalMonitor = TerminalSessionMonitor(frontmost: { [weak self, terminals] in
@@ -220,7 +245,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         popup.onSave = { [weak self] value in try self?.updateSettings(value) }
         hotkey.onPress = { [weak self] in
             guard let self, !self.preferences.finishRecordingCurrentShortcut() else { return }
-            self.presentSessionPicker(repeatedHotkey: true)
+            self.presentPalette(.search)
+        }
+        askKey.onPress = { [weak self] in
+            guard let self, !self.preferences.finishRecordingCurrentShortcut() else { return }
+            self.presentPalette(.ask)
         }
         nextSessionKey.onPress = { [weak self] in self?.switchSession(step: 1) }
         previousSessionKey.onPress = { [weak self] in self?.switchSession(step: -1) }
@@ -228,12 +257,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appMenu.addItem(item("About CCS", #selector(about)))
         updates = AppUpdates()
         updates?.addItems(to: appMenu)
+        appMenu.addItem(item("Search CCS…", #selector(showPopup(_:))))
+        appMenu.addItem(item("Ask…", #selector(showAsk(_:))))
         appMenu.addItem(item("Settings…", #selector(showSettings), key: ","))
         appMenu.addItem(.separator()); appMenu.addItem(item("Quit CCS", #selector(quit), key: "q"))
         Self.installMainMenu(appMenu: appMenu)
         let menu = statusMenu
         menu.delegate = self
-        menu.addItem(item("Show Sessions", #selector(showPopup)))
+        addPaletteCommands(to: menu)
+        menu.addItem(.separator())
         menu.addItem(item("Open Workspace", #selector(openWorkspace)))
         menu.addItem(item("New Session in Folder…", #selector(newWorkspaceSession)))
         newMenuItem = item("New Dated Session", #selector(newSession)); menu.addItem(newMenuItem!)
@@ -247,15 +279,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status.button?.image = BrandIcon.image(template: true, size: min(27, NSStatusBar.system.thickness - 4))
         status.button?.image?.isTemplate = true; status.button?.toolTip = "CCS · Claude Code and Codex sessions"
         status.button?.target = self; status.button?.action = #selector(showStatusMenu)
+        status.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
+        popup.onAutoDismiss = { [weak self] in
+            guard let self, let button = self.status.button, let window = button.window else { return }
+            let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+            let press = self.currentButtonPress()
+            self.statusClicks.noteDismissal(at: press.point, in: frame, time: press.time,
+                                            source: self.popup.previousApplication)
+        }
+        installUni()
         dismissal = TransientUIDismissal(popup: popup, menu: menu)
         showObserver = DistributedNotificationCenter.default().addObserver(forName: Product.showNotification, object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
-            if let raw = note.userInfo?["provider"] as? String, let filter = ProviderFilter(rawValue: raw) { self.popup.selectFilter(filter) }
-            self.popup.show()
+            let filter = (note.userInfo?["provider"] as? String).flatMap(ProviderFilter.init(rawValue:))
+            if let filter { self.popup.selectFilter(filter) }
+            self.popup.show(browse: filter != nil)
         }
         settingsObserver = DistributedNotificationCenter.default().addObserver(forName: Product.settingsNotification, object: nil, queue: .main) { [weak self] _ in
             do { try self?.updateSettings(Settings.load(), save: false) } catch { showError(error) }
         }
+        configureAskShortcut()
         do { try hotkey.register(code: settings.hotkeyCode, modifiers: settings.hotkeyModifiers) }
         catch { showError(error); showSettings() }
         do {
@@ -269,16 +312,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let filter = ProviderFilter(rawValue: CommandLine.arguments[index + 1]) { popup.selectFilter(filter) }
         let event = NSAppleEventManager.shared().currentAppleEvent
         let login = event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
-        engine.perform({ _, env in Settings.load().resolvingProviders(environment: env) }) { [weak self] result in
+        engine.perform({ _, env in (Settings.load().resolvingProviders(environment: env), env) }) { [weak self] result in
             guard let self else { return }
             do {
-                let value = try result.get()
+                let (value, environment) = try result.get()
+                self.uni.configure(value, environment: environment)
                 // Defer the picker inventory until we know whether startup
                 // is going straight to a report.
                 try self.updateSettings(value, save: !value.needsProviderSetup, refreshHistory: false)
                 try self.restoreWorkspace(arguments: CommandLine.arguments, login: login)
             } catch { showError(error) }
         }
+    }
+
+    @objc private func askUniArea() { uni.area() }
+    @objc private func uniUpdates() {
+        uniNotice?.orderOut(nil)
+        uni.attention()
+    }
+
+    private func installUni() {
+        uni.configure(settings)
+        uni.ownsSession = { [weak self] key in self?.reportDesks.sessions.session(key) != nil }
+        uni.onOpen = { [weak self] session, document in
+            guard let self else { return false }
+            if let session { return self.reportDesks.openSession(session, screen: NSScreen.main) }
+            if let document { return self.reportDesks.open(document, nearby: [], screen: NSScreen.main) }
+            return false
+        }
+        uni.onStatus = { [weak self] failed, unread, running in
+            guard let self, let button = self.status.button else { return }
+            let suffix = failed > 0 ? " !\(failed)" : unread > 0 ? " •" : running > 0 ? " …" : ""
+            self.status.length = suffix.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
+            button.title = suffix
+            button.imagePosition = suffix.isEmpty ? .imageOnly : .imageLeading
+            let count = failed > 0 ? "\(failed) need attention" : unread > 0 ? "\(unread) unread" : running > 0 ? "\(running) running" : ""
+            self.uniUnread = failed + unread
+            self.terminalPopup.setUpdateCount(self.sessionUnread + self.uniUnread)
+            self.statusSummary = count
+            self.updateStatusHelp()
+            if failed == 0 { self.uniNotice?.orderOut(nil) }
+        }
+        uni.onAlert = { [weak self] in self?.showUniNotice() }
+        popup.install(uni)
+    }
+
+    private func updateStatusHelp() {
+        let ask = popup.askShortcutAvailable ? "    Ask  ⌥⇧Space" : ""
+        let activity = statusSummary.isEmpty ? "" : " · " + statusSummary
+        status?.button?.toolTip = "Search  " + settings.hotkeyLabel + ask + activity
+            + "\nClick again to close. Double-click for the first active session. Right-click for settings."
+    }
+
+    private func showUniNotice() {
+        guard let screen = status.button?.window?.screen ?? NSScreen.main else { return }
+        let area = screen.visibleFrame
+        let box = NSPanel(contentRect: NSRect(x: area.maxX - 295, y: area.maxY - 61, width: 280, height: 46),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        box.level = .statusBar
+        box.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        box.hidesOnDeactivate = false
+        box.isReleasedWhenClosed = false
+        box.isOpaque = false; box.backgroundColor = .clear
+        let button = NSButton(title: "Ask Uni needs attention    ›", target: self, action: #selector(uniUpdates))
+        button.bezelStyle = .rounded
+        button.controlSize = .large
+        box.contentView = button
+        uniNotice?.orderOut(nil)
+        uniNotice = box; box.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak box] in box?.orderOut(nil) }
     }
 
     private func restoreWorkspace(arguments args: [String], login: Bool) throws {
@@ -309,7 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !showLast {
             popup.refresh()
-            if !login { popup.show() }
+            if !login { popup.show(browse: args.contains("--provider")) }
         }
     }
 
@@ -325,7 +427,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             workspace.addItem(withTitle: "Show " + pane.title, action: pane.action, keyEquivalent: pane.key)
         }
         workspace.addItem(.separator())
-        workspace.addItem(withTitle: "Show Timeline", action: #selector(ReportDesk.toggleTimeline), keyEquivalent: "L")
         let topic = workspace.addItem(withTitle: "Manage Topic…", action: #selector(ReportDesk.manageCurrentTopic), keyEquivalent: "t")
         topic.keyEquivalentModifierMask = [.option, .command]
         workspace.addItem(.separator())
@@ -351,19 +452,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.windowsMenu = windows
     }
 
+    // Honor an existing custom search binding if it predates the new Ask key.
+    private func configureAskShortcut() {
+        let conflict = settings.hotkeyCode == UInt32(kVK_Space) && settings.hotkeyModifiers == UInt32(optionKey | shiftKey)
+        let available: Bool
+        if conflict { available = false }
+        else {
+            do {
+                try askKey.register(code: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey))
+                available = true
+            } catch { available = false }
+        }
+        popup.askShortcutAvailable = available
+        preferences.askShortcutAvailable = available
+        uni.askShortcutAvailable = available
+        updateStatusHelp()
+    }
+
     private func updateSettings(_ value: Settings, save: Bool = true, refreshHistory: Bool = true) throws {
         let old = settings
         let shortcutChanged = old.hotkeyCode != value.hotkeyCode || old.hotkeyModifiers != value.hotkeyModifiers
+        if shortcutChanged, value.hotkeyCode == UInt32(kVK_Space), value.hotkeyModifiers == UInt32(optionKey | shiftKey) {
+            throw CCSError.message("Option-Shift-Space opens Ask. Choose a different search shortcut.")
+        }
         if shortcutChanged, value.hotkeyCode == 48, [UInt32(optionKey), UInt32(optionKey | shiftKey)].contains(value.hotkeyModifiers) {
             throw CCSError.message("Option-Tab and Option-Shift-Tab are reserved for switching active sessions. Choose another picker shortcut.")
         }
         do {
-            if shortcutChanged { try hotkey.register(code: value.hotkeyCode, modifiers: value.hotkeyModifiers) }
+            if shortcutChanged {
+                hotkey.unregister()
+                uni.configure(value)
+                try hotkey.register(code: value.hotkeyCode, modifiers: value.hotkeyModifiers)
+            }
             if save { try value.save() }
             reportDesks.sessions.backgroundColor = NSColor(terminalHex: value.terminalBackground)
             reportDesks.sessions.promptStyle = value.terminalPrompt
             reportDesks.desk?.applySettings(value)
+            uni.configure(value)
             settings = value; popup.apply(value, refreshHistory: refreshHistory); preferences.apply(value)
+            if shortcutChanged && !popup.askShortcutAvailable { configureAskShortcut() }
+            else if shortcutChanged { updateStatusHelp() }
             terminalMonitor?.configure(enabled: value.terminalPopups)
             terminalPopup.configureFloating(enabled: value.terminalPopups, allSpaces: value.unicornAllSpaces, size: value.unicornSize)
             let reset = old.enabledProviders != value.enabledProviders || old.terminalPopups != value.terminalPopups
@@ -371,7 +499,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             activity.configure(value)
             configureActivityEvents()
         } catch {
-            if shortcutChanged { try? hotkey.register(code: old.hotkeyCode, modifiers: old.hotkeyModifiers) }
+            if shortcutChanged {
+                hotkey.unregister()
+                uni.configure(old)
+                try? hotkey.register(code: old.hotkeyCode, modifiers: old.hotkeyModifiers)
+            }
             throw error
         }
     }
@@ -462,7 +594,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
     }
+    private func focusFirstSession() {
+        quickFocusRequest += 1
+        let request = quickFocusRequest
+        _ = dismissal?.consumeLauncherDismissal(restoreFocus: false)
+        popup.hide(restoreFocus: false)
+        browserReports.close()
+        uniNotice?.orderOut(nil)
+        if sessionOverview.isShown { sessionOverview.openFirst(); return }
+        // Use the active list's ordering even when the floating icon is off.
+        // Do not open an overview popover just to close it on the next frame.
+        activity.refresh { [weak self] result in
+            guard let self, self.quickFocusRequest == request, !self.popup.isPresentingPalette,
+                  !self.sessionOverview.isShown else { return }
+            guard case .success(let snapshot) = result,
+                  let target = self.sessionOverview.firstActive(in: snapshot, finished: self.activity.finished) else {
+                self.popup.show()
+                return
+            }
+            self.focus(target, sessions: snapshot.context.targets.compactMap(\.session))
+        }
+    }
+
     private func switchSession(step: Int) {
+        quickFocusRequest += 1
         guard !preferences.finishRecordingCurrentShortcut() else { return }
         if sessionOverview.isSwitching { sessionOverview.cycle(step); return }
         if sessionOverview.isShown {
@@ -493,28 +648,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key); item.target = self; return item
     }
-    private func presentSessionPicker(repeatedHotkey: Bool) {
-        if NSApp.isActive, !popup.panel.isVisible, settings.defaultTerminalID == nil,
-           reportDesks.presentSessionPicker(repeatedHotkey: repeatedHotkey) { return }
-        popup.show(repeatedHotkey: repeatedHotkey)
+    private func addPaletteCommands(to menu: NSMenu) {
+        menu.addItem(item("Search CCS…", #selector(showPopup(_:))))
+        menu.addItem(item("Ask…", #selector(showAsk(_:))))
+        menu.addItem(item("Capture Screen Area…", #selector(askUniArea)))
     }
 
-    @objc func showPopup() {
-        guard let statusMenuOrigin, statusMenuOrigin === NSApp.keyWindow else { popup.show(); return }
-        presentSessionPicker(repeatedHotkey: false)
+    private enum PaletteAction { case search, ask, launcher }
+    private func presentPalette(_ action: PaletteAction = .launcher, menuSource: NSRunningApplication? = nil) {
+        quickFocusRequest += 1
+        sessionOverview.close()
+        browserReports.close()
+        uniNotice?.orderOut(nil)
+        switch action {
+        case .search: popup.invokeShortcut()
+        case .ask:
+            popup.invokeAsk(origin: menuSource?.localizedName, menuSource: menuSource)
+        case .launcher:
+            if dismissal?.consumeLauncherDismissal() != true { popup.invokePalette() }
+        }
+    }
+
+    @objc private func showPopup(_ sender: NSMenuItem) {
+        guard !popup.panel.isVisible, let menu = sender.menu as? PaletteMenu else { popup.show(); return }
+        popup.invokeShortcut(from: menu.selectionSource)
+    }
+    @objc private func showAsk(_ sender: NSMenuItem) {
+        presentPalette(.ask, menuSource: (sender.menu as? PaletteMenu)?.selectionSource)
+    }
+
+    private func currentButtonPress() -> (point: NSPoint, time: TimeInterval) {
+        if let event = NSApp.currentEvent, event.type == .leftMouseDown, let window = event.window {
+            return (window.convertPoint(toScreen: event.locationInWindow), event.timestamp)
+        }
+        return (NSEvent.mouseLocation, ProcessInfo.processInfo.systemUptime)
     }
 
     @objc private func showStatusMenu() {
         guard let button = status.button else { return }
-        // Opening the menu activates CCS. Only reuse a workspace that already
-        // owned keyboard focus before that activation.
-        statusMenuOrigin = NSApp.isActive && !popup.panel.isVisible ? NSApp.keyWindow : nil
+        let event = NSApp.currentEvent
+        let context = event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+        // The menu bar can bypass the local event monitor. Only a dismissal
+        // matched to this icon may consume its click.
+        dismissal?.clearLauncherPress()
+        let press = currentButtonPress()
+        switch statusClicks.press(at: press.point, time: press.time, context: context) {
+        case .firstSession: focusFirstSession(); return
+        case .toggle: presentPalette(); return
+        case .close(let previous):
+            quickFocusRequest += 1
+            if popup.isPresentingPalette { popup.hide() }
+            else if NSApp.isActive, let previous, !previous.isTerminated { previous.activate(options: []) }
+            return
+        case .menu: quickFocusRequest += 1
+        }
+        let source = NSWorkspace.shared.frontmostApplication
         popup.hide(restoreFocus: false)
         // A menu opened by an inactive LSUIElement can keep tracking after an
         // outside click. Activate first, then begin native tracking next cycle.
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.async { [weak self, weak button] in
             guard let self, let button else { return }
+            self.statusMenu.selectionSource = source
+            defer { self.statusMenu.selectionSource = nil }
             self.statusMenu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY - 2), in: button)
         }
     }
@@ -552,10 +748,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if reportDesks.sessions.terminating { return .terminateLater }
         let count = reportDesks.sessions.running.count
-        if count > 0 {
+        let asks = uni.runningAskCount
+        if count > 0 || asks > 0 {
+            popup.hide(restoreFocus: false)
             let alert = NSAlert()
-            alert.messageText = count == 1 ? "Quit CCS and close 1 embedded terminal?" : "Quit CCS and close \(count) embedded terminals?"
-            alert.informativeText = "Work in these terminals may stop. CCS will reopen saved conversations next time. Some unfinished prompts may be lost. Complete single-line drafts may be saved locally."
+            if count > 0 {
+                alert.messageText = count == 1 ? "Quit CCS and close 1 embedded terminal?" : "Quit CCS and close \(count) embedded terminals?"
+                alert.informativeText = "Work in these terminals may stop. CCS will reopen saved conversations next time. Some unfinished prompts may be lost. Complete single-line drafts may be saved locally."
+            } else {
+                alert.messageText = "Quit CCS while Uni is working?"
+            }
+            if asks > 0 {
+                let pending = asks == 1 ? "1 running Ask" : "\(asks) running Asks"
+                let separator = count > 0 ? "\n\n" : ""
+                alert.informativeText += "\(separator)Quitting interrupts \(pending). Work already performed by a tool may still take effect."
+            }
             let reviews = reportDesks.sessions.running.map(\.notes).filter { !$0.notes.isEmpty }
             if !reviews.isEmpty {
                 alert.informativeText += reviews.allSatisfy(\.isSavedLocally)
@@ -571,6 +778,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return waiting ? .terminateLater : .terminateNow
     }
     func applicationWillTerminate(_ notification: Notification) {
+        uni.stop()
         reportDesks.sessions.stopAll()
         codexEvents.stop(); activity.stop()
         if let claudeEvents { DistributedNotificationCenter.default().removeObserver(claudeEvents) }
@@ -583,7 +791,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func about() {
         popup.hide()
         let alert = NSAlert(); alert.messageText = "CCS \(Product.displayVersion)"
-        alert.informativeText = "A quick way back to your Claude Code and Codex sessions.\n\nNative macOS popup and terminal picker. Session data stays on your Mac.\n\nMIT licensed · github.com/alexamber/ccs"
+        alert.informativeText = "A quick way back to your Claude Code and Codex sessions.\n\nCCS indexes sessions locally. Ask Uni sends submitted questions and attachments to your selected provider.\n\nMIT licensed · github.com/alexamber/ccs"
         alert.addButton(withTitle: "OK"); alert.addButton(withTitle: "Project Website")
         if Product.donationURL != nil { alert.addButton(withTitle: "Buy me a coffee") }
         NSApp.activate(ignoringOtherApps: true)

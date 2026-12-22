@@ -176,8 +176,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     private func restoreLayout(_ layout: TopicWorkspaceHistory.Layout, showingSession: Bool = false) {
-        divider.restore(layout)
         sidebar.restore(layout)
+        divider.restore(layout)
         let terminal = active != nil && (showingSession || layout.terminal)
         // Missing files and closed sessions must always leave a usable pane.
         let list = layout.sessions || (!terminal && !artifactVisible)
@@ -409,6 +409,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                   pane.terminalArea.contains(pane.convert(point, from: nil)), self.window.attachedSheet == nil,
                   self.reviewPopover?.isShown != true, self.topicPopover?.isShown != true,
                   (self.window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+            pane.timeline.cancelScroll()
             if self.showingPicker { self.picker.deferBackgroundRefresh() }
             if self.window.isKeyWindow && event.momentumPhase.isEmpty {
                 self.lastPane = .terminal
@@ -473,10 +474,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                     if !event.isARepeat { self.reviewComments() }
                     return true
                 }
-            }
-            if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "l", self.displayedSession != nil {
-                if !event.isARepeat { self.toggleTimeline() }
-                return true
             }
             if flags == [.command, .option], event.keyCode == 17, self.displayedSession != nil {
                 if !event.isARepeat { self.manageCurrentTopic() }
@@ -554,7 +551,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         let start = WorkspaceStart.newSession(in: topic, provider: newProvider)
         let destination = start.directory.map { shortPath($0.path) } ?? "a new dated folder"
         let label = "New " + start.provider.title + " session in " + destination
-        let help = label + " (⌘T or ⌘N)\nPress " + picker.filters.settings.hotkeyLabel + " again in Sessions for a new dated folder."
+        let help = label + " (⌘T or ⌘N)\nPress " + picker.filters.settings.hotkeyLabel + " twice for a new dated folder."
         picker.setNewSessionLabel(label, help: help)
     }
 
@@ -667,7 +664,14 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if case .launch(.new, _) = destination, selecting { bringForward(); return }
         if !isOpen { window.setFrame(screen.visibleFrame.insetBy(dx: 12, dy: 12), display: false) }
         rememberVisit()
-        generation += 1; cancelLaunch(); stopSearches(); releaseSession()
+        generation += 1; cancelLaunch(); stopSearches()
+        // Keep the terminal host mounted through a direct replacement. A
+        // chooser or a confirmation sheet really does need its own layout.
+        switch destination {
+        case .running: releaseSession(replacing: true)
+        case .launch(let action, _): releaseSession(replacing: action.session?.isLarge != true)
+        case .chooser: releaseSession()
+        }
         folder = directory; initialFolder = directory
         sharedRoot = nil
         self.scratch = scratch
@@ -1462,7 +1466,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         updateChoices()
         if reveal {
             sessions.history?.focused(active.key)
-            active.terminal.timeline.refreshLog()
+            active.terminal.timeline.refresh()
         }
         if moveFocus { focusVisiblePane() }
         sessions.changed()
@@ -1503,8 +1507,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             ("Open File…", #selector(browseArtifact)), ("Clear Document", #selector(clearDocument))
         ])
         header.session.menu = menu([
-            ("Show Terminal", #selector(toggleTerminal)), ("Show Timeline", #selector(toggleTimeline)), nil,
-            ("New Session", #selector(newSessionHere)),
+            ("Show Terminal", #selector(toggleTerminal)), ("New Session", #selector(newSessionHere)),
             ("Reopen Closed Session", #selector(reopenLastSession)), nil,
             ("End Session…", #selector(endSession))
         ])
@@ -1635,6 +1638,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         let key = action.session?.key ?? "report:" + UUID().uuidString
         guard sessions.reserve(key) else {
+            if active == nil { sidebar.removeTerminal() }
             if !showingPicker { showChooser(); loadHistory() }
             picker.showError("This conversation is already opening.")
             return
@@ -1647,7 +1651,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if action.session == nil || direct {
             stopSearches()
             if active != nil || self.document != nil { rememberVisit() }
-            releaseSession()
+            releaseSession(replacing: true)
             terminal.wantsLayer = true
             terminal.layer?.backgroundColor = (sessions.backgroundColor ?? ReportEmbeddedTerminal.defaultBackground).cgColor
             terminal.setZoom(terminalZoom)
@@ -2088,7 +2092,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 }
 
 extension ReportDesk: NSMenuItemValidation {
-    @objc func toggleTimeline() { displayedSession?.terminal.timeline.toggleLog() }
     @objc func toggleFiles() { toggleBrowser(.files) }
     @objc func manageCurrentTopic() {
         guard let session = displayedSession?.target.session else { return }
@@ -2111,9 +2114,6 @@ extension ReportDesk: NSMenuItemValidation {
         case #selector(endSession): return active != nil && !selecting
         case #selector(addComment): return canAddComment
         case #selector(reviewComments): return canReviewComments
-        case #selector(toggleTimeline):
-            item.title = displayedSession?.terminal.timeline.logVisible == true ? "Hide Timeline" : "Show Timeline"
-            return displayedSession != nil
         case #selector(manageCurrentTopic):
             return displayedSession != nil && !filing
         case #selector(toggleFiles):

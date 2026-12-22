@@ -93,9 +93,14 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
     let scopeButton = PlainButton()
     func redrawSelection() { table.needsDisplay = true; table.selectedRowIndexes.forEach { table.rowView(atRow: $0, makeIfNecessary: false)?.needsDisplay = true } }
     private let searchHint = ArtifactLabel(labelWithString: "Filenames and paths · all session dates")
+    private(set) var contentMatches = [String: String]()
+    private var contentEnabled = false, listAllFiles = false
+    var searchFileContents = { UserDefaults.standard.object(forKey: "CCS.searchFileContents") as? Bool ?? true }
     private let searcher: ArtifactSearch
     private var searchQuery: String?, searchFolders = Set<String>()
     private(set) var isGlobalSearch = false
+    private(set) var searchingFiles = false
+    private(set) var resultsLimited = false
     private var interacted = false
     private let visibleRowLimit: Int?
     private var request = 0, pending: DispatchWorkItem?
@@ -109,7 +114,7 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
          opener: @escaping (SessionArtifact) -> Bool = ArtifactService.shared.open) {
         self.sharedSearch = sharedSearch
         self.loader = loader; self.opener = opener; self.folderButton = folderButton
-        searcher = ArtifactSearch(load: loader)
+        searcher = ArtifactSearch(progressInterval: sharedSearch ? 0.12 : 0, load: loader)
         self.visibleRowLimit = visibleRowLimit
         super.init(frame: .zero)
         folderButton.onOpened = { [weak self] in self?.onOpened?() }
@@ -173,9 +178,13 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         else { scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true }
     }
     private func receiveSearch(_ result: ArtifactSearchSnapshot) {
+        searchingFiles = result.searching
+        contentMatches = result.contentMatches
+        resultsLimited = result.limited || result.incompleteFolders > 0
         allFiles = result.files; applyFilter()
         location.stringValue = "\(files.count) \(files.count == 1 ? "file" : "files")"
         var text = result.searching ? "Searching folders \(result.searched)/\(result.total)…" : result.files.isEmpty ? "No files match." : "\(result.searched) session folders searched."
+        if result.searching && result.searched == result.total { text = "Searching file contents…" }
         if result.incompleteFolders > 0 { text += " Some folders were skipped or limited." }
         if result.limited { text += " Showing limited results." }
         status.stringValue = text; status.toolTip = text; status.isHidden = false
@@ -189,6 +198,7 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         guard refresh || isGlobalSearch || self.folder != folder else { return }
         let changed = isGlobalSearch || self.folder != folder
         searcher.cancel(); searchQuery = nil; isGlobalSearch = false
+        searchingFiles = false; resultsLimited = false; contentMatches.removeAll()
         heading.stringValue = sharedSearch ? "Files" : "Files in this folder"; filter.isHidden = sharedSearch; searchHint.isHidden = true
         folderButton.isHidden = false
         table.setAccessibilityLabel("Files in the selected session’s folder")
@@ -215,10 +225,15 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         pending = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
-    func showSearch(query: String, folders: [String], topic: String? = nil) {
-        guard searchQuery != query || searchFolders != Set(folders) else { return }
+    func showSearch(query: String, folders: [String], topic: String? = nil, allowEmpty: Bool = false) {
+        let contents = sharedSearch && searchFileContents()
+        let allowAll = allowEmpty || topic != nil
+        guard searchQuery != query || searchFolders != Set(folders) || listAllFiles != allowAll || contentEnabled != contents else { return }
         request += 1; pending?.cancel(); searcher.onUpdate = nil
+        searcher.stopContent(discardIndex: contentEnabled && !contents)
+        contentEnabled = contents; listAllFiles = allowAll; contentMatches.removeAll()
         searchQuery = query; searchFolders = Set(folders); isGlobalSearch = true
+        searchingFiles = true; resultsLimited = false
         interacted = false
         folder = topic == nil ? nil : folders.first
         folderButton.setFolder(folder); folderButton.isHidden = folder == nil
@@ -234,12 +249,22 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
                 guard let self, revision == self.request, self.isGlobalSearch else { return }
                 self.receiveSearch(result)
             }
-            self.searcher.search(query, folders: folders, allowEmpty: topic != nil)
+            self.searcher.search(query, folders: folders, allowEmpty: allowAll, contents: contents)
         }
         allFiles = []; applyFilter(); location.stringValue = ""
         pending = work; DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
     }
-    func cancel() { request += 1; pending?.cancel(); pending = nil; searcher.cancel(); searchQuery = nil }
+    func cancel() {
+        request += 1; pending?.cancel(); pending = nil
+        searcher.cancel(); searchQuery = nil; searchingFiles = false; resultsLimited = false
+        contentMatches.removeAll()
+    }
+    func resetContentSearch() {
+        searcher.stopContent(discardIndex: true)
+        guard isGlobalSearch else { return }
+        cancel()
+        interacted = false; allFiles.removeAll(); applyFilter()
+    }
     func invalidateSearch() { if isGlobalSearch { cancel() } }
     private func applyFilter() {
         let query = filter.stringValue
@@ -283,11 +308,12 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         guard files.indices.contains(row) else { return }
         open(files[row])
     }
-    func open(_ file: SessionArtifact) {
+    @discardableResult func open(_ file: SessionArtifact) -> Bool {
         if onOpenReport?(file, files) == true {
             ArtifactService.shared.recordOpen(file); onOpened?()
         } else if opener(file) { onOpened?() }
-        else { status.isHidden = false; status.stringValue = "Couldn’t open this file. It may have moved." }
+        else { status.isHidden = false; status.stringValue = "Couldn’t open this file. It may have moved."; return false }
+        return true
     }
     @objc private func previewClicked(_ sender: NSButton) {
         let row = table.row(for: sender)
@@ -307,7 +333,8 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         icon.contentTintColor = .secondaryLabelColor
         let parent = isGlobalSearch ? shortPath(file.url.deletingLastPathComponent().path) : (file.relativePath as NSString).deletingLastPathComponent
         let context = parent.isEmpty ? file.kind : parent + " · " + file.kind
-        let hint = ArtifactLabel(labelWithString: context + " · " + (file.openCount > 0 ? "Opened before" : "Updated " + ageString(file.modifiedAt.timeIntervalSince1970)))
+        let detail = contentMatches[file.url.path] ?? (context + " · " + (file.openCount > 0 ? "Opened before" : "Updated " + ageString(file.modifiedAt.timeIntervalSince1970)))
+        let hint = ArtifactLabel(labelWithString: detail)
         hint.font = .systemFont(ofSize: 10); hint.textColor = .secondaryLabelColor; hint.lineBreakMode = .byTruncatingMiddle
         let text = NSStackView(views: [name, hint]); text.orientation = .vertical; text.alignment = .leading; text.spacing = 2
         name.widthAnchor.constraint(equalTo: text.widthAnchor).isActive = true

@@ -81,6 +81,14 @@ final class TerminalTranscriptOverlay: NSView {
     private var typingUntil = 0.0
     private var typingDeadline = 0.0
     private var firstVisibleFrame = true
+    private struct Anchor {
+        let row, column, cursor, top: Int
+        let glyph: String
+        let buffer: Terminal.BufferKind
+    }
+    private var anchor: Anchor?
+    private var awaitingRepaint = false
+    private var checkingPosition = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -108,13 +116,33 @@ final class TerminalTranscriptOverlay: NSView {
         if !prompt.isHidden { prompt.isHidden = true }
     }
 
-    // Let the terminal echo keys immediately. Coalesce only our extra
-    // snapshot and decoration, with a bound for continuous typing.
+    // Inspect just the previous prompt row after a parsed output batch. A
+    // multiline editor can move its header without moving the caret. Bypass
+    // the typing delay when either moves, including a shrink back to one line.
+    func outputChanged() {
+        scheduleRefresh()
+        guard !checkingPosition, anchor != nil || awaitingRepaint, prompt.style != .plain, let source,
+              window?.isVisible == true, !isHiddenOrHasHiddenAncestor,
+              CACurrentMediaTime() >= resumePromptAt, !source.selectionActive else { return }
+        if let anchor {
+            guard let probe = source.terminalContentSnapshot(region: .rows(anchor.row..<(anchor.row + 1))) else { return }
+            if probe.bufferKind == anchor.buffer, probe.liveTopRow == anchor.top,
+               probe.cursorRow == anchor.cursor, let row = probe.rows.first,
+               row.cells.indices.contains(anchor.column), row.cells[anchor.column].text == anchor.glyph { return }
+        }
+        checkingPosition = true
+        defer { checkingPosition = false }
+        refresh()
+    }
+
+    // Ordinary typing still coalesces draft detection and full snapshots.
     func noteInput() {
         let now = CACurrentMediaTime()
         if typingDeadline == 0 { typingDeadline = now + 0.24 }
         typingUntil = min(now + 0.10, typingDeadline)
         recentInputUntil = now + 0.5
+        if prompt.isHidden { awaitingRepaint = true }
+        resumePromptAt = 0
         scheduleRefresh()
     }
 
@@ -179,6 +207,17 @@ final class TerminalTranscriptOverlay: NSView {
             updateDraft(in: snapshot, position: position)
         }
         updatePrompt(in: snapshot, position: position, metrics: metrics, source: source, selected: selected)
+        if !prompt.isHidden, let position {
+            let row = snapshot.rows[position.row]
+            anchor = Anchor(row: row.absoluteRow, column: position.column, cursor: snapshot.cursorRow,
+                            top: snapshot.liveTopRow, glyph: row.cells[position.column].text, buffer: snapshot.bufferKind)
+            awaitingRepaint = false
+        } else {
+            // A provider can erase the old header in one batch and paint the new
+            // one in the next. Keep following that edit across the blank frame.
+            awaitingRepaint = (anchor != nil || awaitingRepaint) && hasRecentInput && !selected
+            anchor = nil
+        }
         if firstVisibleFrame && snapshot.rows.contains(where: { $0.cells.contains(where: { !$0.isBlank }) }) {
             firstVisibleFrame = false
             source.requestRedraw()
@@ -244,7 +283,11 @@ final class TerminalTranscriptOverlay: NSView {
             let row = snapshot.rows[index]
             if let column = row.cells.firstIndex(where: { !$0.isBlank && $0.text != " " }) {
                 let continuation = continuesPreviousLine(index)
-                if !continuation, TerminalTranscriptRole.classify(row.cells[column].text) == .prompt {
+                let glyph = row.cells[column].text
+                // Codex can use » at the live input. Keep it local to the composer
+                // so quoted output does not gain prompt coloring or timeline stops.
+                let doubleChevron = glyph == "»" && (snapshot.inputState.bracketedPasteMode || paper != .defaultColor)
+                if !continuation, doubleChevron || TerminalTranscriptRole.classify(glyph) == .prompt {
                     if column == 0 && (index == start || paper != .defaultColor) { return (cursor, index, column) }
                     if isRule(index - 1) { return (cursor, index, column) }
                     // A continuation can itself start with a quoted chevron.

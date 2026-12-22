@@ -1,8 +1,28 @@
 import AppKit
 
+/// AppKit sends resize notifications for divider drags, pane visibility,
+/// terminal replacement and window resizes alike. Only a divider interaction
+/// should update the preferred geometry.
+class WorkspaceSplitView: NSSplitView {
+    private(set) var adjustingDivider = false
+
+    override func mouseDown(with event: NSEvent) {
+        adjustingDivider = true
+        defer { adjustingDivider = false }
+        super.mouseDown(with: event)
+    }
+
+    override func setPosition(_ position: CGFloat, ofDividerAt index: Int) {
+        let wasAdjusting = adjustingDivider
+        adjustingDivider = true
+        defer { adjustingDivider = wasAdjusting }
+        super.setPosition(position, ofDividerAt: index)
+    }
+}
+
 /// AppKit tracks the native divider. Resizing the whole window preserves the
 /// preferred split, even after the panes temporarily reach their minimums.
-final class ReportDivider: NSSplitView, NSSplitViewDelegate {
+final class ReportDivider: WorkspaceSplitView, NSSplitViewDelegate {
     private(set) var fraction: CGFloat = 0.6
     private var positioning = false
     var onChange: ((CGFloat) -> Void)?
@@ -11,10 +31,14 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
     // the document split exactly, including after a resize or divider drag.
     private var sessionsVisible = false
     private var sideVisible = true
+    private weak var listOnly: WorkspaceSessionPane?
     private var divided: Bool { reportVisible && sideVisible }
 
     func setSide(visible: Bool, split: Bool) {
-        guard visible != sideVisible || split != sessionsVisible else { return }
+        let pane = subviews.last as? WorkspaceSessionPane
+        let list = visible && !split && pane?.hasChooser == true ? pane : nil
+        guard visible != sideVisible || split != sessionsVisible || list !== listOnly else { return }
+        listOnly = list
         sideVisible = visible
         sessionsVisible = split
         subviews.last?.isHidden = !visible
@@ -24,9 +48,11 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
     private(set) var pairedFraction: CGFloat?
     private(set) var stackedFraction: CGFloat?
     private var minimum: CGFloat {
-        min(320, floor(available * (sessionsVisible ? 0.42 : 0.5)))
+        if listOnly != nil { return min(320, ceil(available * 0.53)) }
+        return min(320, floor(available * (sessionsVisible ? 0.42 : 0.5)))
     }
     private var maximum: CGFloat {
+        if listOnly != nil { return available - min(310, floor(available * 0.47)) }
         if columns { return available - WorkspaceSessionPane.columnThreshold }
         if sessionsVisible { return max(minimum, available - min(410, max(302, floor(available / 2)))) }
         return available - minimum
@@ -64,7 +90,10 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
         arrange()
     }
     func balance() {
-        if sessionsVisible {
+        if let listOnly {
+            listOnly.setColumnWidth(nil)
+            arrange()
+        } else if sessionsVisible {
             if columns { pairedFraction = nil } else { stackedFraction = nil }
             arrange()
         } else { setPosition(round(available / 2), ofDividerAt: 0) }
@@ -74,6 +103,9 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) { arrange() }
 
     private var preferredWidth: CGFloat {
+        if let listOnly {
+            return max(minimum, min(maximum, available - listOnly.preferredColumnWidth))
+        }
         let proportion: CGFloat
         if columns { proportion = pairedFraction ?? 0.35 }
         else if sessionsVisible { proportion = stackedFraction ?? 0.50 }
@@ -104,7 +136,9 @@ final class ReportDivider: NSSplitView, NSSplitViewDelegate {
         guard divided, !positioning, subviews.count == 2, available > 0 else { return }
         let width = subviews[0].frame.width
         guard abs(width - preferredWidth) >= 0.5 else { return }
-        if columns { pairedFraction = width / available }
+        guard adjustingDivider else { arrange(); return }
+        if let listOnly { listOnly.setColumnWidth(available - width) }
+        else if columns { pairedFraction = width / available }
         else if sessionsVisible { stackedFraction = width / available }
         else {
             fraction = width / available

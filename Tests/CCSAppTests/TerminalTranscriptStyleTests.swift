@@ -70,6 +70,95 @@ final class TerminalTranscriptStyleTests: XCTestCase {
         XCTAssertFalse(marker.isHidden, "A repainted composer still owns its arrow")
     }
 
+    @MainActor func testUniMovesWithGrowingAndShrinkingDraftBeforeTypingDelay() throws {
+        _ = NSApplication.shared
+        let pane = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 610, height: 245))
+        let window = NSWindow(contentRect: pane.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.orderFront(nil)
+        defer { pane.stop(); window.close() }
+        try pane.start(command: "exec /bin/cat", directory: "/tmp", environment: [:])
+        pane.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(pane.terminal)
+        let overlay = try XCTUnwrap(pane.subviews.compactMap { $0 as? TerminalTranscriptOverlay }.first)
+        let marker = overlay.prompt
+        // Explicit cursor positioning keeps the caret on row 6 across each
+        // newline. The header moves up, so a cursor-only check would miss it.
+        let top = "\u{1b}[?1049h\u{1b}[?2004h\u{1b}[48;5;238m"
+        let one = "\u{1b}[2J\u{1b}[6;1H» hello"
+        let two = "\u{1b}[2J\u{1b}[5;1H» hello\u{1b}[6;1H  world"
+        view.feed(text: top + one)
+        overlay.refresh()
+        XCTAssertFalse(marker.isHidden)
+        let original = marker.frame
+        let size = view.getWindowSize()
+        let rowHeight = CGFloat(size.ws_ypixel) / CGFloat(size.ws_row) / window.backingScaleFactor
+        for _ in 0..<3 {
+            overlay.noteInput()
+            view.feed(text: two)
+            pane.rangeChanged(source: view, startY: 4, endY: 5)
+            XCTAssertFalse(marker.isHidden)
+            XCTAssertEqual(marker.frame.midY, original.midY + rowHeight, accuracy: 0.6)
+            overlay.noteInput()
+            view.feed(text: "\u{1b}[2J")
+            overlay.outputChanged()
+            XCTAssertTrue(marker.isHidden)
+            view.feed(text: one)
+            overlay.outputChanged()
+            XCTAssertFalse(marker.isHidden)
+            XCTAssertEqual(marker.frame, original)
+        }
+    }
+
+    func testCodexDoubleChevronShowsUniWithoutReplacingTerminalText() throws {
+        _ = NSApplication.shared
+        let pane = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 610, height: 245))
+        let window = NSWindow(contentRect: pane.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.orderFront(nil)
+        defer { pane.stop(); window.close() }
+        try pane.start(command: "exec /bin/cat", directory: "/tmp", environment: [:])
+        pane.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(pane.terminal)
+        let overlay = try XCTUnwrap(pane.subviews.compactMap { $0 as? TerminalTranscriptOverlay }.first)
+        let marker = overlay.prompt
+        // A shaded Codex input with a purple double chevron and the caret before the placeholder.
+        view.feed(text: "\u{1b}[?1049h\u{1b}[?1002h\u{1b}[?2004h\u{1b}[3;1H\u{1b}[48;5;238m\u{1b}[38;5;141m» \u{1b}[2mAsk Codex to do anything\u{1b}[0m\u{1b}[3;3H")
+        overlay.refresh()
+        XCTAssertEqual(pane.promptStyle, .uni)
+        XCTAssertFalse(marker.isHidden)
+        XCTAssertGreaterThan(marker.frame.width, 0)
+        let size = view.getWindowSize()
+        let width = CGFloat(size.ws_xpixel) / CGFloat(size.ws_col) / window.backingScaleFactor
+        XCTAssertLessThanOrEqual(marker.frame.maxX, view.frame.minX + 2 * width)
+        XCTAssertFalse(pane.hasDraft)
+        XCTAssertEqual(view.terminalContentSnapshot(region: .viewport)?.cursorColumn, 2)
+        if let path = ProcessInfo.processInfo.environment["CCS_TEST_CHEVRON_CAPTURE"] {
+            view.requestRedraw()
+            if view.isUsingMetalRenderer { view.drawMetalFrameNow() }
+            captureWindow(window, to: path)
+        }
+
+        view.setSelectionRange(start: Position(col: 0, row: 2), end: Position(col: 11, row: 2))
+        overlay.refresh()
+        XCTAssertTrue(marker.isHidden)
+        XCTAssertEqual(view.getSelection(), "» Ask Codex")
+        view.selectNone()
+        pane.promptStyle = .plain
+        XCTAssertTrue(marker.isHidden)
+        pane.promptStyle = .uni
+        XCTAssertFalse(marker.isHidden)
+        view.feed(text: "\u{1b}[3;3H\u{1b}[Khello")
+        overlay.refresh()
+        XCTAssertFalse(marker.isHidden)
+        XCTAssertTrue(pane.hasDraft)
+        view.feed(text: "\u{1b}[4;1Hordinary output")
+        overlay.refresh()
+        XCTAssertTrue(marker.isHidden)
+    }
+
     func testUniFillsTheLineWithoutStretchingAtDifferentBackingScales() throws {
         _ = NSApplication.shared
         for (width, scale) in [(16, 1), (16, 2), (17, 2), (20, 2)] {

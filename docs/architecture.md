@@ -7,11 +7,13 @@ defines the build in `Package.swift`; macOS 14 is the minimum supported version.
 | --- | --- |
 | `Sources/CCSCore` | Session indexing, live status, Terminal activation, dated folders, settings, app discovery and CLI installation |
 | `Sources/CCSApp` | AppKit workspace, SwiftTerm terminals, file previews, picker, Settings, menu bar and shortcuts |
+| `Sources/CCSAskUni` | Selection capture, Ask composer, provider requests, local history and topic exports |
 | `Sources/CCSCLI` | Argument parsing, text/JSON commands and terminal picker |
 | `Sources/CTerminal` | Small ncurses bridge for terminal input and drawing |
-| `macOS` | Bundle metadata, Apple-events entitlement and icon generator |
+| `macOS` | Bundle metadata, app and CLI entitlements, and icon generator |
 | `Tests/CCSCoreTests` | Shared-engine regression and safety tests |
-| `Tests/CCSAppTests` | Native focus routing and foreground responsiveness tests |
+| `Tests/CCSAppTests` | Native focus routing, palette, workspace and foreground responsiveness tests |
+| `Tests/CCSAskUniTests` | Capture, request routing, provider protocols, retention and topic exports |
 | `scripts/check-native.py` | Developer-only packaged CLI and real PTY integration checks |
 | `scripts` | Build, signing, notarization, local installation and cask generation |
 | `Casks` / `Formula` | Download installation / optional local source build |
@@ -35,11 +37,37 @@ goes through the shared settings store. `SessionEmptyState` derives a recovery
 action from the active restrictions and installed commands. The first launch
 can go directly to provider setup without an extra setup window.
 
-Session metadata comes from Claude's local transcripts. Live status is refreshed
+Claude session metadata comes from local transcripts. Live status is refreshed
 from `claude agents --json`, including immediately before activation. An unknown
 live state prevents Claude resume. Existing Terminal tabs are matched by process TTY;
 commands are passed as quoted arguments to AppleScript rather than interpolated
 into AppleScript source.
+
+## Search and Ask Uni
+
+`Popup` owns the shared AppKit panel. `UniController` hosts the SwiftUI
+composer and Ask settings. The Search shortcut snapshots a local terminal
+selection before focus changes and defers external selection reads until Ask.
+A launcher click can check for selected text while showing Search. An explicit
+Ask can use the optional Google Docs Copy fallback. Region capture uses
+ScreenCaptureKit and local text recognition.
+
+`PaletteHistorySearch` combines provider sessions with a snapshot of local
+Ask history, moving large searches off the main thread. `PaletteRow` merges
+linked results by provider and session ID. `UniSessionVisibility` checks the
+`.ccs-asks-only` marker in the session directory so a resumable Ask can stay
+out of the workspace list until the user opens, pins or files it.
+
+Under automatic history, typed requests start a provider session. Codex uses
+app-server over standard I/O and Claude uses the streaming CLI. Each turn
+launches a process, checks the session ID and routes provider questions and
+approvals through the palette. Closing the panel leaves jobs running.
+Quick and Temporary requests run with restricted tools and provider session
+persistence disabled. Promoting a Quick ask supplies its previous text and
+sources to the first saved turn. Later turns resume by ID. `Archive` keeps
+owner-only local snapshots and generated briefs under
+`~/Library/Application Support/Ask Uni`. Temporary conversations stay in
+memory until explicitly saved.
 
 ## Embedded sessions
 
@@ -83,12 +111,12 @@ so it can group running commands and fold completed activity. Codex handles
 scroll events in that mode. The Scrollback setting selects inline mode instead.
 Both choices apply only to new or resumed internal clients.
 
-The strip and timeline list share an index of terminal rows
-and saved turns. The reader incrementally processes complete transcript lines
-while navigation is visible. Selecting a turn scrolls the terminal or opens
-the inline reader for messages without retained rows, including all saved
-turns in the alternate screen. Only expanding the list changes the
-terminal width. See [measurements](workspace-performance.md).
+The milestone strip overlays the live terminal without changing its size.
+In the normal buffer it indexes retained rows and scrolls directly to them.
+In a mouse-tracked alternate screen the provider owns scrolling. CCS reads
+short saved previews and sends bounded wheel reports, checking the visible
+text between batches. Input, focus loss and session changes cancel the jump.
+See [measurements](workspace-performance.md).
 
 `WorkspaceBrowser` switches between Topics and Files. Files shows the session
 directory tree with optional shortcuts above it. `WorkspacePins` stores explicit
@@ -153,8 +181,10 @@ There is at most one tab read and one metadata lookup in flight; generation chec
 discard results after a tab/app switch or settings change. A nonactivating
 panel stays as a compact persistent unicorn. Hovering it for 120 ms reveals the
 name without keyboard focus or file discovery; leaving collapses it immediately.
-Clicking shows active sessions. Right-clicking an identified Terminal session
-opens its searchable file selector. Losing keyboard focus collapses it. All phases retain the same
+A click toggles the shared palette. A double-click focuses the first active
+session or opens Search if the list is empty. The context menu offers
+**Session Files…** for an identified Terminal session. Losing keyboard focus
+collapses the file selector. All phases retain the same
 saved draggable anchor (initially near the upper-right of the display). A nonblocking 180 ms AppKit animation interpolates
 the frame and corner radius; interrupted transitions begin from the current frame.
 The unicorn mark remains visible throughout. The expanded selector fits up to five
@@ -183,10 +213,15 @@ and two subdirectory levels, excluding symlinks, hidden files, packages, common
 source/build/cache directories, and housekeeping documents. Each scan stops after
 2,500 entries or one second between enumeration steps, and retains up to 100 files.
 `ArtifactService` serializes discovery and a local usage ledger, with a five-second,
-32-folder cache. No file contents are indexed and no filesystem watcher runs.
-`ArtifactSearch` coordinates progressive cross-folder filename/path discovery
-through the existing artifact loader. Query edits reuse discovered metadata;
-scope changes and dismissal invalidate pending results. The search is bounded to
+32-folder cache. Discovery reads metadata without a filesystem watcher.
+`ArtifactSearch` coordinates progressive cross-folder filename and path
+discovery. With content search enabled, queries of at least two non-space
+characters can also match text in discovered local documents.
+`ArtifactContentIndex` extracts text on a serial queue and caches it in memory.
+It skips cloud placeholders, files over 8 MiB and PDFs that disallow copying.
+Search covers up to 512 KiB of text per file and the first 80 PDF pages.
+Query edits reuse discovered metadata and cached text. Changes to the search
+scope and dismissal invalidate pending results. The search is bounded to
 10,000 discovered files and 200 displayed matches, with partial-result notices.
 The browser preserves row positions once the user interacts with search results.
 
@@ -202,8 +237,8 @@ protected child names are skipped before requesting their properties. A readabil
 check alone is not sufficient to prevent macOS folder-access prompts.
 
 Option-Tab and Option-Shift-Tab have distinct Carbon hotkey IDs. They navigate
-the same `SessionOverview` popover and activity snapshot as the unicorn’s context
-menu. An on-demand activity refresh also works when the unicorn is disabled.
+the `SessionOverview` popover. The unicorn’s double-click action uses the
+same active-session ordering. An on-demand activity refresh also works when the unicorn is disabled.
 Before opening the popover, CCS captures the foreground terminal. A dedicated
 queue reads its selected TTY and the snapshot maps that TTY to a row, including
 alternate viewers of the same conversation. The menu accumulates key presses
@@ -262,7 +297,8 @@ Native menu tracking and modal confirmation sheets retain AppKit's behavior.
 The Carbon shortcut tracks press/release events rather than suppressing quick
 presses with a timer; held-key repeats do not launch repeated sessions.
 
-Releases use Developer ID signing, hardened runtime, Apple-events entitlement,
-notarization and stapling. Direct distribution retains the Terminal/process
+Releases use Developer ID signing, hardened runtime, notarization and stapling.
+Both executables have the Apple events entitlement. Only the app has the audio
+input entitlement for voice sessions in embedded terminals. Direct distribution retains the Terminal/process
 integration tested during the App Store feasibility investigation. The retired
 Python/Hammerspoon implementation and sandbox probe are preserved in Git history.

@@ -1,28 +1,32 @@
 # CCS
 
-Press **Option-Space** to search Claude Code and Codex conversations on macOS.
-Press **Return** to resume work. CCS finds an open session first. By default,
-new and resumed sessions open in a CCS workspace where you can browse files,
-review code and send selected passages with your next prompt.
+CCS brings Claude Code and Codex together on macOS. Press **Option-Space**
+to search conversations, topics and files. Press **Return** to focus an open
+session or resume a saved one.
 
-**CCS 2.3.1, build 36** gives the terminal more room. Resize the Files sidebar, open a more compact Sessions pane and use **⇧⌘L** to show the full Timeline. Choose **Check for Updates** in CCS to upgrade from an earlier release.
+Select text and press **Option-Shift-Space** to ask a question in Uni.
+Review the attachment, add an instruction and press **Return** to send it.
+Continue the conversation in the palette or open it in the CCS workspace
+alongside your files.
 
-See the [CCS 2.3.1 release notes](docs/release-notes-2.3.1.md) before upgrading.
+Read [what’s new in CCS 2.4](docs/release-notes-2.4.0.md).
+Choose **Check for Updates** in CCS to upgrade.
 
 ## Common uses
 
 - **Resume yesterday’s work.** Search by topic or project folder and press **Return** to focus the existing workspace or Apple Terminal tab, or reopen a saved session.
 - **Switch between running sessions.** Hold **Option**, tap **Tab** to cycle through active sessions, then release **Option** to jump to the selected one.
-- **Answer a waiting session.** Enable **Settings → Floating unicorn → Show unicorn**. The firefly marks unread updates. Click the floating unicorn or press **Option-Tab** to see **Needs attention** at the top, then select the session.
-- **Find a report when you forget which chat it came from.** Type part of its filename in the picker. The file results show matching documents and their project folders. Select a file and press **Return** to open it.
-- **Start fresh.** In the picker, press **Shift-Return** to start a new conversation in the selected session’s folder, or **⌘N** to start in the open topic. From All sessions, **⌘N** creates a dated folder.
+- **Answer a waiting session.** Press **Option-Tab** to see **Needs attention** at the top. With **Settings → Floating unicorn → Show unicorn** enabled, the firefly marks unread updates.
+- **Investigate a message.** Select it in Slack, press **Option-Shift-Space**, add a question and press **Return**. Use **Shift-Option-4** for a screenshot.
+- **Find a report when you forget which chat it came from.** Press **Option-Space** and type `file:` followed by part of the filename or a phrase from the report. Select a file and press **Return** to open it.
+- **Start fresh.** Press **⌘N** in the palette for a new question. For a full session in a dated folder, press **Option-Space** twice. Press **Shift-Return** on a session to reuse its folder and provider.
 
 Requires macOS 14 or later, Terminal.app, and at least one installed command,
-`claude` or `codex`. The native app and the `ccs` terminal picker share the same session history.
+`claude` or `codex`. The native app and the `ccs` terminal picker share provider session history. The palette also includes local Uni history.
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.3.1/CCS-2.3.1-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.4.0/CCS-2.4.0-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -58,17 +62,42 @@ It backs up an existing app and command before replacing them. If needed, add
 
 ## Use
 
-Press **Option-Space** to open the native picker. Type to search, use the arrow
-keys to select, and press Enter to focus, attach, or resume a session. Click to
-select a row or double-click to open it. New and saved sessions open in CCS by
-default. Select **Settings → Picker → Default terminal → Apple Terminal** to
-use Terminal.app instead. Running sessions keep their original terminal.
+Press **Option-Space** for Search. Press it again while the list is visible to
+start a session in a new dated folder, even when browsing a topic. **⌘K** in
+the workspace still opens the **Sessions** pane.
+
+Click the floating unicorn, its docked icon or the CCS menu bar icon to open
+Search. When CCS detects highlighted text, **Ask about selection** opens a
+draft with that text attached. Click either icon again to close the palette.
+Double-click either icon to focus the first active session in the **⌥Tab**
+list. If the list is empty, CCS opens Search.
+Right-click either icon for **Search CCS…**, **Ask…**, **Capture Screen
+Area…** and **Settings…**. The menu bar also offers **New Dated Session**.
+
+- **All** searches chats, topics and files across dates and enabled providers. Choose a filter or type a prefix such as `chat: rollout`, `ask: timeouts`, `topic: mobile` or `file: launch plan`. Choose **All** to remove a filter while keeping your search words.
+- **Asks** shows Uni history, including quick asks and saved conversations. Type `ask:` to browse or add words to match questions, selected text and answers. A linked provider session appears once. Press **Return** to continue.
+- **Chats** searches local Uni questions and answers alongside indexed Claude and Codex sessions. With an empty query, completed Asks that you’ve read stay in **All** and **Asks** until you add them to the workspace.
+- **Topics** finds topic names. Press **Return** on a topic to browse its conversations and files.
+- **Files** searches known topic and session folders. Press **Space** on a file to preview it.
+- **Ask** or **Option-Shift-Space** copies the current search text into a question for review. Typing in Search never sends a question.
+- **Browse** or **⌘B** expands the list to show separate topic and file panes, dates and provider filters. Choose **Collapse** or press **⌘B** again to return to the compact list.
+
+New and resumed provider sessions open in CCS by default. To use Terminal.app,
+choose **Settings → Picker → Default terminal → Apple Terminal**.
+Running sessions keep their original terminal.
 
 | Shortcut | Action |
 | --- | --- |
-| Option-Tab / Option-Shift-Tab | Cycle active Terminal sessions; release Option to focus |
-| Option-Space while the picker has focus | New session in a dated folder, even when browsing a topic |
-| Cmd-N | New session in the current topic, or a dated folder if there is no topic |
+| Option-Space | Open Search or return to it from Ask |
+| Option-Space again with the list visible | Start a new dated session |
+| Option-Shift-Space | Ask about selected text or the current search |
+| Cmd-K in Ask | Return to Search |
+| Cmd-K in the workspace | Toggle the Sessions pane |
+| Shift-Option-4 | Draw a screen area to attach to a question |
+| Option-Tab / Option-Shift-Tab | Cycle active sessions and release Option to focus |
+| Cmd-N | Start a new question in the palette |
+| Cmd-B | Show or hide topics, files and filters |
+| Cmd-Enter from an answer | Open the full provider session or review a local transcript |
 | Cmd-Shift-N | Choose the provider for new sessions |
 | Cmd-1 / Cmd-2 / Cmd-3 | All / Claude / Codex filter |
 | Shift-Enter | Start clean using the selected row’s provider and folder |
@@ -79,14 +108,13 @@ use Terminal.app instead. Running sessions keep their original terminal.
 | Space in the file list | Preview the selected file |
 | Cmd-Left / Cmd-Right | Change the date range |
 | Cmd-R | Refresh |
-| Escape | Close, or cancel the large-session dialog |
+| Escape | Close Search, Ask or Active Sessions. An open preview, editor or dialog closes first |
 | Cmd-comma | Settings |
 | Cmd-/ or Shortcuts | Show all picker shortcuts |
 
-The popup opens on the screen containing the pointer, follows system appearance,
-and refreshes every five seconds while visible. Click outside or press Escape to
-dismiss the picker or menu. CCS stays in the menu bar;
-launch at login is optional and off by default. Quit CCS to release its shortcut.
+The palette opens on the screen containing the pointer and follows system
+appearance. Click outside to dismiss it. CCS stays in the menu bar.
+Launch at login is optional and off by default. Quit CCS to release its shortcuts.
 If Hammerspoon still has the old CCS shortcut, remove its `require("ccs").start()`
 line and reload Hammerspoon, or choose another shortcut in CCS Settings.
 
@@ -94,6 +122,110 @@ macOS requests Automation permission when CCS first controls Terminal. Allow it
 in System Settings → Privacy & Security → Automation. Browsing does not require
 Terminal automation. Missing commands are reported before creating a dated folder.
 Claude resume is disabled when its live status cannot be verified.
+
+## Ask Uni
+
+Ask Uni is part of CCS. Sign in to your chosen CLI before sending your first
+request. CCS follows the new-session provider by default. Change it in
+**Settings → Ask → Provider** or choose a provider for a new question.
+
+Press **Option-Shift-Space** to attach selected text or start a blank question.
+Drag across text in the focused CCS terminal, then press the shortcut.
+CCS attaches the highlighted cells without copying them to the clipboard.
+If you open Search first with **Option-Space**, the field stays empty. Choose
+**Ask about selection** to use the highlighted cells with your query.
+In a terminal that handles mouse input, use **Control-drag** to send a drag
+to the running program. Other apps can share text through Accessibility.
+The card above the input holds the reference text. Press **Return** to explain
+it, or type an instruction. Click the card to review the text or choose **Use
+as question** to move it to the empty question field. If the selection is
+unavailable, **⇧⌘V** attaches copied text. **⌘V** pastes into the field.
+
+**Google Docs in Chrome** can show a highlight inside a canvas while the
+focused control reports no selected text. In that case Ask offers **Copy
+from Docs** when it can identify the open document. This uses Chrome’s
+Copy command, with the document still active. If the editor or browser
+doesn’t expose the selection, press **⌘C** in Docs, open Ask and press
+**⇧⌘V**. Follow the document owner’s sharing restrictions.
+
+Automatic Copy is off by default. You can enable it in **Settings → Ask →
+Google Docs in Chrome**. Using this fallback lets CCS read the prior
+clipboard to restore it. Clipboard managers and Universal Clipboard may
+retain the copied text. CCS skips protected or oversized clipboard items
+and checks that the original document is still active. It never uses an
+unchanged clipboard as an automatic attachment. Opening Search with
+**⌥Space** does not trigger Copy. Ask lets you review the attachment before
+submission. Sending includes the text in the provider request and saves it
+in local history unless you choose **Temporary**.
+
+For a screenshot, press **Shift-Option-4** and draw a rectangle. In Ask,
+**⌘I** attaches a UTF-8 text file, Markdown, CSV, JSON, PNG, JPEG or HEIC
+image. Add an instruction such as “Draft a reply” or “Make a short HTML brief.”
+Use **Shift-Return** for a new line and **Return** to send.
+
+Use **⇧⌘C** to copy the answer summary or **⌘O** to open a local HTML brief.
+Keep a temporary conversation before opening its brief. Type a follow-up to
+continue in Ask. **⌘Return** opens the full provider session in the workspace
+when one exists. While its terminal is open, continue there. For a local-only
+thread, **⌘Return** saves and opens a transcript for review.
+
+Press **Esc** to close Ask. A running request continues in the background.
+Use **Back** or **⌘K** to return to the list. Search by a question,
+selected text or an answer. Opening a result leaves a new capture in its own
+draft. To move it into an existing Uni conversation, go back from the new
+question, highlight the conversation and choose **Attach selection**. When
+that action is visible, **⌘Return** also attaches the selection. Review the
+combined draft and press **Return** when ready to send.
+
+Search uses yellow for working and green for ready. A purple check means a result arrived while you were away. Opening that Ask clears the check. A purple exclamation mark signals a request for input, an approval or a problem. It stays until the issue is resolved or the warning is dismissed.
+
+The menu bar icon shows **…** while a request runs, a dot for unread answers
+and **!** with a count for requests that need attention. Open the palette
+to return to a draft, check progress or retry a failed request.
+
+CCS uses Accessibility to read selections in other apps and Screen Recording to
+capture a region. Pasting and selecting text in the embedded terminal work
+without either permission.
+
+Open the provider menu (for example **Codex · Auto**) to choose reasoning
+effort, output format, web access or history for this request. **⌘G** toggles
+public web access. Change defaults in **Settings → Ask**.
+
+With **History → Auto**, submit a question to start a Claude or Codex session
+in the background. Type a follow-up to resume the same provider and session.
+The instruction can adjust reasoning effort locally without a second model call.
+Selected messages and screenshots are reference material.
+
+- **All** includes native Asks even after you read them. Choose **Asks** or type **ask:** to search only Ask history. Asks stay out of the workspace sessions list until you promote them. **Open session** (⌘Return), **Add to workspace**, **Pin** or linking the conversation to a topic brings it into the workspace. Choose **History → Workspace** to show a session there immediately.
+- **Quick asks** include the Proofread, Translate (to English), Explain and Draft reply shortcuts with default settings. Investigate starts a session. You can also choose **Quick ask** explicitly. Quick asks skip native session history and keep text locally for seven days by default. A typed follow-up normally starts a session with the earlier text and sources. Reattach any needed images. Choose **Stay a quick ask** to keep the follow-up lightweight.
+- **Temporary** keeps the thread in memory. It skips Uni's archive and requests a nonpersistent provider run. Keep it explicitly to save it.
+
+Topic suggestions require a choice. **Save to topic** can link the whole thread or write just one answer, a finding or an HTML brief into the selected folder. Saving an excerpt leaves the rest of the conversation out of that topic. Filing never edits the topic brief.
+
+The selected provider receives your submitted question and attachments. Uni's archive is owner-only plaintext in `~/Library/Application Support/Ask Uni`. Deleting a local copy leaves provider records and separately exported files in place. Saved provider sessions may contain images. Provider-side data policies still apply to quick and temporary requests.
+
+A native session starts in its own Ask directory. Configure and sign in to
+tools such as Slack, Jira or GitHub in the selected CLI. Project-specific
+connections may be absent. The provider can use available tools for research,
+browser work and actions. Codex starts in a read-only sandbox with approvals
+on request. Claude uses manual permission mode. **Settings → Ask → Tools**
+controls whether sessions can use subagents.
+Scheduling requires a configured scheduling tool. Verify that a job was created
+before relying on it. Public web **Auto** lets the provider decide when to
+search. **Off** disables built-in web search. Other tools can still use the
+network. Quick and Temporary requests use a separate restricted runner. Only
+that runner uses the optional list of approved Codex HTTPS reads.
+
+Uni shows provider progress updates, questions and permission requests in the
+popup. While the provider finishes, Uni can preview a validated answer. Only
+the finished answer goes into Ask history. **Allow once** answers the current request. The provider may already
+allow a tool without prompting. Ask for a draft when you only want text.
+If Uni is hidden, the menu bar and the palette flag requests awaiting input.
+Press Esc to hide a request or **Stop** to cancel it. A stopped request may
+already have performed work. Check the session before repeating it.
+Hover over the usage line below an answer for response times and token
+counts when available. Codex reports session tokens and Claude reports turn
+tokens. Cost estimates cover the session. Providers may omit these figures.
 
 ## Terminal session labels
 
@@ -107,36 +239,39 @@ not rename tabs.
 Enable Settings → **Floating unicorn → Show unicorn** for persistent access to
 active work. Choose **Small**, **Medium** (default), or **Large** beside **Show unicorn**.
 While a CCS workspace is active, the unicorn docks at the right end of its toolbar.
-Click it to toggle the workspace’s **Sessions** pane (⌘K). When Sessions is the only pane, clicking focuses search. The unread indicator stays
-visible until you review the updates. Switching away from the workspace restores
-the floating icon at its saved position.
+Click it once for Search and again to close. Double-click to focus the top active session.
+The current session title sits beside the unicorn. Use **⌘K** in the workspace to toggle its
+**Sessions** pane. When Sessions is the only pane, the shortcut focuses search.
+The unread indicator stays visible until you review the updates. Switching
+away from the workspace restores the floating icon at its saved position.
 
 The unicorn and its notification firefly scale together. While Terminal is focused, hover over the compact icon to reveal the
-selected session's name; moving away collapses it. Tab switches and desktop changes
-do not announce names automatically. Right-click (or Control-click) the icon or name to open files for that
-identified Terminal session, with its folder, provider, and status. With Google Chrome
-in front, right-click the unicorn to find sessions for the selected local file or localhost
-page. A small thought bubble pulses while CCS looks. Matches open a compact list;
-an empty lookup briefly shows a minus above the unicorn. Allow Chrome Automation
+selected session’s name. Moving away collapses it. Tab switches and desktop changes
+do not announce names automatically. Right-click the icon and choose
+**Session Files…** for the identified Terminal session, with its folder,
+provider and status. With Google Chrome in front, right-click the unicorn
+and choose **Find Sessions for Chrome Tab** for a local file or localhost
+page. A small thought bubble pulses while CCS looks. Matches open a compact list.
+An empty lookup briefly shows a minus above the unicorn. Allow Chrome Automation
 access when macOS asks. **Open in Terminal** focuses
 a verified tab and **Closed sessions** resumes saved work. **Serving this page**
 identifies an open session through the listener’s process ancestry, even at `/`.
 Local file URLs and recognized Python static-server routes match full report paths.
 For other local servers, filename hits are labeled **Possible match**. The expanded selector
-takes keyboard focus; clicking away, Escape, or opening a file collapses it.
+takes keyboard focus. Clicking away, pressing Escape or opening a file collapses it.
 Moving the pointer away does not close a file selector opened by clicking.
 For Terminal files, Chrome report matches, and the active session switcher, the
-unicorn expands into a card. Click the unicorn again or press Escape to collapse it. The file list fits up to five rows, scrolling for more. The small bubble
+unicorn expands into a card. Press Escape to collapse it. The file list fits up to five rows, scrolling for more. The small bubble
 remains available across apps and, by default, all desktops. Turn off **Show on
-every desktop** to keep it on one Space. Drag the unicorn to move it; CCS remembers
+every desktop** to keep it on one Space. Drag the unicorn to move it. CCS remembers
 its position and keeps it within a connected display. A monochrome unicorn also
 identifies CCS in the menu bar.
-**Open session picker…** opens its files in the full picker. The unicorn is off by default and requires CCS to remain
-running in the menu bar. It uses the existing Terminal Automation permission;
-Accessibility permission is not needed.
+**Open session picker…** opens the session’s files in the full picker.
+The unicorn is off by default and requires CCS to remain running in the menu
+bar. Terminal session labels use Terminal Automation permission. Reading a
+text selection for Ask uses Accessibility.
 
-Double-click the floating unicorn to focus the first available session in the active list.
-Click once for active Terminal sessions, ordered
+Press **Option-Tab** for active sessions, ordered
 by **Needs attention** (purple exclamation mark), **Finished while away**
 (purple checkmark), **Draft** (ringed dot),
 **Working** (yellow), **Ready** (green), and **Status unavailable**, newest
@@ -147,8 +282,7 @@ text labels, with up to twelve sessions visible and scrolling for the rest. Rece
 snapshots appear immediately while a fresh read runs; quick reopenings reuse the
 same read. Start typing in **Filter active sessions** to match names, folders,
 providers, or status words such as “working” or “input.” Down moves into the list;
-Return opens the selected session. Escape clears a filter first, then closes the
-menu. Filtering preserves the status/recency order. Once you navigate or move into
+Return opens the selected session. Escape closes the menu even when a filter is active. Filtering preserves the status/recency order. Once you navigate or move into
 the list, refreshes update statuses in
 place. Use the refresh control to apply a changed order or show newly found rows.
 
@@ -205,7 +339,7 @@ use the same title and folder checks. Renamed tabs, conflicting IDs, unsupported
 or unavailable metadata can prevent a label. Switching quickly can skip intermediate
 tabs. Popups never rename tabs or open a session.
 
-**Option-Tab** opens the same Active sessions menu as clicking the floating unicorn, even when the unicorn is docked.
+**Option-Tab** opens Active sessions even when the unicorn is docked or hidden.
 Hold Option and tap Tab to advance through the visible rows. Add Shift to go
 backward, release Option to focus the highlighted tab, or press Escape to cancel.
 From Terminal, the first press advances from the current tab. In an already-open
@@ -216,7 +350,7 @@ The menu groups sessions by activity and keeps their order stable while you cycl
 The status dot shows activity. Below the session name, Uni shows the topic and folder path, or just the path for an unfiled session. Type a topic name to filter the list.
 Recognized Codex clients with unconfirmed conversations appear as **Codex tab** followed by the terminal tab title when available.
 Selecting one focuses the existing client and preserves its title. CCS verifies
-the selected tab before focusing it. Option-Space opens the full picker with files.
+the selected tab before focusing it. For files, open the palette and choose **Browse**.
 
 When the full picker or Active sessions list is visible, CCS checks the visible
 prompt area of confirmed Apple Terminal tabs. A thin ring in the activity dot’s color means the
@@ -226,7 +360,15 @@ text. Type **draft** in the Active sessions filter to find marked rows.
 
 ## Nearby reports and documents
 
-The picker opens on **All sessions**, with topics on the left, conversations in the center and files on the right. One search field searches all three. Select a topic to browse its sessions across dates and its shared files. When a search exactly matches a topic, **↵ Browse topic** appears. Press Return to browse it or ↓ to select the first matching conversation. Both session pickers list older search matches under **Earlier**. The provider and **Open only** filters still apply. Leaving the topic restores the prior search. The **New session** button and ⌘N start a conversation in the open topic, or a new dated folder from **All sessions**. Press the picker hotkey again for a new dated session even inside a topic.
+Choose **Browse** or press **⌘B** in the palette to show topics on the left,
+conversations in the center and files on the right. One search field searches
+all three. Select a topic to browse its sessions across dates and its shared
+files. When a search exactly matches a topic, **↵ Browse topic** appears.
+Press Return to browse it or ↓ to select the first matching conversation.
+Both session pickers list older search matches under **Earlier**. The provider
+and **Open only** filters still apply. Leaving the topic restores the prior
+search. The **New session** button starts a conversation in the open topic,
+or a new dated folder from **All sessions**.
 
 Click a file to select it. Press Space or click its eye for Quick Look. Left and Right inside the preview step through the displayed results. Escape returns to the last inspected file. Double-click or press Return in the list to open the file. Supported files open in the CCS workspace. HTML reports are interactive. Text, Markdown, and CSV open in a selectable read-only viewer. HTML and Markdown open in **Preview**. Use **Source** at the bottom of the document to read the underlying text. Large text files scroll continuously. ⌘F searches the document, and ⌘G or ⇧⌘G moves between matches. PDFs use PDFKit and office documents use Quick Look. The folder icon opens Finder, and the scope switch beside the file heading changes between a session’s own files and topic or search results.
 
@@ -247,7 +389,7 @@ Right-click a name for actions such as showing Files, hiding the document or sta
 | Terminal | ⌘J | Keep the session running with its current input and queued comments. |
 | Sessions | ⌘K | Keep the list and search open while you switch conversations. |
 
-All four can stay open. Sessions starts in a narrow column beside Terminal or a short panel below it when space is tight. Drag the divider to adjust the split or double-click it to restore the default. Hide Terminal and Sessions to give the document the full reading area. CCS keeps at least one of Document, Terminal or Sessions visible. Choose a session to enable Terminal.
+All four can stay open. Sessions starts in a 320-point column beside Terminal or a short panel below it when space is tight. Drag the divider to choose a width or height. CCS keeps these sizes separately through session changes and pane toggles. Double-click the divider to restore the default for the current layout. Hide Terminal and Sessions to give the document the full reading area. CCS keeps at least one of Document, Terminal or Sessions visible. Choose a session to enable Terminal.
 
 Drag the right edge of the **Files** or **Topics** sidebar to resize it. Both tabs use the same width until you close the workspace. Double-click the divider to restore the default.
 
@@ -257,9 +399,9 @@ In **Topics**, click **+** beside the folder path to enter a name. If your searc
 
 Click an existing topic to browse it. To attach the open conversation, click the link beside the topic or select it and press **⌘Return**. CCS returns focus to the same terminal. Use **…** on the assigned topic to remove it or undo filing. Click the folder above the list to open it in Finder. Choose **… → Refresh Topics** to discover newly added folders.
 
-The **Workspace** menu lists session switching, timeline, topic and file shortcuts. Use **⌥⌘T** in the terminal to file the current conversation, or click the topic name and choose a topic in the sidebar. To change an assignment, undo or remove the current one first. The chooser explains when a dedicated workspace folder may move.
+The **Workspace** menu lists session switching, topic and file shortcuts. Use **⌥⌘T** in the terminal to file the current conversation, or click the topic name and choose a topic in the sidebar. To change an assignment, undo or remove the current one first. The chooser explains when a dedicated workspace folder may move.
 
-**No topic** opens an unfiled workspace. Right-click the filename and choose **Clear Document** to forget the selection. Hiding the Document pane with ⌘0 keeps the file selected. Click **+** in Sessions or press **⌘T** or **⌘N** to start a conversation in the selected topic. Without a topic, CCS creates a dated folder even when a document is open. Press **⌥Space** twice to start in a new dated folder from any topic. If Sessions already has focus, press it once. **⇧Return** on a session row reuses that session’s folder and provider. Hover over **+** to check the destination and provider. The previous terminal keeps running in the background.
+**No topic** opens an unfiled workspace. Right-click the filename and choose **Clear Document** to forget the selection. Hiding the Document pane with ⌘0 keeps the file selected. Click **+** in Sessions or press **⌘T** or **⌘N** to start a conversation in the selected topic. Without a topic, CCS creates a dated folder even when a document is open. To start in a dated folder from any topic, press **Option-Space** twice or choose the dated session command from the menu bar icon’s context menu. **⇧Return** on a session row reuses that session’s folder and provider. Hover over **+** to check the destination and provider. The previous terminal keeps running in the background.
 
 ### Pin files
 
@@ -269,14 +411,17 @@ Pins belong to the topic, so sessions linked to the same topic share them even w
 
 ### Navigate the terminal
 
-Pause just inside the right edge of the terminal to reveal a slim strip. The scrollbar and divider stay clear. Blue marks show your prompts and purple marks show replies. Hover over a mark to preview a message. Click or drag to jump to that turn. CCS scrolls the terminal when the message is still available there. For older turns it opens the saved conversation at that message in the same pane. Click the green dot or **Back to live** to return to the prompt.
+For voice input in a supported embedded session such as Codex, start voice
+mode and allow microphone access for CCS when macOS asks. Review that choice
+in **System Settings → Privacy & Security → Microphone**. CCS does not
+request microphone access on launch.
 
-Choose **Workspace → Show Timeline**, right-click the session title and choose **Show Timeline**, or press **⇧⌘L** to open **Timeline** beside the terminal or below it in narrow workspaces. The keyboard shortcut focuses the list so you can move through messages with the arrow keys. Press it again to return to the prompt. The list and strip share the same turns. Both include older Codex and Claude messages when a local transcript is available. CCS groups consecutive assistant updates under the latest reply. The chevron opens the read-only conversation even for a recent message.
+Hover just inside the right edge of the terminal or move vertically there to reveal the milestone strip. The scrollbar and divider stay clear. Blue marks show prompts and purple marks show replies. Hover to preview, then click or drag to scroll the conversation in place. The green dot returns to the latest output.
 
 In **Settings → Sessions → Codex transcript**, choose how new and reopened CCS terminals display commands. The choice leaves Apple Terminal and your Codex configuration unchanged.
 
-- **Fold commands** (default) lets Codex group commands as it works and collapse completed activity. Codex handles scrolling. Timeline jumps open messages from local history in the same pane. If history is unavailable, scroll within Codex.
-- **Scrollback** keeps the inline transcript and lets CCS jump to terminal rows directly. Without a saved transcript, the timeline uses the live screen and up to 1,500 lines of scrollback.
+- **Fold commands** (default) lets Codex group commands and manage scrolling. CCS uses the local transcript for milestone previews and sends wheel events to the running terminal. Scrolling stops if the target is unreachable or you take over. Wrapped or repeated text can make a jump approximate.
+- **Scrollback** keeps the inline transcript and jumps directly to rows in the live terminal and its 1,500 lines of scrollback. Older saved messages stay out of the strip.
 
 Scrolling over the active terminal gives it keyboard focus. Trackpad scrolling follows macOS distance and momentum in whole terminal rows. In mouse mode, the terminal app decides how far each wheel notch moves. Typing while reading older output brings the live prompt back into view.
 
@@ -311,17 +456,17 @@ For conversations with a stable provider ID, CCS saves queued comments, file pat
 
 CCS uses one workspace window across all displays and Spaces. Opening the workspace again brings it forward, including from full screen or the Dock. Choosing another file or conversation reuses that window.
 
-With a CCS session active, press **Option-Space** to switch quickly. If Sessions was closed, this opens **All sessions** and closes the list after you choose a conversation. If the list is already open, Option-Space focuses it. A second press always starts a session in a new dated folder, even inside a topic. Use **⌘K** to keep Sessions open as you work. Escape in Sessions clears search and **Open only** before closing the pane.
+**Option-Space** opens the same palette inside and outside the workspace.
+Use **⌘K** in the workspace to keep Sessions open as you work. Escape in
+Sessions clears search and **Open only** before closing the pane.
 
-Outside the workspace, or with Apple Terminal selected as the default, Option-Space opens the standalone picker as before.
-
-CCS automatically reopens saved Codex and Claude conversations that were still open when you quit. Your last focused session appears first. The others start in the background and are available through Uni and the picker. At login, CCS restores sessions in the background without opening a window. Close a terminal with ⌘W to leave it out of the next restart. Closing only its window keeps it on the list. In a workspace, press ⇧⌘T to reopen the most recently closed conversation. Repeat to go back through the last 20 closed conversations. CCS skips unavailable conversations and keeps them in the list for later. CCS keeps this list separate across restarts.
+CCS automatically reopens saved Codex and Claude conversations that were still open when you quit. Your last focused session appears first. The others start in the background and are available through the palette. At login, CCS restores sessions in the background without opening a window. Close a terminal with ⌘W to leave it out of the next restart. Closing only its window keeps it on the list. In a workspace, press ⇧⌘T to reopen the most recently closed conversation. Repeat to go back through the last 20 closed conversations. CCS skips unavailable conversations and keeps them in the list for later. CCS keeps this list separate across restarts.
 
 CCS remembers provider and conversation IDs locally. When you quit or end an embedded session, CCS can save one unfinished prompt line for that conversation. The line must be fully visible with the cursor at the end. Wrapped or ambiguous prompts, external terminals, scrollback and running shell processes are excluded. Drafts are stored as owner-only plaintext in `~/.local/state/ccs/prompt-drafts-v1/`. The next time you open that conversation, choose **Recovered draft → Copy Draft** to put it on the clipboard, or **Discard Draft** to remove it. Both actions clear the saved copy. CCS never types or sends it automatically. A session needs a stable provider ID and an available provider to resume.
 
 The session chooser uses the picker’s date, provider and folder filters. In a narrow pane, **Filters** also holds the provider choice for new sessions. While choosing a session, ⌃Tab switches grouping, ⌘← and ⌘→ change dates, and ⌘1 through ⌘3 select All, Claude or Codex. Search includes file references across dates.
 
-With no topic selected, **⌘K** and docked Uni open **All sessions**. Within a topic they open **Related**. You can switch scopes manually.
+With no topic selected, **⌘K** in the workspace opens **All sessions**. Within a topic it opens **Related**. You can switch scopes manually.
 
 Type part of a filename or path in **⌘K** to see **Files · all dates** alongside sessions. **Related** searches the current topic and its linked session folders, or just the current folder without a topic. **All sessions** searches known topic folders and session folders for the selected providers. A file can match even when no session mentions it. Click a file or select it with the arrow keys and press Return to open it. **Open only** hides standalone file results.
 
@@ -337,7 +482,7 @@ The Topics sidebar shows the last document you opened in each topic. You can fil
 
 Click a pane and press ⌘+ or ⌘− to zoom it. CCS remembers terminal and preview zoom separately. Drag either divider to resize the panes. Double-click to reset the split. Hiding Sessions restores your previous document width. ⌘O opens a file, and ⌘1 through ⌘9 open the first nine pins in order when focus is outside the session list.
 
-To stop a session, right-click its name in the title bar and choose **End Session…**. With the terminal focused, ⌘W ends that session. CCS asks first if the session is busy, needs attention, has unknown status, has unsent input or has queued review comments. Saved history remains available. With the sidebar, document or Sessions focused, ⌘W hides that pane when another main pane can stay open. Otherwise it closes the workspace. ⇧⌘W and the red window button always close the window and keep its remaining terminals available through Uni and the picker. Quitting CCS asks for confirmation if embedded terminals are running.
+To stop a session, right-click its name in the title bar and choose **End Session…**. With the terminal focused, ⌘W ends that session. CCS asks first if the session is busy, needs attention, has unknown status, has unsent input or has queued review comments. Saved history remains available. With the sidebar, document or Sessions focused, ⌘W hides that pane when another main pane can stay open. Otherwise it closes the workspace. ⇧⌘W and the red window button always close the window and keep its remaining terminals available through the palette. Quitting CCS asks for confirmation if embedded terminals are running.
 
 The terminal footer shows the last reported context usage and unexpired account limits when available. Hover over it for the measurement time and token count. A context percentage measures the most recent request against the model window. It does not include lifetime token totals. Claude sessions can show tokens and prompt counts without a known context capacity.
 
@@ -347,9 +492,9 @@ CCS passes a status command to that launch only. An existing user status command
 
 Choose **Settings → Sessions → Internal terminal → Background** to set a color for all CCS terminals. Changes save automatically and apply to open sessions. Click **Done** to close Colors. **Reset** restores charcoal (`#232323`).
 
-**Input prompt** styles the active `›` or `❯` arrow in the internal terminal. Choose **Plain**, **Colors** or **Uni** (default). Settings previews each choice next to the control and applies it to open sessions immediately. A small left margin lets Uni keep its proportions even when the cursor immediately follows the arrow. Selecting the arrow reveals the underlying character. Changing the marker keeps the terminal width, cursor position and copied text intact.
+**Input prompt** styles the active `›`, `»` or `❯` arrow in the internal terminal. Choose **Plain**, **Colors** or **Uni** (default). Settings previews each choice next to the control and applies it to open sessions immediately. A small left margin lets Uni keep its proportions even when the cursor immediately follows the arrow. Selecting the arrow reveals the underlying character. Changing the marker keeps the terminal width, cursor position and copied text intact.
 
-Uni and Option-Tab list Apple Terminal and embedded sessions together. Selecting a verified Apple Terminal session focuses its tab. Selecting an embedded session raises its workspace, including after its window was closed. A saved conversation can resume directly in a terminal-only workspace.
+The palette and the Option-Tab switcher both list Apple Terminal and embedded sessions. Selecting a verified Apple Terminal session focuses its tab. Selecting an embedded session raises its workspace, including after its window was closed. A saved conversation can resume directly in a terminal-only workspace.
 
 In the workspace session list (**⌘K**), **In Claude** means an interactive Claude Code session already owns the conversation. Selecting it switches to its terminal when CCS can verify the tab. To continue in CCS, run `/bg` in the original Claude Code prompt and select the session again. **Attach** opens a background session in CCS. A saved session resumes from history. See [Claude Code’s guide to background sessions](https://code.claude.com/docs/en/agent-view).
 
@@ -357,9 +502,20 @@ Cross-folder results include all session dates and respect the provider filter.
 From a session row, Left focuses Topics and Right focuses Files. In Topics, Up and Down immediately show the highlighted topic’s sessions and files. Right moves focus into the session list. When only files match, Down enters them and Return opens
 the selected file. ⌘F returns to the main search. Selecting another session
 restores its folder’s files and keeps the session query.
-Use ⌘R to refresh discovery. Document contents are not searched.
+Use ⌘R to refresh discovery.
 
-The same query finds sessions that referenced a document. Type a partial path
+The palette checks filenames and paths first. With two or more non-space
+characters, it also searches inside local text, Markdown, HTML, CSV, RTF and
+PDF files. In the compact list, **Content** marks hits with a matching excerpt.
+Search terms can span the path and the document. For example, `file: Q3 churn`
+can find a report in a Q3 folder that mentions churn.
+
+**Settings → Picker → Search file contents** is on by default. Turn it off to
+search only names and paths. The text index stays in memory on this Mac.
+CCS skips cloud placeholders and files over 8 MiB for content search. It checks
+up to 512 KiB of extracted text per file and the first 80 pages of a PDF.
+
+Use **All** or **Chats** to find sessions that referenced a document. Type a partial path
 such as `reports/quarter`, a filename fragment such as `quarter`, or paste a
 local file URL. Ordinary session results appear first. Additional matching
 sessions appear below them across all dates for the selected providers. Each
@@ -376,9 +532,8 @@ Unchanged sessions reuse a local path-and-operation cache in
 
 Cross-folder discovery runs only during an explicit search, one folder at a time,
 and stops when the picker closes or its scope changes. Typing reuses discovered
-metadata. Existing protected-folder and scan limits still apply; skipped/limited
-folders are indicated. Each search holds at most 10,000 discovered files and shows
-up to 200 matches, with a notice when results are limited.
+metadata. CCS considers up to 100 files per folder and 10,000 across all
+folders. It shows up to 200 matches and flags limited searches.
 
 Files are discovered automatically in the session folder and two levels of
 subfolders. HTML, PDF, Markdown, text, Office documents, and CSV are supported.
@@ -389,7 +544,7 @@ a file. Updates to a report keep the same path and open its latest contents.
 Discovery skips hidden folders, symlinks, app packages, common source/build/cache
 folders, and housekeeping files such as README and AGENTS. Scans are bounded and
 run only when a file list is requested or visible; the visible list refreshes
-about every five seconds. CCS reads file metadata, not document contents. Opening
+about every five seconds. Discovery itself reads file metadata. Opening
 history is stored locally in `~/.cache/ccs/artifact-usage-v1.json`. Folder discovery stays within the session folder.
 
 Automatic discovery does not scan the home directory or its parent directories,
@@ -406,11 +561,11 @@ title** under Terminal → Settings → Profiles → Tab.
 
 ## Session topics
 
-To create a topic on its own, open the Option-Space picker and click **+ New topic** beside **Topics**. Enter a name and choose **Create**. In the compact picker, choose **New topic** from the topics menu.
+To create a topic on its own, choose **Browse** in the palette and click **+ New topic** beside **Topics**. Enter a name and choose **Create**. In a narrow Browse view, choose **New topic** from the topics menu.
 
-In the Option-Space picker, click the tag on a session row or press **⌘T** to find or create a topic in the attached chooser. When the session has a recorded write to an artifact in exactly one topic, **File in [topic]** offers one-click filing. CCS ignores file mentions, reads and edits to the shared topic brief when suggesting a topic. The footer offers **Undo** after filing. The tag on an assigned session offers **Remove from topic** or **Undo filing**. In Uni’s expanded card, click the tag button beside the folder path or press **⌘T** to open the chooser. A suggested topic appears first when available. For a filed session, the same button shows the topic name and offers actions to open it or undo filing.
+In the palette, click the tag on a session row or press **⌘T** to find or create a topic in the attached chooser. When the session has a recorded write to an artifact in exactly one topic, **File in [topic]** offers one-click filing. CCS ignores file mentions, reads and edits to the shared topic brief when suggesting a topic. The footer offers **Undo** after filing. The tag on an assigned session offers **Remove from topic** or **Undo filing**. In Uni’s expanded card, click the tag button beside the folder path or press **⌘T** to open the chooser. A suggested topic appears first when available. For a filed session, the same button shows the topic name and offers actions to open it or undo filing.
 
-Click a topic in the **Topics** column or its name on a session row to browse its conversations across dates and its files. **Shift-Return** starts a fresh chat inside the topic. **Esc** returns to the previous search.
+Click a topic in the **Topics** column or its name on a session row to browse its conversations across dates and its files. **Shift-Return** starts a fresh chat inside the topic. Click **×** beside the topic name to return to the previous search.
 
 New topics default to `~/ccs-topics/<name>/`. Choose **Settings → Sessions → Topics folder** to select a parent folder. CCS discovers its immediate visible directories on refresh. Browsing leaves those folders untouched. Starting or filing a session there adds any missing topic instruction files and brief. Only the chosen root supplies topics. A session in a topic folder or any of its subfolders belongs to that topic automatically, unless you explicitly remove it. Explicit filings connect sessions working elsewhere. A dedicated dated workspace created by this version of CCS moves into the topic, with its files and folder name intact. Repository conversations, shared workspaces and older unmarked folders join in place. CCS remembers the provider and conversation ID. The original conversation remains available for resume. **Undo filing** reverses an explicit assignment and can move a dedicated workspace back.
 
@@ -439,9 +594,8 @@ filter and a provider selector beside **New session**. Filtering the list does n
 the new-session provider. The selector and **Settings → Providers → New sessions** share the
 same preference. Shift-Enter always uses the selected row’s provider.
 
-Two distinct Option-Space presses register immediately, including rapid taps.
-Holding the shortcut suppresses auto-repeat. Further presses are ignored while a
-new-session launch is already pending.
+Holding the palette shortcut suppresses auto-repeat. Further presses are ignored
+while a new-session launch is already pending.
 
 Codex history uses the local app-server metadata API. Main CLI/editor/app-server
 conversations appear; archived chats and subagents are hidden. Search covers the
@@ -471,10 +625,10 @@ again when opening a conversation. Codex’s loaded status alone never turns a
 native picker row green.
 
 **Settings → Picker → Default terminal** applies to new, fresh and resumed
-sessions from the native picker, including double Option-Space. **CCS (internal)**
+sessions from the native picker. **CCS (internal)**
 is the default for new installations and the former **Automatic** setting.
 An explicit **Apple Terminal** choice is preserved. Both remain discoverable
-in the picker, Uni and Option-Tab. Work started inside a workspace uses its
+in the palette and Option-Tab. Work started inside a workspace uses its
 internal terminal. The standalone CLI continues to use an external terminal.
 
 ## Terminal CLI
@@ -532,7 +686,7 @@ Explicit CLI actions do not show that confirmation dialog.
 
 ## New sessions and settings
 
-Open Settings with **⌘,** and use **⌘1** through **⌘4** to switch between **Picker**, **Sessions**, **Floating unicorn** and **Providers**. Changes save automatically. When CCS finds no provider or history on first launch, **Open Providers** takes you straight to setup.
+Open Settings with **⌘,** and use **⌘1** through **⌘5** to switch between **Picker**, **Sessions**, **Floating unicorn**, **Providers** and **Ask**. Changes save automatically. When CCS finds no provider or history on first launch, **Open Providers** takes you straight to setup.
 
 New sessions use folders such as `~/ccs-sessions/2026-11-08-1`. The counter is
 locked across concurrent launches and retains its high-water mark after cleanup.
@@ -559,8 +713,9 @@ that check and removal. Disable cleanup in Settings if you need to retain all fo
 Claude transcripts remain under `~/.claude/projects`; Codex retains its own data
 under `CODEX_HOME` (normally `~/.codex`). The Claude metadata cache in
 `~/.cache/ccs/index-v1.json` contains titles, recaps, and prompt excerpts, with
-private file permissions. It may be deleted to rebuild it. Session data is not
-uploaded by CCS.
+private file permissions. Delete it to rebuild the index. Browsing history
+uses local data. When you submit an [Ask](#ask-uni), CCS sends the question
+and attached context to the selected provider through its CLI.
 
 ## Distribution
 
@@ -583,13 +738,13 @@ or paid features are configured.
 
 ## Development
 
-Use the [testing rules](docs/testing.md) to choose the smallest check that covers your change.
+Run `bash scripts/dev.sh plan` to see which checks cover the working tree, then `bash scripts/dev.sh` to run them. The [testing rules](docs/testing.md) explain when to use a narrower filter or a real desktop.
 
 For terminal UI changes, run `bash scripts/dev.sh timeline` to build and check just the timeline, keyboard focus and transcript display. Use `bash scripts/dev.sh rerun` for repeated checks. It reuses the test binary if no project inputs are newer. Set `CCS_TEST_REPORT_CODEX=$(command -v codex)` on either command to include an isolated offline Codex resume.
 
 Use `bash scripts/dev.sh test --filter TestClassName` for other targeted tests. To try the UI, `bash scripts/dev.sh app` packages the host’s debug build at `build/dev/CCS.app` without creating a disk image. Set `CCS_DEVELOPMENT_APP_PATH` to a separate destination if that copy is running.
 
-Run `bash scripts/dev.sh bg` to check core logic and non-windowed workspace features in the background. Use `bash scripts/dev.sh status` for the result. Run `bash scripts/dev.sh check` to wait for the same checks in the current shell. Use `bash scripts/dev.sh desktop` for the complete optimized suite and separate desktop benchmarks on an unlocked Mac.
+Run `bash scripts/dev.sh bg` to check core logic and non-windowed workspace features in the background. Use `bash scripts/dev.sh status` for the result. Run `bash scripts/dev.sh check` to wait for the same checks in the current shell. On an unlocked Mac, use `bash scripts/dev.sh screen` for full-screen and Spaces checks or `bash scripts/dev.sh desktop` for the complete release suite. Run `bash scripts/dev.sh benchmark` separately to measure typing and scrolling.
 
 See the [automated release workflow](docs/releasing.md#automated-release) for signed updates. For a development package, run the following checks.
 

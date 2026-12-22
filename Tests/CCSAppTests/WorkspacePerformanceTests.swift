@@ -7,83 +7,6 @@ import CCSCore
 @testable import SwiftTerm
 
 final class WorkspacePerformanceTests: XCTestCase {
-    /// Measure how promptly the main run loop can accept the next scroll step.
-    /// The intervals measure input scheduling, not presented display frames.
-    func testScrollResponsiveness() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["CCS_BENCHMARK"] == "1")
-        _ = NSApplication.shared
-        let policy = NSApp.activationPolicy()
-        NSApp.setActivationPolicy(.accessory)
-        defer { NSApp.setActivationPolicy(policy) }
-        let pane = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 1400, height: 850))
-        let window = NSWindow(contentRect: pane.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = pane
-        // A background XCTest process can be denied activation. Keep the
-        // benchmark visible so an occluded window cannot report zero-cost scrolling.
-        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        window.level = .floating
-        window.center()
-        NSApp.activate(ignoringOtherApps: true)
-        window.orderFrontRegardless()
-        window.makeKeyAndOrderFront(nil)
-        defer { pane.stop(); window.close() }
-        try pane.start(command: """
-            for i in {1..260}; do
-                print -r -- "› Review changes in folder $i"
-                print -r -- "• Running process $i"
-                print -r -- "  ${(l:120::x:)}"
-                print -r -- "• I checked the report. ${(l:95::y:)}"
-            done
-            print -rn -- '› Enter instructions'
-            exec /bin/cat
-            """, directory: "/tmp", environment: [:])
-        let view = try XCTUnwrap(pane.terminal)
-        let deadline = Date().addingTimeInterval(6)
-        while Date() < deadline && view.terminalStateSnapshot().viewportRow < 960 {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-        }
-        XCTAssertTrue(view.canScroll)
-        for metal in [false, true] {
-            do { try view.setUseMetal(metal) }
-            catch { throw XCTSkip("Renderer unavailable: \(error)") }
-            XCTAssertEqual(view.isUsingMetalRenderer, metal)
-            view.scroll(toPosition: 1)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
-            let draws = OSAllocatedUnfairLock(initialState: 0)
-            type(of: view).onFramePresented = { draws.withLock { $0 += 1 } }
-            defer { type(of: view).onFramePresented = nil }
-            var intervals = [Double]()
-            var last = CACurrentMediaTime()
-            let start = last
-            let cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
-            let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 120, repeats: true) { tick in
-                let now = CACurrentMediaTime()
-                intervals.append((now - last) * 1000)
-                last = now
-                pane.terminal?.scrollTo(row: 950 - 6 * intervals.count)
-                if intervals.count == 120 { tick.invalidate() }
-            }
-            defer { timer.invalidate() }
-            while timer.isValid && CACurrentMediaTime() - start < 15 {
-                if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.01), inMode: .default, dequeue: true) {
-                    NSApp.sendEvent(event)
-                }
-                NSApp.updateWindows()
-            }
-            XCTAssertEqual(intervals.count, 120)
-            XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("folder 59"))
-            let cpuTime = Double(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - cpu) / 1e9
-            let frames = draws.withLock { $0 }
-            XCTAssertGreaterThan(frames, 0, "Scroll window visible=\(window.isVisible), occluded=\(!window.occlusionState.contains(.visible))")
-            guard !intervals.isEmpty else { return }
-            intervals.sort()
-            print("Scroll", metal ? "Metal" : "CoreGraphics", "elapsed", last - start,
-                  "cpu seconds", cpuTime, "p95 ms", intervals[intervals.count * 95 / 100],
-                  "over 16.7ms", intervals.filter { $0 > 16.7 }.count, "draws", frames)
-        }
-    }
-
     func testWorkspaceInFullScreen() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["CCS_TEST_REPORT_SPACES"] == "1")
         _ = NSApplication.shared
@@ -175,7 +98,10 @@ final class WorkspacePerformanceTests: XCTestCase {
         try waitForWindow()
         let fallback = ProcessInfo.processInfo.environment["CCS_DISABLE_METAL"] == "1"
         let benchmark = ProcessInfo.processInfo.environment["CCS_BENCHMARK"] == "1"
-        let sessionCount = 5000
+        // Release checks exercise the actual wheel and key paths once. Only
+        // the opt-in benchmark needs a large history and a latency sample.
+        let sessionCount = benchmark ? 5000 : 200
+        let keyCount = benchmark ? 32 : 2
         func sessionRefresh() throws -> () -> Void {
             let now = Date().timeIntervalSince1970
             let rows = (0..<sessionCount).map { index in
@@ -194,7 +120,7 @@ final class WorkspacePerformanceTests: XCTestCase {
         if !fallback {
             let update = try sessionRefresh()
             update()
-            for full in [false, true] {
+            for full in (benchmark ? [false, true] : [false]) {
                 if full { try transition(toFullScreen: true) }
                 XCTAssertEqual(window.styleMask.contains(.fullScreen), full)
                 picker.reset()
@@ -212,9 +138,10 @@ final class WorkspacePerformanceTests: XCTestCase {
                 var steps = [Double](), deltas = [Double]()
                 var last = CACurrentMediaTime()
                 var bottom = startY
-                for index in 0..<180 {
+                let events = benchmark ? 180 : 30
+                for index in 0..<events {
                     let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-                                                      wheel1: index < 120 ? -132 : 132, wheel2: 0, wheel3: 0))
+                                                      wheel1: index < events * 2 / 3 ? -132 : 132, wheel2: 0, wheel3: 0))
                     wheel.location = CGPoint(x: location.x, y: y)
                     let event = try XCTUnwrap(NSEvent(cgEvent: wheel))
                     let start = CACurrentMediaTime()
@@ -243,13 +170,14 @@ final class WorkspacePerformanceTests: XCTestCase {
                 XCTAssertGreaterThan(table.visibleRect.minY, startY + 1000)
                 XCTAssertGreaterThan(bottom, table.visibleRect.minY + 1000)
                 XCTAssertEqual(table.selectedRow, 0)
+                guard benchmark else { continue }
                 print("Claude list fullscreen", full, "points", table.visibleRect.size, "moved", table.visibleRect.minY - startY,
                       "step ms p50/p95/max", steps.sorted()[90], steps.sorted()[171], steps.max()!,
                       "interval p95", deltas.sorted()[171], "over 16.7ms", deltas.filter { $0 > 16.7 }.count, "cpu", cpu)
             }
         }
-        // The default pass attaches in full screen. The fallback starts
-        // windowed and enters with a running PTY. Both exercise live resize.
+        // Start in the current mode so a normal run needs just one trip
+        // into full screen and back with a running terminal.
         let item = ReportRunningSession(key: "claude:echo", title: "Echo", folder: folder.path, provider: "Claude", report: nil)
         XCTAssertTrue(desk.sessions.reserve(item.key))
         try desk.sessions.start(item, command: "exec /bin/cat", environment: env)
@@ -280,7 +208,8 @@ final class WorkspacePerformanceTests: XCTestCase {
         let pid = client.process.shellPid
         let expectMetal = !fallback && MTLCreateSystemDefaultDevice() != nil
         let expectWorker = expectMetal && ProcessInfo.processInfo.environment["SWIFTTERM_METAL_LAYER"] != "0"
-        for full in (fallback ? [false, true] : [true, false]) {
+        let startsFull = window.styleMask.contains(.fullScreen)
+        for full in [startsFull, !startsFull] {
             if window.styleMask.contains(.fullScreen) != full { try transition(toFullScreen: full) }
             try waitForWindow()
             XCTAssertEqual(window.styleMask.contains(.fullScreen), full)
@@ -296,8 +225,8 @@ final class WorkspacePerformanceTests: XCTestCase {
             }
             var key = [Double](), echo = [Double](), frame = [Double](), displayed = [Double]()
             var firstDisplay: Double?
-            for index in 0..<32 {
-                pump(measureDisplay && index == 0 ? 3 : 0.045)
+            for index in 0..<keyCount {
+                if benchmark { pump(measureDisplay && index == 0 ? 3 : 0.045) }
                 try waitForWindow()
                 let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -317,81 +246,81 @@ final class WorkspacePerformanceTests: XCTestCase {
                     if index == 0 { firstDisplay = displayed.last }
                 }
                 echo.append((stamp.echo - start) * 1000)
-                if stamp.frame >= stamp.echo { frame.append((stamp.frame - start) * 1000) }
-                else {
-                    print("Missing terminal frame", frameContext())
-                    if key.count - frame.count > 2 {
-                        return XCTFail("Three missing frames. " + frameContext())
-                    }
+                guard stamp.frame >= stamp.echo else {
+                    return XCTFail("No terminal redraw after echo. " + frameContext())
                 }
-            }
-            XCTAssertGreaterThanOrEqual(frame.count, 30)
-            print("Terminal fullscreen", full, "points", client.bounds.size, "metal", client.isUsingMetalRenderer,
-                  "p95 ms dispatch/echo/frame", key.sorted()[30], echo.sorted()[30], frame.sorted().dropFirst(frame.count * 95 / 100).first ?? -1,
-                  "frames", frame.count)
-            if measureDisplay {
-                print("Metal presentation fullscreen", full, "count", displayed.count, "ms first/p50/p95/max",
-                      firstDisplay ?? -1, displayed.sorted().dropFirst(displayed.count / 2).first ?? -1,
-                      displayed.sorted().dropFirst(displayed.count * 95 / 100).first ?? -1, displayed.max() ?? -1)
+                frame.append((stamp.frame - start) * 1000)
             }
             if full, let path = ProcessInfo.processInfo.environment["CCS_TEST_FALLBACK_CAPTURE"] {
                 captureWindow(window, to: path)
             }
-        }
-        // Open and dismiss the real picker with a live full-screen PTY.
-        if !window.styleMask.contains(.fullScreen) { try transition(toFullScreen: true) }
-        XCTAssertTrue(window.styleMask.contains(.fullScreen))
-        XCTAssertEqual(client.isUsingMetalRenderer, expectMetal)
-        let toggle = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40))
-        // A pending drawable holds frameLock. ⌘K must not wait on that lock
-        // to detach SwiftTerm or tear down its surface.
-        let loop = client.renderLoop
-        if expectWorker {
-            let worker = try XCTUnwrap(loop)
-            let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
-            let timedOut = OSAllocatedUnfairLock(initialState: false)
-            DispatchQueue.global(qos: .userInitiated).async {
-                worker.frameLock.lock()
-                entered.signal()
-                if release.wait(timeout: .now() + 1) == .timedOut { timedOut.withLock { $0 = true } }
-                worker.frameLock.unlock()
+            guard benchmark else { continue }
+            print("Terminal fullscreen", full, "points", client.bounds.size, "metal", client.isUsingMetalRenderer,
+                  "p95 ms dispatch/echo/frame", key.sorted()[30], echo.sorted()[30], frame.sorted().dropFirst(frame.count * 95 / 100).first ?? -1,
+                  "frames", frame.count)
+            if measureDisplay {
+                guard displayed.count == keyCount, let firstDisplay else {
+                    return XCTFail("Incomplete Metal presentation sample. Record every key including the first after idle.")
+                }
+                print("Metal presentation fullscreen", full, "count", displayed.count, "ms first/p50/p95/max",
+                      firstDisplay, displayed.sorted().dropFirst(displayed.count / 2).first ?? -1,
+                      displayed.sorted().dropFirst(displayed.count * 95 / 100).first ?? -1, displayed.max() ?? -1)
             }
-            defer { release.signal() }
-            guard entered.wait(timeout: .now() + 2) == .success else { return XCTFail("No render lock") }
-            let start = CACurrentMediaTime()
-            XCTAssertTrue(window.performKeyEquivalent(with: toggle))
-            window.contentView?.layoutSubtreeIfNeeded()
-            print("Chooser while frame locked, ms", (CACurrentMediaTime() - start) * 1000)
-            XCTAssertFalse(timedOut.withLock { $0 }, "⌘K waited for the pending frame")
-        } else {
-            XCTAssertTrue(window.performKeyEquivalent(with: toggle))
         }
-        pump(0.2)
-        XCTAssertTrue(client.window === window && !client.isHiddenOrHasHiddenAncestor)
-        XCTAssertTrue(table.window === window)
-        XCTAssertLessThanOrEqual(client.convert(client.bounds, to: nil).maxX,
-                                 table.convert(table.visibleRect, to: nil).minX)
-        XCTAssertFalse(window.firstResponder === client)
-        client.send(txt: "y")
-        pump(0.1)
-        XCTAssertTrue(window.performKeyEquivalent(with: toggle))
-        pump(0.2)
-        XCTAssertTrue(window.firstResponder === client)
-        XCTAssertFalse(client.isHiddenOrHasHiddenAncestor)
-        XCTAssertTrue(client.renderLoop === loop)
-        XCTAssertTrue(client.visibleRowsText(0..<2).joined().contains("y"))
-        XCTAssertEqual(client.isUsingMetalRenderer, expectMetal)
-        try transition(toFullScreen: false)
-        XCTAssertFalse(window.styleMask.contains(.fullScreen))
-        XCTAssertEqual(client.isUsingMetalRenderer, expectMetal)
-        XCTAssertEqual(client.process.shellPid, pid)
-        XCTAssertTrue(client.visibleRowsText(0..<2).joined().filter { $0 == "x" }.count == 64)
+        // Exercise the held lock only in the functional check. The benchmark
+        // can continue from its current Space without another round trip.
+        if !benchmark {
+            XCTAssertTrue(window.styleMask.contains(.fullScreen))
+            XCTAssertEqual(client.isUsingMetalRenderer, expectMetal)
+            let toggle = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40))
+            // A pending drawable holds frameLock. ⌘K must not wait on that lock
+            // to detach SwiftTerm or tear down its surface.
+            let loop = client.renderLoop
+            if expectWorker {
+                let worker = try XCTUnwrap(loop)
+                let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+                let timedOut = OSAllocatedUnfairLock(initialState: false)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    worker.frameLock.lock()
+                    entered.signal()
+                    if release.wait(timeout: .now() + 1) == .timedOut { timedOut.withLock { $0 = true } }
+                    worker.frameLock.unlock()
+                }
+                defer { release.signal() }
+                guard entered.wait(timeout: .now() + 2) == .success else { return XCTFail("No render lock") }
+                let start = CACurrentMediaTime()
+                XCTAssertTrue(window.performKeyEquivalent(with: toggle))
+                window.contentView?.layoutSubtreeIfNeeded()
+                print("Chooser while frame locked, ms", (CACurrentMediaTime() - start) * 1000)
+                XCTAssertFalse(timedOut.withLock { $0 }, "⌘K waited for the pending frame")
+            } else {
+                XCTAssertTrue(window.performKeyEquivalent(with: toggle))
+            }
+            pump(0.2)
+            XCTAssertTrue(client.window === window && !client.isHiddenOrHasHiddenAncestor)
+            XCTAssertTrue(table.window === window)
+            XCTAssertLessThanOrEqual(client.convert(client.bounds, to: nil).maxX,
+                                     table.convert(table.visibleRect, to: nil).minX)
+            XCTAssertFalse(window.firstResponder === client)
+            client.send(txt: "y")
+            pump(0.1)
+            XCTAssertTrue(window.performKeyEquivalent(with: toggle))
+            pump(0.2)
+            XCTAssertTrue(window.firstResponder === client)
+            XCTAssertFalse(client.isHiddenOrHasHiddenAncestor)
+            XCTAssertTrue(client.renderLoop === loop)
+            XCTAssertTrue(client.visibleRowsText(0..<2).joined().contains("y"))
+            XCTAssertEqual(client.isUsingMetalRenderer, expectMetal)
+            try transition(toFullScreen: false)
+            XCTAssertEqual(client.isUsingMetalRenderer, expectMetal)
+            XCTAssertEqual(client.process.shellPid, pid)
+            XCTAssertEqual(client.visibleRowsText(0..<2).joined().filter { $0 == "x" }.count, keyCount * 2)
+            return
+        }
 
-        guard benchmark else { return }
-        // Drive the window's wheel routing through a separate PTY. Keep this
-        // independent of the echo and direct scrollTo(row:) measurements.
+        // Drive the window's wheel routing through a separate PTY with scrollback.
         type(of: client).onFramePresented = nil
         MetalTerminalRenderer.presentationObserver.withLock { $0 = nil }
         let history = ReportRunningSession(key: "claude:wheel", title: "Scrollback", folder: folder.path,
@@ -409,8 +338,9 @@ final class WorkspacePerformanceTests: XCTestCase {
         XCTAssertTrue(terminal.canScroll)
         let update = try sessionRefresh()
         let screenTop = try XCTUnwrap(NSScreen.screens.first).frame.maxY
-        for full in [false, true] {
-            if full { try transition(toFullScreen: true) }
+        let scrollStartsFull = window.styleMask.contains(.fullScreen)
+        for full in [scrollStartsFull, !scrollStartsFull] {
+            if full != scrollStartsFull { try transition(toFullScreen: full) }
             for showList in [false, true] {
                 if (table.window === window) != showList { desk.toggleChooser() }
                 history.terminal.focus()
@@ -463,6 +393,6 @@ final class WorkspacePerformanceTests: XCTestCase {
                 }
             }
         }
-        try transition(toFullScreen: false)
+        if window.styleMask.contains(.fullScreen) { try transition(toFullScreen: false) }
     }
 }

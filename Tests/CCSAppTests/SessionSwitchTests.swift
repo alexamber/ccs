@@ -66,7 +66,7 @@ final class SessionSwitchTests: XCTestCase {
         XCTAssertEqual(committed, [rows[1].key])
     }
 
-    func testAlreadyOpenMenuCyclesWithinFilterAndSkipsUnavailableRows() {
+    func testAlreadyOpenMenuCyclesWithinFilterAndSkipsUnavailableRows() throws {
         var rows = targets()
         rows = rows.enumerated().map { index, target in
             var session = target.session!
@@ -83,8 +83,13 @@ final class SessionSwitchTests: XCTestCase {
         menu.supply(snapshot([rows[2]]), finished: [], generation: generation)
         menu.cycle(1); XCTAssertEqual(menu.highlighted?.key, rows[2].key)
         menu.onSelect = { _, _ in XCTFail("Escape must cancel even when the list is filtered") }
-        menu.cancelSearchOrClose()
+        let table = try XCTUnwrap(bubble.panel.firstResponder as? NSTableView)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .option,
+            timestamp: 0, windowNumber: bubble.panel.windowNumber, context: nil, characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        table.keyDown(with: escape)
         XCTAssertFalse(menu.isShown); XCTAssertFalse(menu.isSwitching)
+        menu.commitSwitch()
     }
 
     func testStaleOriginCannotSelectInReopenedMenu() {

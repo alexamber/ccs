@@ -1,19 +1,17 @@
 import Foundation
 import CCSCore
 
-/// Per-pane reader. Keep only visible messages in memory and continue from
-/// the last complete line as the provider appends to the conversation.
+/// Only alternate-screen milestones need saved previews. Keep each preview
+/// short and continue at the last complete line as the provider appends.
 actor TimelineHistory {
     struct Message: Equatable, Sendable {
         let prompt: Bool
         let text: String
         let turn: Int
-        let summary: String
         init(prompt: Bool, text: String, turn: Int) {
             self.prompt = prompt
-            self.text = text
+            self.text = text.prefix(400).split(whereSeparator: \.isWhitespace).joined(separator: " ")
             self.turn = turn
-            self.summary = text.prefix(400).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
     }
 

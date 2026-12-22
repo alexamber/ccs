@@ -141,15 +141,16 @@ final class TerminalSessionPopupTests: XCTestCase {
         XCTAssertEqual(popup.phase, .collapsed, "Only hovering may reveal the name")
     }
 
-    func testHoverPeeksAtNameWithoutFilesOrFocusAndLeavingCollapses() {
+    func testHoverPeeksAtNameWithoutFilesOrFocusAndLeavingCollapses() throws {
         _ = NSApplication.shared
         var scans = 0
         let popup = TerminalSessionPopup(artifactBrowser: ArtifactBrowser(showLocation: false, visibleRowLimit: 5, loader: { _, done in
             scans += 1; done(ArtifactSnapshot())
         }))
         defer { popup.hide() }
-        popup.show(Session(id: "a", cwd: "/tmp", title: "Topic"), tab: tab(1))
-        let compact = popup.panel.frame.size
+        let session = Session(id: "a", cwd: "/tmp", title: "Fix authentication redirects after signing in with a different account")
+        popup.show(session, tab: tab(1))
+        let compact = popup.panel.frame
         popup.setHovering(true); popup.setHovering(false)
         waitPastHoverAndAnimation()
         XCTAssertEqual(popup.phase, .collapsed, "A passing pointer must not flash the name")
@@ -158,15 +159,17 @@ final class TerminalSessionPopupTests: XCTestCase {
         XCTAssertFalse(popup.panel.canBecomeKey)
         XCTAssertFalse(popup.panel.isKeyWindow)
         XCTAssertEqual(scans, 0, "Hover must not enumerate files")
+        try capture(popup, name: "title-bubble")
         popup.setHovering(false)
         XCTAssertEqual(popup.phase, .collapsed, "Mouse exit starts collapse immediately")
-        XCTAssertTrue(waitForUI { popup.panel.frame.size == compact })
+        XCTAssertTrue(waitForUI { popup.panel.frame == compact })
+        try capture(popup, name: "collapsed-bubble")
         popup.expand(); popup.setHovering(true); popup.setHovering(false)
         XCTAssertEqual(popup.phase, .expanded, "Click-opened files remain available after mouse exit")
         popup.contextEnded(.spaceChanged)
         XCTAssertEqual(popup.phase, .collapsed)
         XCTAssertFalse(popup.panel.canBecomeKey)
-        popup.show(Session(id: "a", cwd: "/tmp", title: "Topic"), tab: tab(1))
+        popup.show(session, tab: tab(1))
         XCTAssertEqual(popup.phase, .collapsed, "A quiet restore must not replay the title")
     }
 
@@ -188,17 +191,6 @@ final class TerminalSessionPopupTests: XCTestCase {
         session.status = "idle"
         popup.show(session, tab: tab(1))
         defer { popup.hide() }
-        let anchor = NSPoint(x: popup.panel.frame.maxX, y: popup.panel.frame.maxY)
-        popup.setHovering(true)
-        XCTAssertTrue(waitForUI { popup.sessionTitleIsVisible })
-        try capture(popup, name: "title-bubble")
-        XCTAssertTrue(browser.files.isEmpty, "The title bubble does not scan files")
-        XCTAssertFalse(popup.panel.isKeyWindow)
-        popup.collapse(restoreFocus: false)
-        XCTAssertTrue(waitForUI { popup.phase == .collapsed && popup.panel.frame.width == 56 })
-        XCTAssertEqual(popup.panel.frame.maxX, anchor.x, accuracy: 1)
-        XCTAssertEqual(popup.panel.frame.maxY, anchor.y, accuracy: 1)
-        try capture(popup, name: "collapsed-bubble")
         popup.expand()
         XCTAssertEqual(popup.phase, .expanded)
         XCTAssertTrue(popup.panel.canBecomeKey)
@@ -234,7 +226,10 @@ final class TerminalSessionPopupTests: XCTestCase {
 
     func testUnicornClicksDuringTitleAnimationOpenSessionsAndContextFiles() throws {
         _ = NSApplication.shared
-        let popup = TerminalSessionPopup(artifactBrowser: ArtifactBrowser(showLocation: false, visibleRowLimit: 5, loader: { _, done in done(ArtifactSnapshot()) }))
+        let browser = ArtifactBrowser(showLocation: false, visibleRowLimit: 5, loader: { _, done in done(ArtifactSnapshot()) })
+        let popup = TerminalSessionPopup(artifactBrowser: browser, saveAnchor: { _ in
+            XCTFail("Clicking during a title animation must not move the launcher")
+        })
         defer { popup.hide() }
         popup.configureFloating(enabled: true, allSpaces: true)
         popup.show(Session(id: "a", cwd: "/tmp", title: "Topic"), tab: tab(1))
@@ -253,7 +248,9 @@ final class TerminalSessionPopupTests: XCTestCase {
         popup.onShowSessions = { _ = menu.show(anchor: $0) }
         menu.onClose = { popup.sessionOverviewClosed() }
         XCTAssertTrue(mark.acceptsFirstMouse(for: try event(.leftMouseDown)))
+        let frame = popup.panel.frame
         mark.mouseDown(with: try event(.leftMouseDown))
+        XCTAssertEqual(popup.panel.frame, frame, "Mouse-down must freeze the displayed frame")
         mark.mouseUp(with: try event(.leftMouseUp))
         XCTAssertTrue(menu.isShown)
         XCTAssertFalse(popup.filePopover.isShown)

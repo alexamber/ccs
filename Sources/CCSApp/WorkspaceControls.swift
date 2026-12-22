@@ -24,7 +24,7 @@ class PlainButton: NSButton {
     private var pressed = false {
         didSet { updateOpacity() }
     }
-    private var hovered = false {
+    private(set) var hovered = false {
         didSet { if hovered != oldValue { updateTint() } }
     }
 

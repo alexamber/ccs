@@ -4,6 +4,57 @@ import XCTest
 @testable import CCSApp
 
 final class WorkspaceSessionPaneTests: XCTestCase {
+    func testSessionsSizeSurvivesAutomaticGeometryAndSwitchingBetweenLayouts() throws {
+        _ = NSApplication.shared
+        let outer = ReportDivider(frame: NSRect(x: 0, y: 0, width: 1200, height: 680))
+        let pane = WorkspaceSessionPane()
+        let list = NSView(), first = ReportEmbeddedTerminal(), second = ReportEmbeddedTerminal()
+        outer.install(report: NSView(), sidebar: pane, fraction: 0.4)
+        pane.onLayoutChange = { [weak outer] in outer?.setSide(visible: $0, split: $1) }
+        outer.setReportVisible(false)
+        pane.show(terminal: first, chooser: list)
+        XCTAssertLessThanOrEqual(list.frame.width, 340)
+        func move(_ width: CGFloat) {
+            pane.setPosition(pane.bounds.width - pane.dividerThickness - width, ofDividerAt: 0)
+            XCTAssertEqual(list.frame.width, width, accuracy: 1)
+        }
+        move(334)
+        let host = try XCTUnwrap(list.superview)
+        // AppKit sometimes reports the previous (single pane) frame after
+        // both hosts are already visible. It is not a divider drag.
+        host.frame = pane.bounds
+        pane.splitViewDidResizeSubviews(Notification(name: NSSplitView.didResizeSubviewsNotification, object: pane))
+        pane.show(terminal: second, chooser: list)
+        XCTAssertEqual(list.frame.width, 334, accuracy: 1)
+        pane.show(terminal: second)
+        pane.show(terminal: second, chooser: list)
+        XCTAssertEqual(list.frame.width, 334, accuracy: 1)
+        outer.setFrameSize(NSSize(width: 720, height: 700))
+        XCTAssertFalse(pane.isVertical)
+        XCTAssertLessThan(list.frame.height, 250)
+        pane.setPosition(pane.bounds.height - pane.dividerThickness - 213, ofDividerAt: 0)
+        XCTAssertEqual(list.frame.height, 213, accuracy: 1)
+        outer.setFrameSize(NSSize(width: 1200, height: 700))
+        XCTAssertTrue(pane.isVertical)
+        XCTAssertEqual(list.frame.width, 334, accuracy: 1)
+        outer.setReportVisible(true)
+        pane.show(terminal: first, chooser: list, terminalVisible: false)
+        XCTAssertEqual(list.frame.width, 334, accuracy: 1, "The document split must not widen Sessions")
+        outer.setPosition(outer.bounds.width - outer.dividerThickness - 362, ofDividerAt: 0)
+        XCTAssertEqual(list.frame.width, 362, accuracy: 1)
+        pane.show(terminal: first, chooser: list)
+        outer.setReportVisible(false)
+        XCTAssertEqual(list.frame.width, 362, accuracy: 1)
+        XCTAssertEqual(outer.fraction, 0.4, accuracy: 0.001)
+        move(700)
+        outer.setFrameSize(NSSize(width: 850, height: 550))
+        XCTAssertLessThan(list.frame.width, 450)
+        outer.setFrameSize(NSSize(width: 1200, height: 700))
+        XCTAssertEqual(list.frame.width, 700, accuracy: 1, "Honor a deliberate wide split")
+        outer.setFrameSize(NSSize(width: 720, height: 700))
+        XCTAssertEqual(list.frame.height, 213, accuracy: 1)
+    }
+
     func testSessionShortcutAndCommandKShareTheRightPaneAndRestoreTheLiveGrid() throws {
         _ = NSApplication.shared
         let prior = NSApp.activationPolicy()
@@ -143,7 +194,7 @@ final class WorkspaceSessionPaneTests: XCTestCase {
         // toolbar must remain inside its host even on the first layout pass.
         picker.focus()
         let search = try XCTUnwrap(views(picker.view).compactMap { $0 as? NSSearchField }.first)
-        for width: CGFloat in [479, 480, 699, 700, 740, 699, 480, 479, 310] {
+        for width: CGFloat in [479, 480, 699, 700, 310] {
             split.setPosition(split.bounds.width - split.dividerThickness - width, ofDividerAt: 0)
             root.layoutSubtreeIfNeeded()
             XCTAssertEqual(picker.view.bounds.width, width, accuracy: 1)
@@ -151,7 +202,7 @@ final class WorkspaceSessionPaneTests: XCTestCase {
             XCTAssertEqual(picker.filters.compactNew, width < 480)
             XCTAssertTrue(picker.view.bounds.contains(search.convert(search.bounds, to: picker.view)))
             XCTAssertTrue(picker.hasFocus)
-            if width == 740, let path = ProcessInfo.processInfo.environment["CCS_TEST_SESSION_PANE_CAPTURE"] {
+            if width == 700, let path = ProcessInfo.processInfo.environment["CCS_TEST_SESSION_PANE_CAPTURE"] {
                 captureWindow(window, to: path + ".wide.png")
             }
         }

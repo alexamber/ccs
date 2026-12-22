@@ -13,9 +13,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.3.1</string>
+	<string>2.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>36</string>
+	<string>37</string>
 	<key>SUPublicEDKey</key>
 	<string>Js50waWNVsYCyIKQ4BHW9ZgE3btYiIj8feSAYyfA5yI=</string>
 	<key>SUFeedURL</key>
@@ -36,7 +36,11 @@
 	<true/>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>CCS uses the microphone for voice input when you start a voice session in an embedded terminal, such as Codex.</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Ask Uni captures the area you select for your question.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>CCS opens and focuses Terminal sessions. Right-clicking the unicorn in Chrome reads the selected tab URL to find related sessions.</string>
+	<string>CCS opens and focuses Terminal sessions. Find Sessions for Chrome Tab reads the current tab URL to match related conversations.</string>
 </dict>
 </plist>
