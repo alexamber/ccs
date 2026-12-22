@@ -332,35 +332,68 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
         })
     }
 
-    func testTrackpadTravelsTwiceAsFarWithoutChangingWheelNotches() throws {
+    private func wheel(_ delta: Int32, unit: CGScrollEventUnit = .pixel) throws -> NSEvent {
+        let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: unit, wheelCount: 1,
+                                       wheel1: delta, wheel2: 0, wheel3: 0))
+        let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+        XCTAssertEqual(event.hasPreciseScrollingDeltas, unit == .pixel)
+        return event
+    }
+
+    func testNativeScrollDistanceInLocalHistory() throws {
         _ = NSApplication.shared
         let pane = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
-        let window = NSWindow(contentRect: pane.frame, styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = pane
-        window.orderFrontRegardless()
-        defer { pane.stop(); window.close() }
+        defer { pane.stop() }
         try pane.start(command: "exec /bin/cat", directory: "/tmp", environment: [:])
         let view = try XCTUnwrap(pane.terminal)
         view.feed(text: String(repeating: "Output\r\n", count: 300))
         XCTAssertTrue(eventually { view.terminalStateSnapshot().viewportRow > 150 })
-        func travel(_ unit: CGScrollEventUnit, delta: Int32) throws -> Int {
-            let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: unit, wheelCount: 1,
-                                             wheel1: delta, wheel2: 0, wheel3: 0))
-            let event = try XCTUnwrap(NSEvent(cgEvent: wheel))
-            XCTAssertEqual(event.hasPreciseScrollingDeltas, unit == .pixel)
-            view.scroll(toPosition: 1)
-            let start = view.terminalStateSnapshot().viewportRow
-            view.scrollWheel(with: event)
-            return start - view.terminalStateSnapshot().viewportRow
+        let start = view.terminalStateSnapshot().viewportRow
+        let step = try wheel(3)
+        for _ in 0..<80 { view.scrollWheel(with: step) }
+        let rows = Int(80 * step.scrollingDeltaY / view.cellDimension.height)
+        XCTAssertGreaterThan(rows, 6)
+        XCTAssertEqual(start - view.terminalStateSnapshot().viewportRow, rows)
+        let notch = try wheel(-2, unit: .line)
+        view.scrollWheel(with: notch)
+        XCTAssertEqual(start - view.terminalStateSnapshot().viewportRow, rows + Int(notch.scrollingDeltaY))
+    }
+
+    private final class WheelProbe: TerminalView {
+        nonisolated let output = Locked([UInt8]())
+        nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
+            output.withLock { $0.append(contentsOf: data) }
         }
-        let fast = try travel(.pixel, delta: 120)
-        let wheel = try travel(.line, delta: 2)
-        view.preciseScrollMultiplier = 1
-        let baseline = try travel(.pixel, delta: 120)
-        XCTAssertGreaterThan(baseline, 2)
-        XCTAssertEqual(fast, 2 * baseline, accuracy: 1)
-        XCTAssertEqual(try travel(.line, delta: 2), wheel)
+        func takeReports() -> [String] {
+            output.withLock { bytes in
+                defer { bytes.removeAll() }
+                return String(decoding: bytes, as: UTF8.self).split(separator: "M").map(String.init)
+            }
+        }
+    }
+
+    @MainActor func testNativeScrollDistanceInMouseMode() throws {
+        _ = NSApplication.shared
+        let view = WheelProbe(frame: NSRect(x: 0, y: 0, width: 640, height: 360))
+        defer { _ = view.updateUiClosed() }
+        view.feed(text: "\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1006h")
+        XCTAssertTrue(eventually { (view.terminalContentSnapshot(region: .viewport)?.inputState.mouseMode ?? .off) != .off })
+        _ = view.takeReports()
+        let flick = try wheel(480)
+        let rows = Int(flick.scrollingDeltaY / view.cellDimension.height)
+        XCTAssertGreaterThan(rows, 6)
+        view.scrollWheel(with: flick)
+        let up = view.takeReports()
+        XCTAssertEqual(up.count, rows)
+        XCTAssertTrue(up.allSatisfy { $0.hasPrefix("\u{1b}[<64;") })
+        // A wheel event also starts a fresh fractional distance.
+        view.scrollWheel(with: try wheel(3, unit: .line))
+        XCTAssertEqual(view.takeReports().count, 1)
+        let step = try wheel(-4)
+        for _ in 0..<120 { view.scrollWheel(with: step) }
+        let down = view.takeReports()
+        XCTAssertEqual(down.count, rows)
+        XCTAssertTrue(down.allSatisfy { $0.hasPrefix("\u{1b}[<65;") })
     }
 
     private func eventually(_ condition: () -> Bool) -> Bool {

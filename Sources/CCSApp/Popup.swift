@@ -289,12 +289,12 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private func updateNewSessionHelp() {
         let label = "New " + settings.newProvider.title + " session in " + (topicScope?.name ?? "a new dated folder")
         newButton.setAccessibilityLabel(label)
-        newButton.toolTip = label + " (⌘N or " + settings.hotkeyLabel + ")"
+        newButton.toolTip = label + " (⌘N)\nPress " + settings.hotkeyLabel + " again for a new dated folder."
     }
     func show(repeatedHotkey: Bool = false) {
         guard !launching else { return }
         if panel.isVisible {
-            if repeatedHotkey { newInScope() } else { panel.makeKeyAndOrderFront(nil) }
+            if repeatedHotkey { newSession() } else { panel.makeKeyAndOrderFront(nil) }
             return
         }
         // Keep the last snapshot searchable while fresh metadata is collected.
@@ -672,7 +672,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         if shortcutsPopover?.isShown == true { shortcutsPopover?.close(); return }
         guard panel.isVisible else { return }
         var reference: [(String, String)] = [
-            (settings.hotkeyLabel, "Open picker, then press again for a new session"),
+            (settings.hotkeyLabel, "Open picker, then press again for a new dated session"),
             ("⌥⇥ / ⌥⇧⇥", "Cycle active Terminal sessions; release Option to switch"),
             ("⌘F", "Return to search"),
             ("↑ / ↓", "Select session; Down enters files when only files match"),

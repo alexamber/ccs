@@ -179,8 +179,6 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         let startArea = bounds.isEmpty ? NSRect(x: 0, y: 0, width: 640, height: 400) : bounds
         let view = SessionView(frame: gridArea(in: startArea))
         view.font = .monospacedSystemFont(ofSize: 14 * zoom, weight: .regular)
-        view.scrollSensitivity = 2
-        view.preciseScrollMultiplier = 2
         view.changeScrollback(1_500)
         appliedBackground = nil
         applyColors(to: view)

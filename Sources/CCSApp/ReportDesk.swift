@@ -32,6 +32,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private var refreshPanel: FullScreenRefreshPanel?
     private let engine: Engine
     private let search: ReportSearch
+    private let fileSearch = ArtifactSearch(progressInterval: 0.15)
+    private var pendingFileSearch: DispatchWorkItem?
     private let defaults: UserDefaults
     private let window = ReportWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 720),
                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -58,9 +60,13 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     var newProvider: Provider { picker.filters.settings.newProvider }
     func applySettings(_ value: Settings) {
         let changedRoot = picker.filters.settings.topicsDirectory != value.topicsDirectory
-        let changedProvider = newProvider != value.newProvider
+        let changedFilter = picker.filters.settings.providerFilter != value.providerFilter ||
+            picker.filters.settings.enabledProviders != value.enabledProviders
+        let changedLaunchHelp = newProvider != value.newProvider || picker.filters.settings.hotkeyLabel != value.hotkeyLabel
+        if changedRoot || changedFilter { cancelFileSearch() }
         picker.apply(value)
-        if changedProvider && isOpen { updateNewSessionLabel(topic: workspaceTopic) }
+        if changedLaunchHelp && isOpen { updateNewSessionLabel(topic: workspaceTopic) }
+        if changedFilter && !changedRoot && showingPicker { searchFiles() }
         if changedRoot {
             catalog = nil
             topicPopover?.close()
@@ -204,10 +210,9 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         picker.onChangeScope = { [weak self] in
             guard let self else { return }
-            if self.picker.allSessions {
-                self.searchHistory()
-                if Date().timeIntervalSince(self.lastHistoryRead) > 10 { self.loadHistory() }
-            } else { self.searchHistory() }
+            self.cancelFileSearch()
+            self.searchHistory()
+            if self.picker.allSessions && Date().timeIntervalSince(self.lastHistoryRead) > 10 { self.loadHistory() }
             self.updateChoices()
         }
         documentPreview.canComment = { [weak self] in self?.active != nil && self?.temporaryPreview == false }
@@ -227,7 +232,15 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         picker.filters.onSave = { [weak self] value in try self?.onSaveSettings?(value) }
         picker.onManageTopic = { [weak self] session, anchor in self?.manageTopic(session, anchor: anchor) }
         picker.onFiles = { [weak self] session in self?.browseFiles(for: session) }
-        picker.onRefresh = { [weak self] in self?.search.stop(); self?.reloadTopics(); self?.loadHistory() }
+        picker.onRefresh = { [weak self] in self?.stopSearches(); self?.reloadTopics(); self?.loadHistory() }
+        picker.onOpenFile = { [weak self] file in
+            guard let self, self.showingPicker, !self.selecting else { return }
+            guard Self.supported(file.url) else {
+                self.picker.showError("This file is no longer available. Press ⌘R to refresh.")
+                return
+            }
+            if self.open(file.url, nearby: []) { ArtifactService.shared.recordOpen(file) }
+        }
         picker.onNewInFolder = { [weak self] session in
             guard let self, !self.selecting else { return }
             self.launch(.new(.fresh(session)))
@@ -236,8 +249,10 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         picker.onQueryChange = { [weak self] in
             // Reference discovery indexes file paths independently of the
             // typed text. Only starting or clearing a query changes its scope.
-            guard let self, self.picker.query.isEmpty || !self.search.hasScope else { return }
-            self.searchHistory()
+            guard let self else { return }
+            self.picker.setFileResults(nil)
+            if self.picker.query.isEmpty || !self.search.hasScope { self.searchHistory() }
+            else { self.searchFiles() }
         }
         picker.onChoose = { [weak self] key in self?.choose(key) }
         picker.onCancel = { [weak self] in
@@ -331,6 +346,11 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         divider.install(report: artifactPane, sidebar: sidebar, fraction: defaults.object(forKey: "reportDeskSplit") as? Double ?? 0.6)
         divider.onChange = { [weak self] value in self?.defaults.set(value, forKey: "reportDeskSplit") }
         search.onUpdate = { [weak self] in self?.refreshActivity() }
+        fileSearch.onUpdate = { [weak self] result in
+            guard let self, self.showingPicker, self.pendingFileSearch == nil else { return }
+            self.picker.setFileResults(result)
+            self.refreshActivity()
+        }
         for name in [ReportSessionStore.changed, ReportSessionStore.externalChanged] {
             NotificationCenter.default.addObserver(self, selector: #selector(sessionsChanged), name: name, object: nil)
         }
@@ -490,19 +510,11 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         choose("new")
     }
 
-    // New Session and its shortcuts use the workspace context. Only
-    // Shift-Return explicitly reuses a selected session's working directory.
-    private func newSessionStart(topic: SessionTopic?) -> WorkspaceStart {
-        if let topic { return .topic(topic, newProvider) }
-        if !scratch, document != nil, let folder { return .folder(folder.path, newProvider) }
-        return .dated(newProvider)
-    }
-
     private func updateNewSessionLabel(topic: SessionTopic?) {
-        let start = newSessionStart(topic: topic)
+        let start = WorkspaceStart.newSession(in: topic, provider: newProvider)
         let destination = start.directory.map { shortPath($0.path) } ?? "a new dated folder"
         let label = "New " + start.provider.title + " session in " + destination
-        let help = label + " (⌘T or ⌘N)"
+        let help = label + " (⌘T or ⌘N)\nPress " + picker.filters.settings.hotkeyLabel + " again in Sessions for a new dated folder."
         picker.setNewSessionLabel(label, help: help)
     }
 
@@ -578,7 +590,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         generation += 1
         cancelLaunch()
         releaseSession()
-        history = nil; search.stop()
+        history = nil; stopSearches()
         origins = [:]; origins[url] = origin; candidates = [url]
         sharedRoot = sharedFolder
         addFiles(nearby, beside: url, sharedFolder: sharedFolder)
@@ -615,7 +627,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if case .launch(.new, _) = destination, selecting { bringForward(); return }
         if !isOpen { window.setFrame(screen.visibleFrame.insetBy(dx: 12, dy: 12), display: false) }
         rememberVisit()
-        generation += 1; cancelLaunch(); search.stop(); releaseSession()
+        generation += 1; cancelLaunch(); stopSearches(); releaseSession()
         folder = directory; initialFolder = directory
         sharedRoot = nil
         self.scratch = scratch
@@ -698,6 +710,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                 self.catalog = nil
                 self.populateTopics(issue: error.localizedDescription)
             }
+            self.searchFiles()
             self.updateChoices()
             if let topic = self.workspaceTopic, let document = self.document {
                 ArtifactService.shared.load(folder: topic.folder) { [weak self] snapshot in
@@ -1216,6 +1229,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         if let topic = workspaceTopic, !temporaryPreview { readingHistory.clear(in: topic.folder) }
         resetDocument()
+        if showingPicker { searchHistory() }
         if displayedSession == nil && !showingPicker { showChooser(); loadHistory() }
         updateChoices()
     }
@@ -1248,7 +1262,40 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         refreshActivity()
     }
 
+    private func stopSearches() {
+        search.stop()
+        cancelFileSearch()
+    }
+
+    private func cancelFileSearch() {
+        pendingFileSearch?.cancel(); pendingFileSearch = nil
+        fileSearch.cancel()
+        picker.setFileResults(nil)
+    }
+
+    private func searchFiles() {
+        // Keep the selected file across periodic history refreshes. Explicit
+        // changes to the query or scope discard old rows immediately.
+        pendingFileSearch?.cancel()
+        guard showingPicker, window.isOnActiveSpace, !picker.query.isEmpty, !picker.filters.openOnly else {
+            cancelFileSearch()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.showingPicker, self.window.isOnActiveSpace, !self.picker.query.isEmpty else { return }
+            self.pendingFileSearch = nil
+            let roots = self.picker.filters.selection.artifactFolders(
+                sessions: self.history?.sessions ?? [], topics: self.catalog?.topics ?? [],
+                allSessions: self.picker.allSessions, topic: self.workspaceTopic,
+                folder: self.scratch ? nil : self.folder?.path)
+            self.fileSearch.search(self.picker.query, folders: roots)
+        }
+        pendingFileSearch = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
     private func searchHistory() {
+        searchFiles()
         guard showingPicker, window.isOnActiveSpace, let history else { return }
         searchPaused = false
         guard !picker.query.isEmpty || (!picker.allSessions && document != nil) else { search.stop(); return }
@@ -1261,7 +1308,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         reviewPopover?.close()
         let list = showingPicker && (keepSessionsOpen || (!reveal && !artifactVisible))
         sidebar.show(terminal: terminal, chooser: list ? picker.view : nil, terminalVisible: reveal)
-        if showingPicker { searchHistory() }
+        if showingPicker { searchHistory() } else { cancelFileSearch() }
         documentPreview.reader?.updateCommentButton()
         refreshMarkers()
     }
@@ -1289,7 +1336,9 @@ final class ReportDesk: NSObject, NSWindowDelegate {
               reviewPopover?.isShown != true, topicPopover?.isShown != true else { return false }
         guard !selecting else { return true }
         if showingPicker {
-            if repeatedHotkey && picker.hasFocus { newSessionHere() }
+            if repeatedHotkey && picker.hasFocus {
+                launch(.new(.newSession(in: workspaceTopic, provider: newProvider, repeatedHotkey: true)))
+            }
             else { picker.focus() }
         } else {
             picker.useAllSessionsScope()
@@ -1384,7 +1433,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         guard showingPicker else { openSessions(keepOpen: true); return }
         let moveFocus = picker.hasFocus || window.firstResponder === window
         keepSessionsOpen = false
-        search.stop()
+        stopSearches()
         sidebar.show(terminal: active?.terminal, terminalVisible: displayedSession != nil)
         updateChoices()
         if moveFocus { focusVisiblePane() }
@@ -1468,7 +1517,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             return
         }
         if key == "new" {
-            launch(.new(newSessionStart(topic: workspaceTopic)))
+            launch(.new(.newSession(in: workspaceTopic, provider: newProvider)))
         } else if let session = history?.session(for: key) {
             // Foreground Claude clients cannot be attached. Ask the same
             // verified focus path as Option-Space before offering a /bg handoff.
@@ -1540,7 +1589,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         // The previous PTY stays in the store and cannot receive new input.
         let terminal = ReportEmbeddedTerminal()
         if action.session == nil || direct {
-            search.stop()
+            stopSearches()
             if active != nil || self.document != nil { rememberVisit() }
             releaseSession()
             terminal.wantsLayer = true
@@ -1652,7 +1701,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         let changed = scratch || folder?.path != directory.path || workspaceTopic != session.topic
         guard changed else { return }
         generation += 1
-        search.stop()
+        stopSearches()
         folder = directory
         sharedRoot = nil
         scratch = false
@@ -1706,7 +1755,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         if reveal { sessions.history?.focused(item.key) }
         if !divider.reportVisible { window.title = item.title }
-        if !keepSessionsOpen || !showingPicker { search.stop() }
+        if !keepSessionsOpen || !showingPicker { stopSearches() }
         item.terminal.setZoom(terminalZoom)
         install(item.terminal, reveal: reveal)
         populateTopics()
@@ -1859,7 +1908,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     private func refresh() {
         guard isOpen, window.isVisible, !window.isMiniaturized, window.isOnActiveSpace else {
-            if !searchPaused { search.stop(); searchPaused = true }
+            if !searchPaused { stopSearches(); searchPaused = true }
             return
         }
         // AppKit can finish a Space change before it reports final visibility.
@@ -1945,7 +1994,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         generation += 1
         cancelLaunch()
         timer?.invalidate(); timer = nil
-        search.stop(); documentPreview.clear(); closeWebDocument(); parkedReader = nil
+        stopSearches(); documentPreview.clear(); closeWebDocument(); parkedReader = nil
         folder = nil; document = nil
         releaseSession()
         sessions.changed()

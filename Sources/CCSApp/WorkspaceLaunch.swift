@@ -7,6 +7,11 @@ enum WorkspaceStart: Equatable {
     case fresh(Session)
     case folder(String, Provider)
 
+    static func newSession(in topic: SessionTopic?, provider: Provider, repeatedHotkey: Bool = false) -> Self {
+        if let topic, !repeatedHotkey { return .topic(topic, provider) }
+        return .dated(provider)
+    }
+
     var directory: URL? {
         switch self {
         case .dated: return nil

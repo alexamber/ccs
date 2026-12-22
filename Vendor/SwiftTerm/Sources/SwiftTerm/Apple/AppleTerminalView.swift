@@ -6291,13 +6291,6 @@ struct WheelReportBudget {
         stampNanoseconds = nowNanoseconds
     }
 
-    /// A classic wheel event is one notch however far acceleration says it travelled, because a
-    /// mouse report is a notch and the application chooses how far a notch scrolls.
-    static func requestedReports(lineCount: Int, isPrecise: Bool) -> Int {
-        guard lineCount != 0 else { return 0 }
-        return isPrecise ? requestedKeys(lineCount: lineCount) : 1
-    }
-
     /// A cursor key carries its own distance, so an accelerated event keeps its line count up to
     /// the burst and only the rate is bounded.
     static func requestedKeys(lineCount: Int) -> Int {

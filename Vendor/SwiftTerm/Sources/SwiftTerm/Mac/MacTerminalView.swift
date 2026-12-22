@@ -4565,16 +4565,15 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         didSet { scrollSensitivity = max(0.05, scrollSensitivity) }
     }
 
-    /// Additional scaling for pixel-based devices. Wheel notches keep their usual distance.
-    public var preciseScrollMultiplier: CGFloat = 1
-
     private static let logsMouseInput =
         ProcessInfo.processInfo.environment["SWIFTTERM_MOUSE_LOG"] == "1"
 
     public override func scrollWheel(with event: NSEvent) {
-        // Preserves the previous `deltaY == 0` early exit, restated against the
-        // delta this method now reads. Without it a zero delta would fall into
-        // the non-precise branch below and be turned into a spurious -1 line.
+        // A new gesture may begin with zero travel. Keep the fractional
+        // distance through the transition from fingers to AppKit momentum.
+        if event.phase.contains(.began) || event.phase.contains(.cancelled) {
+            scrollAccumulator.reset()
+        }
         if event.scrollingDeltaY == 0 {
             return
         }
@@ -4617,7 +4616,7 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
         let lines: Int
         if event.hasPreciseScrollingDeltas {
             lines = scrollAccumulator.takeWholeLines(
-                distance: scaledDelta * max(0.05, preciseScrollMultiplier),
+                distance: scaledDelta,
                 cellHeight: cellHeight,
                 route: scrollRoute)
         } else {
@@ -4662,13 +4661,20 @@ open class TerminalView: NSView, NSUserInterfaceValidations, TerminalDelegate {
                 let screenRow = max(0, min(displayBuffer.rows - 1, hit.grid.row - displayBuffer.yDisp))
                 let buttonFlags = terminal.encodeButton(button: button, release: false,
                                                         shift: flags.contains(.shift), meta: flags.contains(.option), control: flags.contains(.control))
-                let wantedReports = WheelReportBudget.requestedReports(
-                    lineCount: lines,
-                    isPrecise: event.hasPreciseScrollingDeltas)
-                let reports = wheelReportBudget.grant(wantedReports)
-                for _ in 0..<reports {
-                    terminal.sendEvent(buttonFlags: buttonFlags, x: hit.grid.col, y: screenRow,
-                                       pixelX: hit.pixels.col, pixelY: hit.pixels.row)
+                // AppKit already supplies acceleration and momentum. Keep the
+                // distance independent of event frequency. A physical wheel
+                // reports one notch and the receiving program chooses its step.
+                let packet = terminal.mouseEventBytes(buttonFlags: buttonFlags, x: hit.grid.col, y: screenRow,
+                                                       pixelX: hit.pixels.col, pixelY: hit.pixels.row)
+                // Bound allocation for malformed deltas. Send a flick in one PTY write.
+                let reports = event.hasPreciseScrollingDeltas ? min(magnitude, 256) : 1
+                if reports == 1 {
+                    terminal.sendResponse(packet)
+                } else {
+                    var bytes = [UInt8]()
+                    bytes.reserveCapacity(reports * packet.count)
+                    for _ in 0..<reports { bytes.append(contentsOf: packet) }
+                    terminal.sendResponse(bytes)
                 }
             }
         } else if scrollRoute == .cursorKeys {

@@ -149,6 +149,46 @@ final class ReportSessionPickerTests: XCTestCase {
         XCTAssertEqual(choices, [previous.key, current.key])
     }
 
+    func testFileRowsKeepTheirOwnIdentityAlongsideSessions() throws {
+        let panel = try Panel()
+        var choices = [String](), opened = [URL]()
+        panel.picker.onChoose = { choices.append($0) }
+        panel.picker.onOpenFile = { opened.append($0.url) }
+        let files = ["Atlas", "Archive"].map {
+            SessionArtifact(url: URL(fileURLWithPath: "/topics/\($0)/Overview.md"),
+                            relativePath: "Overview.md", modifiedAt: Date(timeIntervalSince1970: 1))
+        }
+        func results(_ batch: [SessionArtifact]) {
+            panel.picker.setFileResults(ArtifactSearchSnapshot(files: batch, searched: 2, total: 2,
+                incompleteFolders: 0, limited: false, searching: false))
+            panel.picker.update(open: [(current, "")], saved: [], active: nil, remembered: nil,
+                                searching: false, selecting: false)
+        }
+        panel.type("Overview")
+        results([files[0]])
+        XCTAssertEqual(panel.table.numberOfRows, 3)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(choices, [current.key])
+        panel.command(#selector(NSResponder.moveDown(_:)))
+        XCTAssertEqual(panel.table.selectedRow, 2)
+        results(files.reversed())
+        XCTAssertEqual(panel.table.selectedRow, 3)
+        XCTAssertEqual(try panel.cell(3).toolTip, files[0].url.path)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(opened, [files[0].url])
+        XCTAssertEqual(choices, [current.key])
+        panel.picker.filters.toggleOpenOnly()
+        XCTAssertEqual(panel.table.numberOfRows, 1)
+        panel.picker.filters.toggleOpenOnly()
+        panel.type("Archive")
+        results([files[1]])
+        XCTAssertEqual(panel.table.numberOfRows, 2)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(opened.last, files[1].url)
+        panel.command(#selector(NSResponder.cancelOperation(_:)))
+        XCTAssertEqual(panel.table.numberOfRows, 1)
+    }
+
     func testEscapeClearsThenCancelsAndOnlyExplicitCreateOpensANewSession() throws {
         let panel = try Panel()
         var choices = [String](), cancelled = false
@@ -159,7 +199,7 @@ final class ReportSessionPickerTests: XCTestCase {
         panel.type("no matches")
         panel.command(#selector(NSResponder.insertNewline(_:)))
         XCTAssertTrue(choices.isEmpty)
-        XCTAssertEqual(panel.status.stringValue, "No matching sessions.")
+        XCTAssertEqual(panel.status.stringValue, "No matches here. Try All sessions.")
         panel.command(#selector(NSResponder.cancelOperation(_:)))
         XCTAssertFalse(cancelled)
         XCTAssertEqual(panel.filter.stringValue, "")

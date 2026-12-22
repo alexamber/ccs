@@ -5,9 +5,9 @@ Press **Return** to resume work. CCS finds an open session first. By default,
 new and resumed sessions open in a CCS workspace where you can browse files,
 review code and send selected passages with your next prompt.
 
-**CCS 2.2.0, build 33** adds pinned files to the Files sidebar and a common Preview and Source switch for HTML and Markdown. Choose **Check for Updates** in CCS to upgrade from an earlier release.
+**CCS 2.2.1, build 34** adds historical file results to Sessions, makes dated sessions easier to start and follows macOS trackpad scrolling. Choose **Check for Updates** in CCS to upgrade from an earlier release.
 
-See [what’s new in CCS 2.2](docs/release-notes-2.2.0.md) before upgrading.
+See [what’s new in CCS 2.2.1](docs/release-notes-2.2.1.md) before upgrading.
 
 ## Common uses
 
@@ -22,7 +22,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.2.0/CCS-2.2.0-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.2.1/CCS-2.2.1-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -67,7 +67,8 @@ use Terminal.app instead. Running sessions keep their original terminal.
 | Shortcut | Action |
 | --- | --- |
 | Option-Tab / Option-Shift-Tab | Cycle active Terminal sessions; release Option to focus |
-| Option-Space while open, or Cmd-N | New session in the open topic or a dated folder, using the remembered provider |
+| Option-Space while the picker has focus | New session in a dated folder, even when browsing a topic |
+| Cmd-N | New session in the current topic, or a dated folder if there is no topic |
 | Cmd-Shift-N | Choose the provider for new sessions |
 | Cmd-1 / Cmd-2 / Cmd-3 | All / Claude / Codex filter |
 | Shift-Enter | Start clean using the selected row’s provider and folder |
@@ -225,7 +226,7 @@ text. Type **draft** in the Active sessions filter to find marked rows.
 
 ## Nearby reports and documents
 
-The picker opens on **All sessions**, with topics on the left, conversations in the center and files on the right. One search field searches all three. Select a topic to browse its sessions across dates and its shared files. When a search exactly matches a topic, **↵ Browse topic** appears. Press Return to browse it or ↓ to select the first matching conversation. Both session pickers list older search matches under **Earlier**. The provider and **Open only** filters still apply. Leaving the topic restores the prior search. The **New session** button, ⌘N and a second press of the picker hotkey start a conversation in the open topic. From **All sessions**, each starts in a new dated folder.
+The picker opens on **All sessions**, with topics on the left, conversations in the center and files on the right. One search field searches all three. Select a topic to browse its sessions across dates and its shared files. When a search exactly matches a topic, **↵ Browse topic** appears. Press Return to browse it or ↓ to select the first matching conversation. Both session pickers list older search matches under **Earlier**. The provider and **Open only** filters still apply. Leaving the topic restores the prior search. The **New session** button and ⌘N start a conversation in the open topic, or a new dated folder from **All sessions**. Press the picker hotkey again for a new dated session even inside a topic.
 
 Click a file to select it. Press Space or click its eye for Quick Look. Left and Right inside the preview step through the displayed results. Escape returns to the last inspected file. Double-click or press Return in the list to open the file. Supported files open in the CCS workspace. HTML reports are interactive. Text, Markdown, and CSV open in a selectable read-only viewer. HTML and Markdown open in **Preview**. Use **Source** at the bottom of the document to read the underlying text. Large text files scroll continuously. ⌘F searches the document, and ⌘G or ⇧⌘G moves between matches. PDFs use PDFKit and office documents use Quick Look. The folder icon opens Finder, and the scope switch beside the file heading changes between a session’s own files and topic or search results.
 
@@ -256,7 +257,7 @@ Click an existing topic to browse it. To attach the open conversation, click the
 
 The **Workspace** menu lists session switching, timeline, topic and file shortcuts. Use **⌥⌘T** in the terminal to file the current conversation, or click the topic name and choose a topic in the sidebar. To change an assignment, undo or remove the current one first. The chooser explains when a dedicated workspace folder may move.
 
-**No topic** opens an unfiled workspace. Right-click the filename and choose **Clear Document** to forget the selection. Hiding the Document pane with ⌘0 keeps the file selected. Click **+** in Sessions or press **⌘T** or **⌘N** to start a conversation in the selected topic. Without a topic, CCS uses the workspace folder when a document is open and a new dated folder otherwise. Hover over **+** to check the destination and provider. The previous terminal keeps running in the background.
+**No topic** opens an unfiled workspace. Right-click the filename and choose **Clear Document** to forget the selection. Hiding the Document pane with ⌘0 keeps the file selected. Click **+** in Sessions or press **⌘T** or **⌘N** to start a conversation in the selected topic. Without a topic, CCS creates a dated folder even when a document is open. Press **⌥Space** twice to start in a new dated folder from any topic. If Sessions already has focus, press it once. **⇧Return** on a session row reuses that session’s folder and provider. Hover over **+** to check the destination and provider. The previous terminal keeps running in the background.
 
 ### Pin files
 
@@ -275,7 +276,7 @@ In **Settings → Sessions → Codex transcript**, choose how new and reopened C
 - **Fold commands** (default) lets Codex group commands as it works and collapse completed activity. Codex handles scrolling. Timeline jumps open messages from local history in the same pane. If history is unavailable, scroll within Codex.
 - **Scrollback** keeps the inline transcript and lets CCS jump to terminal rows directly. Without a saved transcript, the timeline uses the live screen and up to 1,500 lines of scrollback.
 
-Scrolling over the active terminal gives it keyboard focus. Precise trackpad input has twice the sensitivity of the previous build. Conventional wheel notches keep their previous distance. Typing while reading older output brings the live prompt back into view.
+Scrolling over the active terminal gives it keyboard focus. Trackpad scrolling follows macOS distance and momentum in whole terminal rows. In mouse mode, the terminal app decides how far each wheel notch moves. Typing while reading older output brings the live prompt back into view.
 
 ### Browse code and attach comments
 
@@ -308,7 +309,7 @@ For conversations with a stable provider ID, CCS saves queued comments, file pat
 
 CCS uses one workspace window across all displays and Spaces. Opening the workspace again brings it forward, including from full screen or the Dock. Choosing another file or conversation reuses that window.
 
-With a CCS session active, press **Option-Space** to switch quickly. If Sessions was closed, this opens **All sessions** and closes the list after you choose a conversation. If the list is already open, Option-Space focuses it. A second press starts a conversation in the workspace. Use **⌘K** to keep Sessions open as you work. Escape in Sessions clears search and **Open only** before closing the pane.
+With a CCS session active, press **Option-Space** to switch quickly. If Sessions was closed, this opens **All sessions** and closes the list after you choose a conversation. If the list is already open, Option-Space focuses it. A second press always starts a session in a new dated folder, even inside a topic. Use **⌘K** to keep Sessions open as you work. Escape in Sessions clears search and **Open only** before closing the pane.
 
 Outside the workspace, or with Apple Terminal selected as the default, Option-Space opens the standalone picker as before.
 
@@ -316,7 +317,11 @@ CCS automatically reopens saved Codex and Claude conversations that were still o
 
 CCS remembers provider and conversation IDs locally. It cannot restore unsent terminal input, terminal scrollback or running shell processes. A session needs a stable provider ID and an available provider to resume.
 
-The session chooser uses the picker’s date, provider and folder filters. In a narrow pane, **Filters** also holds the provider choice for new sessions. While choosing a session, ⌃Tab switches grouping, ⌘← and ⌘→ change dates, and ⌘1 through ⌘3 select All, Claude or Codex. Search includes file references across dates. Click **…** or right-click a session to choose **Browse Session Files** or manage its topic (⌥⌘T). ⇧Return starts fresh in the selected folder and ⇧⌘N chooses the provider for new sessions.
+The session chooser uses the picker’s date, provider and folder filters. In a narrow pane, **Filters** also holds the provider choice for new sessions. While choosing a session, ⌃Tab switches grouping, ⌘← and ⌘→ change dates, and ⌘1 through ⌘3 select All, Claude or Codex. Search includes file references across dates.
+
+Type part of a filename or path in **⌘K** to see **Files · all dates** alongside sessions. **Related** searches the current topic and its linked session folders, or just the current folder without a topic. **All sessions** searches known topic folders and session folders for the selected providers. A file can match even when no session mentions it. Click a file or select it with the arrow keys and press Return to open it. **Open only** hides standalone file results.
+
+Click **…** or right-click a session to choose **Browse Session Files** or manage its topic (⌥⌘T). ⇧Return starts fresh in the selected folder and ⇧⌘N chooses the provider for new sessions.
 
 **Browse Session Files** lets you inspect another session’s files without switching terminals. The folder heading shows which session you’re browsing. A temporary preview keeps the active session’s document choice intact. Use **… → Return to Active Session** above the tree to browse the active folder again.
 

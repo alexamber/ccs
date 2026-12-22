@@ -188,7 +188,7 @@ final class Preferences: NSObject {
         setupHint.preferredMaxLayoutWidth = 292
         pages[.picker] = page([
             section("Open CCS", rows: [
-                row(title("Picker shortcut", "Press again to start a new session."), shortcut),
+                row(title("Picker shortcut", "Press again for a new dated session."), shortcut),
                 row(label("Start at login"), login)
             ]),
             section("Session list", rows: [

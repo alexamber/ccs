@@ -12,6 +12,19 @@ extension SessionTopic {
     }
 }
 
+extension SessionFilters.Selection {
+    // Match the launcher’s all-date scope. A reference from another topic
+    // can make a conversation related, but does not add its folder here.
+    func artifactFolders(sessions: [Session], topics: [SessionTopic], allSessions: Bool,
+                         topic: SessionTopic?, folder: String?) -> [String] {
+        guard !openOnly else { return [] }
+        if !allSessions, topic == nil { return folder.map { [$0] } ?? [] }
+        let eligible = sessions.filter { includes($0, open: false) }
+        if !allSessions, let topic { return topic.artifactFolders(sessions: eligible) }
+        return topics.map(\.folder) + eligible.sorted { $0.mtime > $1.mtime }.map(\.cwd)
+    }
+}
+
 struct ArtifactSearchSnapshot {
     let files: [SessionArtifact]
     let searched: Int
@@ -27,13 +40,16 @@ final class ArtifactSearch {
     typealias Loader = (String, @escaping (ArtifactSnapshot) -> Void) -> Void
     private let load: Loader
     private let fileLimit: Int
+    private let progressInterval: TimeInterval
+    private var publication: DispatchWorkItem?
     private var generation = 0, offset = 0, incomplete = 0
     private var folders = [String](), discovered = [String: SessionArtifact]()
     private var terms = [String]()
     private var active = false, loading = false, limited = false
     var onUpdate: ((ArtifactSearchSnapshot) -> Void)?
 
-    init(fileLimit: Int = 10_000, load: @escaping Loader = ArtifactService.shared.load) {
+    init(fileLimit: Int = 10_000, progressInterval: TimeInterval = 0, load: @escaping Loader = ArtifactService.shared.load) {
+        self.progressInterval = progressInterval
         self.fileLimit = fileLimit; self.load = load
     }
     func search(_ query: String, folders values: [String], allowEmpty: Bool = false) {
@@ -51,7 +67,10 @@ final class ArtifactSearch {
         publish()
         if changed { next(generation) }
     }
-    func cancel() { generation += 1; active = false; loading = false }
+    func cancel() {
+        generation += 1; active = false; loading = false
+        publication?.cancel(); publication = nil
+    }
 
     private func next(_ revision: Int) {
         guard active, generation == revision, !loading, offset < folders.count, !limited else { return }
@@ -66,13 +85,20 @@ final class ArtifactSearch {
                 }
                 self.discovered[file.url.path] = file
             }
-            self.publish()
+            if self.progressInterval == 0 || self.offset == self.folders.count || self.limited {
+                self.publish()
+            } else if self.publication == nil {
+                let work = DispatchWorkItem { [weak self] in self?.publish() }
+                self.publication = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.progressInterval, execute: work)
+            }
             // Yield even for an immediate cache/fake response; never recurse
             // through hundreds of folders or monopolize keyboard handling.
             DispatchQueue.main.async { [weak self] in self?.next(revision) }
         }
     }
     private func publish() {
+        publication?.cancel(); publication = nil
         let matches = discovered.values.filter { file in terms.allSatisfy { file.url.path.localizedStandardContains($0) } }
             .sorted {
                 if $0.modifiedAt != $1.modifiedAt { return $0.modifiedAt > $1.modifiedAt }

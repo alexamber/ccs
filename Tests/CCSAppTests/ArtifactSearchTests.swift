@@ -41,6 +41,51 @@ final class ArtifactSearchTests: XCTestCase {
         requests[2].1(ArtifactSnapshot(files: [file("/late/report.html")])); advance()
         XCTAssertEqual(latest?.searched, before); XCTAssertEqual(requests.count, 3)
     }
+    func testHistoricalFileRootsRespectTopicAndProviderButIgnoreDate() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let library = TopicLibrary(environment: ["HOME": home.path])
+        let first = try library.create("First"), archived = try library.create("Archive")
+        var linked = Session(id: "old", cwd: "/old", mtime: 1, provider: .codex)
+        linked.topic = first
+        let unrelated = Session(id: "other", cwd: "/other", mtime: 2, provider: .claude)
+        func roots(all: Bool, topic: SessionTopic?, openOnly: Bool = false) -> [String] {
+            SessionFilters.Selection(providers: [.codex, .claude], provider: .codex, cutoff: 100, openOnly: openOnly)
+                .artifactFolders(sessions: [linked, unrelated], topics: [first, archived],
+                                 allSessions: all, topic: topic, folder: "/here")
+        }
+        XCTAssertEqual(roots(all: true, topic: first), [first.folder, archived.folder, "/old"])
+        XCTAssertEqual(roots(all: false, topic: first), [first.folder, "/old"])
+        XCTAssertEqual(roots(all: false, topic: nil), ["/here"])
+        XCTAssertTrue(roots(all: true, topic: first, openOnly: true).isEmpty)
+    }
+
+    func testSearchFindsAnOldFileInATopicWithoutSessionHistory() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let library = TopicLibrary(environment: ["HOME": home.path])
+        let first = try library.create("First"), archive = try library.create("Archive")
+        let report = URL(fileURLWithPath: archive.folder).appendingPathComponent("Launch plan.html")
+        try "Private contents".write(to: report, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: report.path)
+        let roots = SessionFilters.Selection(providers: [.codex], provider: .codex, cutoff: 100, openOnly: false)
+            .artifactFolders(sessions: [], topics: [first, archive], allSessions: true, topic: first, folder: first.folder)
+        let index = ArtifactIndex(usageURL: home.appendingPathComponent("usage.json"), home: home.path)
+        let search = ArtifactSearch(progressInterval: 0.15, load: { folder, done in done(index.scan(folder: folder)) })
+        let finished = expectation(description: "Both topic folders scanned")
+        var matches = [SessionArtifact]()
+        search.onUpdate = {
+            matches = $0.files
+            if !$0.searching { finished.fulfill() }
+        }
+        search.search("archive launch", folders: roots)
+        wait(for: [finished], timeout: 2)
+        XCTAssertEqual(matches.map { physicalPath($0.url.path) }, [physicalPath(report.path)])
+        search.onUpdate = { matches = $0.files }
+        search.search("Private contents", folders: roots)
+        XCTAssertTrue(matches.isEmpty)
+    }
+
     func testPartialAndBoundedDiscoveryIsExplicit() {
         var requests = [(String, (ArtifactSnapshot) -> Void)](), latest: ArtifactSearchSnapshot?
         let search = ArtifactSearch(fileLimit: 2, load: { requests.append(($0, $1)) }); search.onUpdate = { latest = $0 }

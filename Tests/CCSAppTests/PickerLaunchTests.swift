@@ -72,7 +72,9 @@ final class PickerLaunchTests: XCTestCase {
             try XCTUnwrap(WorkspaceLaunch.new(start).prepare(document: nil, attachHere: false, settings: Settings(),
                                                              service: service, environment: env, request: Operation()))
         }
-        let quick = try launch(.dated(.claude))
+        XCTAssertEqual(WorkspaceStart.newSession(in: nil, provider: .codex), .dated(.codex))
+        XCTAssertEqual(WorkspaceStart.newSession(in: selected, provider: .codex), .topic(selected, .codex))
+        let quick = try launch(.newSession(in: selected, provider: .claude, repeatedHotkey: true))
         XCTAssertNil(quick.environment["CCS_REPORT_PATH"])
         XCTAssertNil(quick.environment["CCS_TOPIC_BRIEF"])
         XCTAssertEqual(URL(fileURLWithPath: quick.folder).deletingLastPathComponent().path, env["CCS_NEW_DIR"])
@@ -112,7 +114,7 @@ final class PickerLaunchTests: XCTestCase {
         XCTAssertEqual(popup.numberOfRows(in: NSTableView()), 2)
     }
 
-    func testTopicLaunchMatchesNewButtonCommandNAndRepeatedHotkey() throws {
+    func testNewButtonAndCommandNUseTopicButRepeatedHotkeyStartsDated() throws {
         _ = NSApplication.shared
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -146,7 +148,7 @@ final class PickerLaunchTests: XCTestCase {
         popup.openTopic(topic)
         popup.show(repeatedHotkey: true)
         XCTAssertFalse(popup.panel.isVisible)
-        XCTAssertEqual(requests, Array(repeating: .new(.topic(topic, .codex)), count: 3))
+        XCTAssertEqual(requests, [.new(.topic(topic, .codex)), .new(.topic(topic, .codex)), .new(.dated(.codex))])
     }
 
     func testFirstPressPicksSecondStartsDatedAndLiveOwnersWin() throws {
