@@ -29,28 +29,21 @@ final class TerminalTimeline: NSView {
     private var tracking: NSTrackingArea?
     private var indexing: Task<Void, Never>?
     private var pointer: CGFloat?
-    private var overStrip = false
+    private var pendingReveal: DispatchWorkItem?
+    private var stripVisible: Bool { pointer != nil && pendingReveal == nil }
     var preview: String? {
-        guard overStrip, let pointer, pointer > expand.frame.maxY,
-              let selected, stops.indices.contains(selected) else { return nil }
+        guard stripVisible, let selected, stops.indices.contains(selected) else { return nil }
         return stops[selected].summary
     }
     private var dragging = false
     private var columns = 0
     private var lastFeedback = 0.0
-    private let expand = PlainButton()
     private var log: TerminalLog?
     private var pendingRefresh: DispatchWorkItem?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        WorkspaceControls.icon(expand, "list.bullet", "Open timeline")
-        expand.toolTip = "Open timeline (⇧⌘L)"
-        expand.target = self
-        expand.action = #selector(showLog)
-        expand.isHidden = true
-        addSubview(expand)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -67,8 +60,8 @@ final class TerminalTimeline: NSView {
             archive?.frame = parts.remainder
             return parts.remainder
         }
-        frame = area.divided(atDistance: min(336, area.width), from: .maxXEdge).slice
-        expand.frame = NSRect(x: strip.midX - 12, y: 12, width: 24, height: 24)
+        let overlay = area.divided(atDistance: min(336, area.width), from: .maxXEdge).slice
+        if frame != overlay { hide(); frame = overlay }
         archive?.frame = area
         return area
     }
@@ -80,16 +73,13 @@ final class TerminalTimeline: NSView {
         else { showLog(); log?.focusList() }
     }
 
-    @objc private func showLog() {
+    private func showLog() {
         guard log == nil else { return }
-        selected = nil
+        reset()
         let panel = TerminalLog()
         panel.onClose = { [weak self] in self?.closeLog() }
         panel.onJump = { [weak self] index in self?.jump(to: index) }
         panel.onRead = { [weak self] index in self?.readMessage(index) }
-        expand.isHidden = true
-        indexing?.cancel()
-        pointer = nil
         log = panel
         addSubview(panel)
         superview?.needsLayout = true
@@ -111,26 +101,28 @@ final class TerminalTimeline: NSView {
     // Coalesce output bursts. Re-index after a resize since wrapping changes
     // the row numbers. No work runs while both navigation views are hidden.
     func refreshLog() {
-        guard !isHiddenOrHasHiddenAncestor, log != nil || pointer != nil, window != nil, pendingRefresh == nil else { return }
+        guard !isHiddenOrHasHiddenAncestor, log != nil || stripVisible, window != nil, pendingRefresh == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingRefresh = nil
-            if !self.isHiddenOrHasHiddenAncestor, self.log != nil || self.pointer != nil { self.loadStops() }
+            if !self.isHiddenOrHasHiddenAncestor, self.log != nil || self.stripVisible { self.loadStops() }
         }
         pendingRefresh = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: work)
     }
 
     override var isFlipped: Bool { true }
-    // Hover includes the native scrollbar. Only the inset strip takes clicks.
-    private var hoverZone: NSRect { NSRect(x: bounds.maxX - 56, y: 0, width: 56, height: bounds.height) }
-    private var strip: NSRect { NSRect(x: bounds.maxX - 40, y: 0, width: 30, height: bounds.height) }
-    private var track: NSRect { strip.insetBy(dx: 4, dy: 10) }
+    // Leave the terminal toolbar, reader controls, scrollbar and split divider
+    // accessible even while scrubbing. The first mark stays 48 pt from the top.
+    private var strip: NSRect {
+        NSRect(x: bounds.maxX - 46, y: 36, width: 28, height: max(0, bounds.height - 46))
+    }
+    private var track: NSRect { strip.insetBy(dx: 3, dy: 0) }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: hoverZone, options: [.activeInKeyWindow, .mouseEnteredAndExited],
+        let area = NSTrackingArea(rect: strip, options: [.activeInKeyWindow, .mouseEnteredAndExited],
                                   owner: self, userInfo: nil)
         addTrackingArea(area)
         tracking = area
@@ -139,9 +131,7 @@ final class TerminalTimeline: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         if log != nil { return super.hitTest(point) }
         let local = convert(point, from: superview)
-        guard pointer != nil, strip.contains(local) else { return nil }
-        if expand.frame.contains(local) { return expand }
-        return self
+        return stripVisible && strip.contains(local) ? self : nil
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -154,9 +144,9 @@ final class TerminalTimeline: NSView {
         super.viewWillMove(toWindow: newWindow)
     }
 
-    override func setFrameSize(_ newSize: NSSize) {
-        if newSize != frame.size, pointer != nil { hide() }
-        super.setFrameSize(newSize)
+    override func viewWillStartLiveResize() {
+        hide()
+        super.viewWillStartLiveResize()
     }
 
     override func mouseEntered(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
@@ -169,7 +159,8 @@ final class TerminalTimeline: NSView {
     }
 
     private func reset() {
-        expand.isHidden = true
+        pendingReveal?.cancel()
+        pendingReveal = nil
         pendingRefresh?.cancel()
         pendingRefresh = nil
         indexing?.cancel()
@@ -184,22 +175,25 @@ final class TerminalTimeline: NSView {
     func pointerMoved(to windowPoint: NSPoint) {
         guard log == nil, !dragging else { return }
         let point = convert(windowPoint, from: nil)
-        guard hoverZone.contains(point), source != nil, track.height > 56 else { hide(); return }
+        guard !inLiveResize, strip.contains(point), source != nil, track.height > 76 else { hide(); return }
         let entering = pointer == nil
-        overStrip = strip.contains(point)
         pointer = point.y
-        guard entering else { selectNearest(); return }
-        expand.isHidden = false
-        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            let slide = CABasicAnimation(keyPath: "transform.translation.x")
-            slide.fromValue = 15
-            slide.toValue = 0
-            slide.duration = 0.14
-            slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            layer?.add(slide, forKey: "reveal")
+        guard entering else {
+            if stripVisible { selectNearest() }
+            return
         }
-        needsDisplay = true
-        loadStops()
+
+        // Crossing the strip on the way to a divider must not intercept clicks.
+        let reveal = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingReveal = nil
+            guard !self.inLiveResize, !self.isHiddenOrHasHiddenAncestor,
+                  NSEvent.pressedMouseButtons == 0 else { self.hide(); return }
+            self.needsDisplay = true
+            self.loadStops()
+        }
+        pendingReveal = reveal
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: reveal)
     }
 
     private func loadStops() {
@@ -309,11 +303,11 @@ final class TerminalTimeline: NSView {
     }
 
     private func position(_ index: Int) -> CGFloat {
-        track.minY + 38 + (track.height - 54) * CGFloat(index) / CGFloat(max(1, stops.count - 1))
+        track.minY + 12 + (track.height - 28) * CGFloat(index) / CGFloat(max(1, stops.count - 1))
     }
 
     private var stripFraction: CGFloat {
-        min(1, max(0, ((pointer ?? 0) - position(0)) / max(1, track.height - 54)))
+        min(1, max(0, ((pointer ?? 0) - position(0)) / max(1, track.height - 28)))
     }
 
     private func selectNearest() {
@@ -331,7 +325,7 @@ final class TerminalTimeline: NSView {
 
     override func mouseUp(with event: NSEvent) {
         dragging = false
-        if !hoverZone.contains(convert(event.locationInWindow, from: nil)) { hide() }
+        if !strip.contains(convert(event.locationInWindow, from: nil)) { hide() }
     }
 
     private func jump(with event: NSEvent, force: Bool) {
@@ -402,7 +396,7 @@ final class TerminalTimeline: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let pointer else { return }
+        guard stripVisible, let pointer else { return }
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let background = dark ? NSColor(white: 0.16, alpha: 0.98) : NSColor(white: 0.99, alpha: 0.98)
         let ink = dark ? NSColor.white : .black
@@ -424,7 +418,7 @@ final class TerminalTimeline: NSView {
             let size = text.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude),
                                          options: [.usesLineFragmentOrigin, .usesFontLeading])
             let height = min(45, ceil(size.height)) + 35
-            let y = max(6, min(bounds.height - height - 6, position(selected) - height / 2))
+            let y = max(strip.minY, min(bounds.height - height - 6, position(selected) - height / 2))
             let card = NSRect(x: 6, y: y, width: width + 24, height: height)
             let shape = NSBezierPath(roundedRect: card, xRadius: 9, yRadius: 9)
             background.setFill()
@@ -439,7 +433,7 @@ final class TerminalTimeline: NSView {
         // Decimate drawing only. Pointer movement can still select every
         // message, including the ones between the painted marks.
         // An even stride would hide every reply in alternating conversations.
-        let step = max(1, Int(ceil(CGFloat(stops.count - 1) * 3 / max(1, track.height - 54)))) | 1
+        let step = max(1, Int(ceil(CGFloat(stops.count - 1) * 3 / max(1, track.height - 28)))) | 1
         for i in stops.indices where i == selected || i == stops.count - 1 || i.isMultiple(of: step) {
             let y = position(i)
             let near = max(0, 1 - abs(y - pointer) / 55)

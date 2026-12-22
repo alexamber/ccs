@@ -327,13 +327,12 @@ final class ReportCodexIntegrationTests: XCTestCase {
             try verifyInlinePrompt(in: probe, window: probeWindow, capture: capture)
         }
 
-        probe.timeline.pointerMoved(to: probe.convert(NSPoint(x: probe.bounds.maxX - 1, y: 130), to: nil))
+        probe.timeline.pointerMoved(to: probe.convert(NSPoint(x: probe.bounds.maxX - 32, y: 130), to: nil))
         XCTAssertTrue(waitUntil { probe.timeline.stops.count == 17 })
         XCTAssertEqual(probe.timeline.stops.filter { $0.kind == .prompt }.map(\.text), (1...8).map { "Review pass \($0)" })
         XCTAssertEqual(probe.timeline.stops.filter { $0.kind == .reply }.map(\.text), (1...8).map { "Report ready \($0)" })
         XCTAssertEqual(probe.timeline.stops.last?.kind, .live)
-        let expand = try XCTUnwrap(probe.timeline.subviews.compactMap { $0 as? NSButton }.first)
-        expand.performClick(nil)
+        probe.timeline.toggleLog()
         let log = try XCTUnwrap(probe.timeline.subviews.compactMap { $0 as? TerminalLog }.first)
         let table = try XCTUnwrap(log.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSTableView)
         XCTAssertFalse(probe.timeline.frame.intersects(resumed.frame))

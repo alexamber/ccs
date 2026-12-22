@@ -308,9 +308,9 @@ final class ReportEmbeddedTerminalTests: XCTestCase {
         let top = view.terminalStateSnapshot().viewportRow
         let frame = view.frame
         let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
-                                         wheel1: -4, wheel2: 0, wheel3: 0))
+                                         wheel1: -8, wheel2: 0, wheel3: 0))
         let down = try XCTUnwrap(NSEvent(cgEvent: wheel))
-        XCTAssertLessThan(down.scrollingDeltaY, 0)
+        XCTAssertLessThan(down.scrollingDeltaY, -5)
         view.scrollUp(lines: 5)
         overlay.refresh()
         XCTAssertEqual(view.terminalStateSnapshot().viewportRow, top - 5)

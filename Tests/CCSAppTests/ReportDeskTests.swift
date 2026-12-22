@@ -192,7 +192,10 @@ final class ReportDeskTests: XCTestCase {
         let web = try XCTUnwrap(views(root).compactMap { $0 as? WKWebView }.first)
         let button = try XCTUnwrap(views(root).compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "new" })
         XCTAssertTrue(web.window === button.window)
-        button.performClick(nil)
+        // Shift-Return starts in the report folder. New starts in a separate dated folder.
+        let picker = try XCTUnwrap(views(root).compactMap { ($0 as? NSTableView)?.delegate as? ReportSessionPicker }.first)
+        let start = try XCTUnwrap(picker.onNewInFolder)
+        start(Session(id: "fixture", cwd: folder.path, mtime: Date().timeIntervalSince1970, title: "Report", provider: .claude))
         let pidFile = folder.appendingPathComponent("test-pid")
         let ttyFile = folder.appendingPathComponent("test-tty")
         XCTAssertTrue(waitUntil { fm.fileExists(atPath: pidFile.path) && !registry.sessions.running.isEmpty })
@@ -539,7 +542,12 @@ final class ReportDeskTests: XCTestCase {
         let before = view.terminalStateSnapshot().viewportRow
         window.sendEvent(wheel)
         XCTAssertTrue(window.firstResponder === view, "Expected \(point), received \(wheel.locationInWindow), window \(wheel.windowNumber)")
-        XCTAssertEqual(before - view.terminalStateSnapshot().viewportRow, 6)
+        // The system can scale a synthetic wheel notch. Non-precise events
+        // supply their distance in lines at the terminal's default sensitivity.
+        XCTAssertFalse(wheel.hasPreciseScrollingDeltas)
+        let lines = Int(wheel.scrollingDeltaY.rounded())
+        XCTAssertGreaterThan(lines, 0)
+        XCTAssertEqual(before - view.terminalStateSnapshot().viewportRow, lines)
         func typeAndCheck(_ expected: String) throws {
             NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "x", charactersIgnoringModifiers: "x",
@@ -552,7 +560,14 @@ final class ReportDeskTests: XCTestCase {
         try typeAndCheck("x")
         window.sendEvent(wheel)
         XCTAssertTrue(timeline.stops.isEmpty)
+        // Crossing toward the divider does not take clicks or start indexing.
+        let crossing = try mouse(.mouseMoved, 0.3)
+        NSApp.sendEvent(crossing)
+        XCTAssertFalse(root.hitTest(root.convert(crossing.locationInWindow, from: nil)) === timeline)
         NSApp.sendEvent(try mouse(.mouseMoved, 0.3, inset: 1))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertTrue(timeline.stops.isEmpty)
+        NSApp.sendEvent(crossing)
         guard waitUntil({ !timeline.stops.isEmpty }) else { return XCTFail("No conversation stops") }
         XCTAssertEqual(timeline.stops.count, 21)
         XCTAssertEqual(timeline.stops.first?.text, "Review request routing")
@@ -560,13 +575,17 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertEqual(timeline.selected, 6)
         let edge = try mouse(.mouseMoved, 0.3, inset: 1).locationInWindow
         XCTAssertFalse(root.hitTest(root.convert(edge, from: nil)) === timeline)
+        let toolbar = timeline.convert(NSPoint(x: timeline.bounds.maxX - 25, y: 18), to: nil)
+        XCTAssertFalse(root.hitTest(root.convert(toolbar, from: nil)) === timeline)
+        XCTAssertFalse(timeline.subviews.contains { $0 is NSButton })
+        XCTAssertFalse(timeline.logVisible)
         NSApp.sendEvent(try mouse(.mouseMoved, 0.35))
         XCTAssertEqual(timeline.selected, 7)
         XCTAssertEqual(timeline.preview, "Failure recovery")
         NSApp.sendEvent(try mouse(.mouseMoved, 0.3))
         let hit = try mouse(.leftMouseDown, 0.3).locationInWindow
         XCTAssertTrue(root.hitTest(root.convert(hit, from: nil)) === timeline)
-        XCTAssertEqual(view.terminalStateSnapshot().viewportRow, before - 6, "Previewing should never scroll")
+        XCTAssertEqual(view.terminalStateSnapshot().viewportRow, before - lines, "Previewing should never scroll")
         NSApp.sendEvent(try mouse(.leftMouseDown, 0))
         XCTAssertEqual(view.scrollPosition, 0)
         NSApp.sendEvent(try mouse(.leftMouseDragged, 1))
@@ -575,10 +594,10 @@ final class ReportDeskTests: XCTestCase {
         NSApp.sendEvent(try mouse(.leftMouseUp, 0.3))
         XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("Review failure recovery"))
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_TIMELINE_CAPTURE"] { captureWindow(window, to: path) }
-        let expand = try XCTUnwrap(timeline.subviews.compactMap { $0 as? NSButton }.first)
-        XCTAssertFalse(expand.isHidden)
+        let expand = try XCTUnwrap(desk.header.session.menu?.item(withTitle: "Show Timeline"))
+        XCTAssertTrue(desk.validateMenuItem(expand))
         XCTAssertEqual(view.frame, item.terminal.terminalArea)
-        expand.performClick(nil)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(expand.action), to: expand.target, from: expand))
         let log = try XCTUnwrap(timeline.subviews.compactMap { $0 as? TerminalLog }.first)
         XCTAssertFalse(timeline.frame.intersects(view.frame))
         let table = try XCTUnwrap(views(log).compactMap { $0 as? NSTableView }.first)
@@ -653,7 +672,7 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertTrue(view.visibleRowsText(0..<3).joined().contains("Review rate limits"))
         XCTAssertFalse(timeline.isReadingHistory)
         XCTAssertFalse(timeline.subviews.contains { $0 is TerminalLog })
-        expand.performClick(nil)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(expand.action), to: expand.target, from: expand))
         let list = try XCTUnwrap(views(timeline).compactMap { $0 as? NSTableView }.first)
         XCTAssertTrue(waitUntil { list.numberOfRows == 180 })
         XCTAssertNil(timeline.stops.first?.row)
@@ -679,6 +698,11 @@ final class ReportDeskTests: XCTestCase {
         list.selectRowIndexes([80], byExtendingSelection: false)
         XCTAssertTrue(item.terminal.subviews.contains { $0 is TimelineReader })
         if let path = ProcessInfo.processInfo.environment["CCS_TEST_TIMELINE_CAPTURE"] { captureWindow(window, to: path + ".history.png") }
+        // Opening via the menu focuses the list for keyboard navigation.
+        // Clicking an entry sends its action and returns focus to the prompt.
+        XCTAssertTrue(window.firstResponder === list)
+        XCTAssertTrue(list.sendAction(list.action, to: list.target))
+        XCTAssertTrue(window.firstResponder === view)
         try typeAndCheck("xxx")
         XCTAssertFalse(item.terminal.subviews.contains { $0 is TimelineReader })
 

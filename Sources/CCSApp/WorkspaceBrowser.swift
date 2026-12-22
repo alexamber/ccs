@@ -89,6 +89,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let search = NSSearchField()
     private let table = BrowserTable()
     private let scroll = NSScrollView()
+    private let edge = ResizeHandle()
     private let empty = NSTextField(wrappingLabelWithString: "")
     private let browse = PlainButton(), more = PlainButton()
     private let refresh = NSMenuItem()
@@ -226,8 +227,11 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
         browse.imagePosition = .imageLeading
         browse.target = self
         browse.action = #selector(chooseFile)
-        let edge = NSBox()
-        edge.boxType = .separator
+        edge.toolTip = "Drag to resize the sidebar. Double-click to reset."
+        edge.setAccessibilityElement(true)
+        edge.setAccessibilityRole(.splitter)
+        edge.setAccessibilityLabel("Sidebar width")
+        edge.setAccessibilityOrientation(.vertical)
         for item in [sections, search, scroll, hint, empty, actions, edge] {
             item.translatesAutoresizingMaskIntoConstraints = false
             addSubview(item)
@@ -245,7 +249,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             actions.trailingAnchor.constraint(equalTo: search.trailingAnchor),
             scroll.topAnchor.constraint(equalTo: actions.bottomAnchor, constant: 3),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            scroll.trailingAnchor.constraint(equalTo: edge.leadingAnchor),
             scroll.bottomAnchor.constraint(equalTo: hint.topAnchor, constant: -4),
             hint.leadingAnchor.constraint(equalTo: search.leadingAnchor),
             hint.trailingAnchor.constraint(equalTo: search.trailingAnchor),
@@ -254,7 +258,7 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
             empty.leadingAnchor.constraint(equalTo: search.leadingAnchor),
             empty.trailingAnchor.constraint(equalTo: search.trailingAnchor),
             empty.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 18),
-            edge.widthAnchor.constraint(equalToConstant: 1),
+            edge.widthAnchor.constraint(equalToConstant: 10),
             edge.trailingAnchor.constraint(equalTo: trailingAnchor),
             edge.topAnchor.constraint(equalTo: topAnchor),
             edge.bottomAnchor.constraint(equalTo: bottomAnchor)
@@ -262,6 +266,76 @@ final class WorkspaceBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    // Keep the original responsive width until a drag. A smaller window
+    // can temporarily constrain the sidebar without losing the chosen width.
+    func installWidth(in container: NSView) {
+        let standard: CGFloat = 252
+        let preferred = widthAnchor.constraint(equalToConstant: standard)
+        preferred.priority = .dragThatCannotResizeWindow
+        let defaultLimit = widthAnchor.constraint(lessThanOrEqualTo: container.widthAnchor, multiplier: 0.30)
+        // Reserve 260 pt for the main workspace and let Files take up to
+        // half of the rest. At the minimum window width this leaves the
+        // original 195 pt sidebar, even with all four panes open.
+        let limit = widthAnchor.constraint(lessThanOrEqualTo: container.widthAnchor, multiplier: 0.5, constant: -130)
+        NSLayoutConstraint.activate([preferred, defaultLimit, limit])
+        edge.onResize = { [weak container] requested in
+            guard let container else { return }
+            defaultLimit.isActive = requested == nil
+            let maximum = floor(container.bounds.width * limit.multiplier + limit.constant)
+            preferred.constant = requested.map { min(maximum, max(190, $0.rounded())) } ?? standard
+            container.layoutSubtreeIfNeeded()
+        }
+    }
+
+    private final class ResizeHandle: NSView {
+        var onResize: ((CGFloat?) -> Void)?
+        private var dragOffset: CGFloat?
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            addCursorRect(visibleRect, cursor: .resizeLeftRight)
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.separatorColor.setFill()
+            NSRect(x: bounds.maxX - 1, y: 0, width: 1, height: bounds.height).fill()
+            NSColor.tertiaryLabelColor.setFill()
+            let grip = NSRect(x: bounds.midX - 1.5, y: bounds.midY - 18, width: 3, height: 36)
+            NSBezierPath(roundedRect: grip, xRadius: 1.5, yRadius: 1.5).fill()
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let superview else { return }
+            if event.clickCount == 2 {
+                dragOffset = nil
+                onResize?(nil)
+            } else {
+                dragOffset = superview.bounds.width - event.locationInWindow.x
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let dragOffset else { return }
+            onResize?(event.locationInWindow.x + dragOffset)
+        }
+
+        override func mouseUp(with event: NSEvent) { dragOffset = nil }
+
+        override func accessibilityValue() -> Any? { superview?.bounds.width }
+        override func accessibilityPerformIncrement() -> Bool { adjust(by: 20) }
+        override func accessibilityPerformDecrement() -> Bool { adjust(by: -20) }
+
+        private func adjust(by delta: CGFloat) -> Bool {
+            guard let superview, let onResize else { return false }
+            let width = superview.bounds.width
+            onResize(width + delta)
+            return superview.bounds.width != width
+        }
+    }
 
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() { layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor }

@@ -5,9 +5,9 @@ Press **Return** to resume work. CCS finds an open session first. By default,
 new and resumed sessions open in a CCS workspace where you can browse files,
 review code and send selected passages with your next prompt.
 
-**CCS 2.3.0, build 35** remembers your workspace for each topic, restores HTML reading positions and can recover unfinished single-line prompts. Choose **Check for Updates** in CCS to upgrade from an earlier release.
+**CCS 2.3.1, build 36** gives the terminal more room. Resize the Files sidebar, open a more compact Sessions pane and use **⇧⌘L** to show the full Timeline. Choose **Check for Updates** in CCS to upgrade from an earlier release.
 
-See [what’s new in CCS 2.3.0](docs/release-notes-2.3.0.md) before upgrading.
+See the [CCS 2.3.1 release notes](docs/release-notes-2.3.1.md) before upgrading.
 
 ## Common uses
 
@@ -22,7 +22,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.3.0/CCS-2.3.0-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.3.1/CCS-2.3.1-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -247,7 +247,9 @@ Right-click a name for actions such as showing Files, hiding the document or sta
 | Terminal | ⌘J | Keep the session running with its current input and queued comments. |
 | Sessions | ⌘K | Keep the list and search open while you switch conversations. |
 
-All four can stay open. Sessions sits beside Terminal in a wide window and below it when space is tight. Hide Terminal and Sessions to give the document the full reading area. CCS keeps at least one of Document, Terminal or Sessions visible. Choose a session to enable Terminal.
+All four can stay open. Sessions starts in a narrow column beside Terminal or a short panel below it when space is tight. Drag the divider to adjust the split or double-click it to restore the default. Hide Terminal and Sessions to give the document the full reading area. CCS keeps at least one of Document, Terminal or Sessions visible. Choose a session to enable Terminal.
+
+Drag the right edge of the **Files** or **Topics** sidebar to resize it. Both tabs use the same width until you close the workspace. Double-click the divider to restore the default.
 
 Click a sidebar tab to switch lists. Click the active tab or press **⌘F** in the sidebar to select its search field. Each tab remembers its search and scroll position. Clicking the filename in the header clears the Files filter so you can see the open document. Changing workspace or session clears those searches. **⌘B** hides the sidebar or reopens its last tab. Use ↑, ↓ and Return to choose a result. Escape clears a search first, then closes the sidebar.
 
@@ -267,9 +269,9 @@ Pins belong to the topic, so sessions linked to the same topic share them even w
 
 ### Navigate the terminal
 
-Hover along the right edge of the terminal to reveal a slim strip. Blue marks show your prompts and purple marks show replies. Hover over a mark to preview a message. Click or drag to jump to that turn. CCS scrolls the terminal when the message is still available there. For older turns it opens the saved conversation at that message in the same pane. Click the green dot or **Back to live** to return to the prompt.
+Pause just inside the right edge of the terminal to reveal a slim strip. The scrollbar and divider stay clear. Blue marks show your prompts and purple marks show replies. Hover over a mark to preview a message. Click or drag to jump to that turn. CCS scrolls the terminal when the message is still available there. For older turns it opens the saved conversation at that message in the same pane. Click the green dot or **Back to live** to return to the prompt.
 
-Use the list button at the top or **⇧⌘L** to open **Timeline** beside the terminal or below it in narrow workspaces. The keyboard shortcut focuses the list so you can move through messages with the arrow keys. Press it again to return to the prompt. The list and strip share the same turns. Both include older Codex and Claude messages when a local transcript is available. CCS groups consecutive assistant updates under the latest reply. The chevron opens the read-only conversation even for a recent message.
+Choose **Workspace → Show Timeline**, right-click the session title and choose **Show Timeline**, or press **⇧⌘L** to open **Timeline** beside the terminal or below it in narrow workspaces. The keyboard shortcut focuses the list so you can move through messages with the arrow keys. Press it again to return to the prompt. The list and strip share the same turns. Both include older Codex and Claude messages when a local transcript is available. CCS groups consecutive assistant updates under the latest reply. The chevron opens the read-only conversation even for a recent message.
 
 In **Settings → Sessions → Codex transcript**, choose how new and reopened CCS terminals display commands. The choice leaves Apple Terminal and your Codex configuration unchanged.
 

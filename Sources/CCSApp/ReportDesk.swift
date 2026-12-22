@@ -370,11 +370,9 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         for view in [header, divider, browser] { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
         browserLeading = browser.leadingAnchor.constraint(equalTo: root.leadingAnchor)
         browserCollapsed = browser.trailingAnchor.constraint(equalTo: root.leadingAnchor)
-        let browserWidth = browser.widthAnchor.constraint(equalToConstant: 252)
-        browserWidth.priority = .defaultHigh
+        browser.installWidth(in: root)
         NSLayoutConstraint.activate([
-            browserCollapsed, browserWidth,
-            browser.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, multiplier: 0.30),
+            browserCollapsed,
             browser.topAnchor.constraint(equalTo: divider.topAnchor),
             browser.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor), header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -1505,7 +1503,8 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             ("Open File…", #selector(browseArtifact)), ("Clear Document", #selector(clearDocument))
         ])
         header.session.menu = menu([
-            ("Show Terminal", #selector(toggleTerminal)), ("New Session", #selector(newSessionHere)),
+            ("Show Terminal", #selector(toggleTerminal)), ("Show Timeline", #selector(toggleTimeline)), nil,
+            ("New Session", #selector(newSessionHere)),
             ("Reopen Closed Session", #selector(reopenLastSession)), nil,
             ("End Session…", #selector(endSession))
         ])

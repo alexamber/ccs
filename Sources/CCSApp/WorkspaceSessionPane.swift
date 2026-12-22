@@ -4,7 +4,17 @@ import AppKit
 /// resizing never replaces the PTY view or moves its first responder.
 final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
     static let columnThreshold: CGFloat = 740
-    private let terminalHost = NSView(), chooserHost = NSView()
+    // A native divider drag can expose the previous terminal surface under
+    // the transparent search and filter controls before the next PTY redraw.
+    private final class ChooserHost: NSView {
+        override var isOpaque: Bool { true }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.windowBackgroundColor.setFill()
+            dirtyRect.fill()
+        }
+    }
+
+    private let terminalHost = NSView(), chooserHost = ChooserHost()
     let footer = SessionFooter()
     private weak var terminal: ReportEmbeddedTerminal?
     private weak var chooser: NSView?
@@ -20,8 +30,11 @@ final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
         super.init(frame: frame)
         dividerStyle = .thin
         delegate = self
-        addSubview(terminalHost)
-        addSubview(chooserHost)
+        for host in [terminalHost, chooserHost] {
+            host.wantsLayer = true
+            host.clipsToBounds = true
+            addSubview(host)
+        }
         arrange()
     }
 
@@ -43,11 +56,12 @@ final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
         onLayoutChange?(showsTerminal || hasChooser, split)
         window?.acceptsMouseMovedEvents = showsTerminal
         arrange()
+        needsDisplay = true
     }
 
     func removeTerminal() { show(terminal: nil, chooser: chooser) }
 
-    override var dividerThickness: CGFloat { split ? 9 : 0 }
+    override var dividerThickness: CGFloat { split ? 12 : 0 }
     override func drawDivider(in rect: NSRect) {
         guard split else { return }
         NSColor.windowBackgroundColor.setFill()
@@ -72,8 +86,8 @@ final class WorkspaceSessionPane: NSSplitView, NSSplitViewDelegate {
     private var minimumChooser: CGFloat { min(isVertical ? 310 : 182, floor(available * 0.47)) }
     private var chooserSize: CGFloat {
         let preferred = isVertical
-            ? columnWidth ?? min(510, max(350, round(available * 0.39)))
-            : rowHeight ?? min(360, round(available * 0.42))
+            ? columnWidth ?? min(340, round(available * 0.26))
+            : rowHeight ?? min(240, round(available * 0.30))
         return min(available - minimumTerminal, max(minimumChooser, preferred))
     }
 

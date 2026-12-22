@@ -86,7 +86,12 @@ final class WorkspaceSessionPaneTests: XCTestCase {
             let left = item.terminal.convert(item.terminal.bounds, to: nil)
             let right = picker.view.convert(picker.view.bounds, to: nil)
             XCTAssertGreaterThan(left.width, 0)
-            XCTAssertGreaterThan(right.width, 0)
+            XCTAssertGreaterThanOrEqual(right.width, 310)
+            XCTAssertLessThanOrEqual(right.width, 340)
+            XCTAssertGreaterThan(left.width, right.width * 2)
+            XCTAssertTrue(picker.view.superview?.isOpaque == true)
+            XCTAssertTrue(picker.view.superview?.clipsToBounds == true)
+            XCTAssertTrue(item.terminal.superview?.clipsToBounds == true)
             XCTAssertEqual(left.minX, original.minX, accuracy: 1)
             XCTAssertLessThanOrEqual(left.maxX, right.minX + 1)
             XCTAssertEqual(right.maxX, original.maxX, accuracy: 1)
@@ -118,11 +123,54 @@ final class WorkspaceSessionPaneTests: XCTestCase {
         desk.toggleChooser()
         let picker = try focusedPicker(in: window)
         item.terminal.focus()
-        window.setContentSize(NSSize(width: 720, height: 600))
+        let root = try XCTUnwrap(window.contentView)
+        let split = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceSessionPane }.first)
+        let host = try XCTUnwrap(item.terminal.superview)
+        let gap = NSPoint(x: host.frame.maxX + split.dividerThickness / 2, y: host.frame.midY)
+        let divider = split.convert(gap, to: nil)
+        let timeline = item.terminal.timeline
+        let mark = timeline.convert(NSPoint(x: timeline.bounds.maxX - 32, y: timeline.bounds.midY), to: nil)
+        timeline.pointerMoved(to: mark)
+        XCTAssertTrue(waitForUI { root.hitTest(root.convert(mark, from: nil)) === timeline })
+        XCTAssertTrue(root.hitTest(root.convert(divider, from: nil)) === split)
+        split.setPosition(host.frame.width - 40, ofDividerAt: 0)
         window.contentView?.layoutSubtreeIfNeeded()
+        let moved = timeline.convert(NSPoint(x: timeline.bounds.maxX - 32, y: timeline.bounds.midY), to: nil)
+        XCTAssertNotEqual(moved.x, mark.x)
+        XCTAssertFalse(root.hitTest(root.convert(moved, from: nil)) === timeline)
+
+        // Cross both filter thresholds with an active search field. The
+        // toolbar must remain inside its host even on the first layout pass.
+        picker.focus()
+        let search = try XCTUnwrap(views(picker.view).compactMap { $0 as? NSSearchField }.first)
+        for width: CGFloat in [479, 480, 699, 700, 740, 699, 480, 479, 310] {
+            split.setPosition(split.bounds.width - split.dividerThickness - width, ofDividerAt: 0)
+            root.layoutSubtreeIfNeeded()
+            XCTAssertEqual(picker.view.bounds.width, width, accuracy: 1)
+            XCTAssertEqual(picker.filters.grouping.isHidden, width < 700)
+            XCTAssertEqual(picker.filters.compactNew, width < 480)
+            XCTAssertTrue(picker.view.bounds.contains(search.convert(search.bounds, to: picker.view)))
+            XCTAssertTrue(picker.hasFocus)
+            if width == 740, let path = ProcessInfo.processInfo.environment["CCS_TEST_SESSION_PANE_CAPTURE"] {
+                captureWindow(window, to: path + ".wide.png")
+            }
+        }
+
+        // Open Files so the split crosses the stacking threshold even on
+        // systems whose minimum window width is wider than that threshold.
+        desk.toggleFiles()
+        item.terminal.focus()
+        window.setContentSize(NSSize(width: 840, height: 600))
+        root.layoutSubtreeIfNeeded()
+        XCTAssertFalse(split.isVertical)
         XCTAssertFalse(client.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(window.firstResponder === client)
         XCTAssertFalse(item.terminal.convert(item.terminal.bounds, to: nil).intersects(picker.view.convert(picker.view.bounds, to: nil)))
+        XCTAssertGreaterThan(item.terminal.bounds.height, picker.view.bounds.height * 1.65)
+        if let path = ProcessInfo.processInfo.environment["CCS_TEST_SESSION_PANE_CAPTURE"] {
+            captureWindow(window, to: path + ".stacked.png")
+        }
+        desk.toggleFiles()
         picker.focus()
         window.setContentSize(NSSize(width: 1180, height: 660))
         window.contentView?.layoutSubtreeIfNeeded()
@@ -375,6 +423,120 @@ final class WorkspaceSessionPaneTests: XCTestCase {
         XCTAssertTrue(picker.view.window == nil || picker.view.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(artifact.bounds.width, root.bounds.width, accuracy: 1)
         XCTAssertEqual(content.selectedRange(), passage)
+    }
+
+    func testFilesSidebarDragAndResetKeepTheWorkspaceIntact() throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let env = ["HOME": home.path, "PATH": "/usr/bin:/bin", "SHELL": "/bin/zsh"]
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let desk = ReportDesk(engine: Engine(environment: { env }), defaults: defaults)
+        defer { _ = desk.prepareForTermination {} }
+        let file = home.appendingPathComponent("Review.txt")
+        try "Field notes for review".write(to: file, atomically: true, encoding: .utf8)
+        try "Feedback".write(to: home.appendingPathComponent("Participant feedback and follow-up questions.md"),
+                             atomically: true, encoding: .utf8)
+        let item = ReportRunningSession(key: "claude:notes", title: "Review field notes", folder: home.path,
+                                        provider: "Claude", report: nil)
+        XCTAssertTrue(desk.sessions.reserve(item.key))
+        try desk.sessions.start(item, command: "printf 'Field notes ready.\\n'; exec /bin/cat", environment: env)
+        desk.openTerminal(folder: home, screen: try XCTUnwrap(NSScreen.main), destination: .running(item))
+        XCTAssertTrue(desk.open(file, nearby: [file], origin: item.key))
+        desk.toggleChooser()
+        desk.toggleFiles()
+        let window = try XCTUnwrap(desk.header.window)
+        let root = try XCTUnwrap(window.contentView)
+        window.setContentSize(NSSize(width: 1180, height: 660))
+        root.layoutSubtreeIfNeeded()
+        let browser = try XCTUnwrap(root.subviews.compactMap { $0 as? WorkspaceBrowser }.first)
+        let artifact = try XCTUnwrap(views(root).compactMap { $0 as? ArtifactDocumentPreview }.first)
+        let text = try XCTUnwrap(views(artifact).compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Artifact text" })
+        XCTAssertTrue(waitForUI { text.string.contains("Field notes") })
+        text.setSelectedRange(NSRange(location: 0, length: 5))
+        let terminal = try XCTUnwrap(item.terminal.terminal)
+        let pid = terminal.process.shellPid
+        let split = try XCTUnwrap(views(root).compactMap { $0 as? WorkspaceSessionPane }.first)
+        func checkPanes() {
+            XCTAssertTrue(split.hasChooser && split.showsTerminal)
+            XCTAssertTrue(terminal.process.running)
+            XCTAssertEqual(terminal.process.shellPid, pid)
+            XCTAssertEqual(text.selectedRange(), NSRange(location: 0, length: 5))
+            XCTAssertEqual(browser.frame.maxX, artifact.convert(artifact.bounds, to: root).minX, accuracy: 1)
+        }
+        XCTAssertEqual(browser.bounds.width, 252)
+        let handle = try XCTUnwrap(browser.subviews.first { $0.accessibilityRole() == .splitter })
+        let scroll = try XCTUnwrap(browser.subviews.compactMap { $0 as? NSScrollView }.first)
+        XCTAssertLessThanOrEqual(scroll.frame.maxX, handle.frame.minX)
+        func resizeFiles(by distance: CGFloat, clicks: Int = 1) throws {
+            let at = handle.convert(NSPoint(x: handle.bounds.midX, y: handle.bounds.midY), to: nil)
+            XCTAssertTrue(root.hitTest(root.convert(at, from: nil)) === handle)
+            func send(_ type: NSEvent.EventType, _ delta: CGFloat) throws {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: at.x + delta, y: at.y),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: clicks, pressure: 1))
+                window.sendEvent(event)
+            }
+            try send(.leftMouseDown, 0)
+            if distance != 0 {
+                try send(.leftMouseDragged, distance / 2)
+                try send(.leftMouseDragged, distance)
+            }
+            try send(.leftMouseUp, distance)
+            root.layoutSubtreeIfNeeded()
+        }
+        let initialWindow = window.frame
+        let firstResponder = window.firstResponder
+        try resizeFiles(by: 176)
+        XCTAssertEqual(browser.bounds.width, 428, accuracy: 1)
+        XCTAssertEqual(window.frame, initialWindow)
+        XCTAssertTrue(window.firstResponder === firstResponder)
+        checkPanes()
+        func captureLayout(_ suffix: String) throws {
+            guard let path = ProcessInfo.processInfo.environment["CCS_TEST_BROWSER_CAPTURE"] else { return }
+            let image = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+            root.cacheDisplay(in: root.bounds, to: image)
+            try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path + suffix))
+        }
+        try captureLayout("")
+        desk.toggleSidebar()
+        XCTAssertTrue(browser.isHidden)
+        desk.toggleSidebar()
+        XCTAssertEqual(browser.bounds.width, 428, accuracy: 1)
+        XCTAssertTrue(handle.accessibilityPerformIncrement())
+        XCTAssertEqual(browser.bounds.width, 448, accuracy: 1)
+        XCTAssertTrue(handle.accessibilityPerformDecrement())
+        XCTAssertEqual(browser.bounds.width, 428, accuracy: 1)
+        try resizeFiles(by: 420)
+        XCTAssertLessThanOrEqual(browser.bounds.width, root.bounds.width / 2)
+        let expanded = browser.bounds.width
+        window.setContentSize(NSSize(width: 840, height: 660))
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(root.bounds.width, 840, accuracy: 1)
+        XCTAssertLessThan(browser.bounds.width, expanded)
+        XCTAssertGreaterThanOrEqual(split.bounds.width, 300)
+        XCTAssertGreaterThanOrEqual(artifact.bounds.width, 230)
+        checkPanes()
+        try captureLayout(".narrow.png")
+        window.setContentSize(NSSize(width: 1180, height: 660))
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(browser.bounds.width, expanded, accuracy: 1)
+        try resizeFiles(by: -540)
+        XCTAssertEqual(browser.bounds.width, 190, accuracy: 1)
+        try resizeFiles(by: 0, clicks: 2)
+        XCTAssertEqual(browser.bounds.width, 252)
+        checkPanes()
+        window.setContentSize(NSSize(width: 720, height: 660))
+        root.layoutSubtreeIfNeeded()
+        let compact = browser.bounds.width
+        XCTAssertEqual(compact, min(252, root.bounds.width * 0.30), accuracy: 1)
+        try resizeFiles(by: 40)
+        XCTAssertGreaterThan(browser.bounds.width, compact)
+        try resizeFiles(by: 0, clicks: 2)
+        XCTAssertEqual(browser.bounds.width, compact, accuracy: 1)
     }
 
     private var visibleWindows: Set<ObjectIdentifier> {
