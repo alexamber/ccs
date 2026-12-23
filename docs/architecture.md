@@ -87,6 +87,20 @@ that same conversation. `UniSessionVisibility` still recognizes the
 
 ## Embedded sessions
 
+`WorkspaceLaunch` resolves MCP shell exports on the engine queue for new
+embedded processes and saved-session resumes. It checks user-scoped
+`mcpServers` in Claude’s personal JSON file. For Codex it intersects references
+in the personal `config.toml` with enabled local variables reported by
+`codex mcp list --json` outside the project. Project files and plugins cannot
+add names automatically. Users can authorize extra names per provider.
+
+`MCPShellVariables` asks the login shell in the home directory for the missing
+exports. Startup output, config contents and values stay out of logs and
+preferences. Only `Prepared.terminalEnvironment` gets these additions. Cleanup,
+history, inline Asks and the app’s shared environment receive no additions.
+An unavailable configuration or failed lookup leaves the base environment
+intact. A live Claude job or shared Codex server already owns its environment.
+
 `ReportDeskRegistry` coordinates windows. `ReportSessionStore` owns the running
 clients and reserves provider and session IDs during launch. Closing a window
 detaches the view. Ending a session stops its client and records the session

@@ -9,7 +9,7 @@ Review the attachment, add an instruction and press **Return** to send it.
 Uni answers short text tasks in the palette. Other questions start a regular
 Claude or Codex session in the CCS workspace.
 
-Read [what’s new in CCS 2.4](docs/release-notes-2.4.2.md).
+Read [what’s new in CCS 2.4](docs/release-notes-2.4.3.md).
 Choose **Check for Updates** in CCS to upgrade.
 
 ## Common uses
@@ -26,7 +26,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.4.2/CCS-2.4.2-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.4.3/CCS-2.4.3-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -606,6 +606,27 @@ same preference. Shift-Enter always uses the selected row’s provider.
 
 Holding the palette shortcut suppresses auto-repeat. Further presses are ignored
 while a new-session launch is already pending.
+
+### MCP credentials in the workspace
+
+If your shell already exports an API key referenced by your personal Claude
+or Codex MCP configuration, start a new session as usual. **Settings → Providers
+→ Use shell variables for MCP** is on by default. This also works for Asks
+that start workspace sessions.
+
+If a project or plugin still reports a missing variable, choose **Extra names…**
+and enter the variable name under the right provider, for example `SERVICE_API_KEY`.
+Use commas or spaces to separate names. Never paste the key itself. CCS checks
+that new names are exported before saving. Then end the affected session and
+resume it. Reattaching to a running Claude job or shared Codex server keeps
+that process’s original environment.
+
+These variables are available to the provider and its child processes across
+projects. CCS saves only the extra names. Turning the switch off stops further
+imports. It leaves the environment CCS already inherited unchanged. Provider
+sign-in, folder trust and tool approvals still apply.
+
+### Provider history
 
 Codex history uses the local app-server metadata API. Main CLI/editor/app-server
 conversations appear; archived chats and subagents are hidden. Search covers the

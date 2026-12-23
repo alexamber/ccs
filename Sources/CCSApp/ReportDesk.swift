@@ -1694,7 +1694,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                 if terminal.superview == nil {
                     terminal.frame = self.sidebar.bounds.divided(atDistance: SessionFooter.height, from: .minYEdge).remainder
                 }
-                try sessions.start(item, command: "exec " + launch.command, environment: launch.environment)
+                try sessions.start(item, launch: launch)
                 if case .new(.dated) = action, settings.cleanup { item.scheduleCleanup(environment: launch.environment) }
                 self.display(item, opening: action.session == nil ? document : nil,
                              related: action.session != nil && !direct && !self.picker.allSessions,

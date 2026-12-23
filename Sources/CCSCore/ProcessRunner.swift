@@ -17,9 +17,10 @@ public final class ProcessRunner {
     public init(environment: [String: String] = ProcessInfo.processInfo.environment) { self.environment = environment }
 
     public func run(_ executable: String, _ arguments: [String] = [], input: String? = nil,
-                    timeout: Double = 15) throws -> CommandResult {
+                    timeout: Double = 15, directory: URL? = nil) throws -> CommandResult {
         let process = Process(), stdout = Pipe(), stderr = Pipe(), stdin = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
+        if let directory { process.currentDirectoryURL = directory }
         process.arguments = arguments; process.environment = environment
         process.standardOutput = stdout; process.standardError = stderr; process.standardInput = stdin
         let finished = DispatchSemaphore(value: 0)

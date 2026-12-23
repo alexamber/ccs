@@ -30,6 +30,8 @@ final class Preferences: NSObject {
     private let claudeToggle = NSButton(checkboxWithTitle: "Claude", target: nil, action: nil)
     private let codexToggle = NSButton(checkboxWithTitle: "Codex", target: nil, action: nil)
     private let claudeStatus = ProviderStatus(), codexStatus = ProviderStatus()
+    private let mcpShellVariables = NSSwitch()
+    private let extraNames = NSButton(title: "Extra names…", target: nil, action: nil)
     private let setupHint = NSTextField(wrappingLabelWithString: "")
     private let setupLink = PlainButton(title: "Providers", target: nil, action: nil)
     private let notificationHint = NSTextField(wrappingLabelWithString: "")
@@ -103,6 +105,13 @@ final class Preferences: NSObject {
             toggle.controlSize = .small; toggle.font = .systemFont(ofSize: 12)
             toggle.target = self; toggle.action = #selector(changeEnabledProviders)
         }
+        mcpShellVariables.controlSize = .small
+        mcpShellVariables.setAccessibilityLabel("Use shell variables for MCP")
+        mcpShellVariables.target = self
+        mcpShellVariables.action = #selector(changeMCPShellVariables)
+        extraNames.controlSize = .small
+        extraNames.target = self
+        extraNames.action = #selector(editMCPNames)
         cleanup.state = settings.cleanup ? .on : .off; cleanup.setAccessibilityLabel("Clean up empty session folders")
         terminalPopups.setAccessibilityLabel("Floating unicorn")
         iconSize.setAccessibilityLabel("Floating icon size")
@@ -261,7 +270,9 @@ final class Preferences: NSObject {
             section("Session providers", rows: [
                 row(claudeToggle, claudeStatus),
                 row(codexToggle, codexStatus),
-                row(title("New sessions", "Used by New session and ccs --new."), newChoice)
+                row(title("New sessions", "Used by New session and ccs --new."), newChoice),
+                row(title("Use shell variables for MCP", "New sessions use your personal MCP settings."),
+                    NSStackView(views: [extraNames, mcpShellVariables]))
             ]),
             caption("Enable at least one provider. After installing a command or changing your shell PATH, restart CCS to check again."),
             section("Command-line tool", rows: [row(cliLeading, cliAction)]),
@@ -460,6 +471,8 @@ final class Preferences: NSObject {
         newProvider.isHidden = value.enabledProviders.count == 1
         newProviderValue.isHidden = value.enabledProviders.count > 1
         newProviderValue.stringValue = value.newProvider.title
+        mcpShellVariables.state = value.mcpShellVariables ? .on : .off
+        extraNames.isEnabled = value.mcpShellVariables
         newProvider.toolTip = "Used by New session and ccs --new. Shift-Return uses the selected session’s provider."
         updateProviders()
         cleanup.state = value.cleanup ? .on : .off
@@ -553,6 +566,91 @@ final class Preferences: NSObject {
         settings.newProvider = settings.enabledProviders[max(0, newProvider.indexOfSelectedItem)]
         do { try onSave?(settings) }
         catch { apply(old); showError(error, window: window) }
+    }
+    @objc private func changeMCPShellVariables() {
+        let old = settings
+        settings.mcpShellVariables = mcpShellVariables.state == .on
+        extraNames.isEnabled = settings.mcpShellVariables
+        do { try onSave?(settings) }
+        catch { apply(old); showError(error, window: window) }
+    }
+    private final class MCPNamesSheet: NSPanel {
+        let claude = NSTextField(), codex = NSTextField()
+        let status = NSTextField(wrappingLabelWithString: "These names apply to all new sessions for each provider.")
+        var cancelled = false
+    }
+
+    @objc private func editMCPNames() {
+        guard settings.mcpShellVariables, window.attachedSheet == nil else { return }
+        let sheet = MCPNamesSheet(contentRect: NSRect(x: 0, y: 0, width: 430, height: 224),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+        guard let content = sheet.contentView else { return }
+        sheet.title = "Extra MCP variables"
+        func input(_ provider: Provider, _ field: NSTextField) -> NSView {
+            field.stringValue = settings.extraMCPVariables?[provider.rawValue]?.joined(separator: ", ") ?? ""
+            field.setAccessibilityLabel(provider.title + " variable names")
+            field.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+            field.lineBreakMode = .byTruncatingTail
+            let name = label(provider.title)
+            name.widthAnchor.constraint(equalToConstant: 55).isActive = true
+            return NSStackView(views: [name, field])
+        }
+        let help = NSTextField(wrappingLabelWithString: "For project or plugin tools, enter variable names separated by commas or spaces. Never paste tokens.")
+        sheet.status.textColor = .secondaryLabelColor
+        sheet.status.font = .systemFont(ofSize: 12)
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelMCPNames(_:)))
+        let save = NSButton(title: "Save", target: self, action: #selector(saveMCPNames(_:)))
+        for button in [cancel, save] {
+            button.bezelStyle = .push
+            button.controlSize = .small
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 72).isActive = true
+        }
+        cancel.keyEquivalent = "\u{1b}"
+        save.keyEquivalent = "\r"
+        let buttons = NSStackView(views: [NSView(), cancel, save])
+        let form = column([help, input(.claude, sheet.claude), input(.codex, sheet.codex), sheet.status, buttons])
+        form.spacing = 10
+        form.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(form)
+        NSLayoutConstraint.activate([
+            form.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            form.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            form.centerYAnchor.constraint(equalTo: content.centerYAnchor)
+        ])
+        for view in form.arrangedSubviews { view.widthAnchor.constraint(equalTo: form.widthAnchor).isActive = true }
+        sheet.initialFirstResponder = sheet.claude
+        window.beginSheet(sheet)
+    }
+    @objc private func cancelMCPNames(_ sender: NSButton) {
+        guard let sheet = sender.window as? MCPNamesSheet else { return }
+        sheet.cancelled = true
+        window.endSheet(sheet)
+    }
+    @objc private func saveMCPNames(_ sender: NSButton) {
+        guard let sheet = sender.window as? MCPNamesSheet else { return }
+        let claude = sheet.claude.stringValue, codex = sheet.codex.stringValue
+        let previous = settings.extraMCPVariables
+        for control in [sender as NSControl, sheet.claude, sheet.codex] { control.isEnabled = false }
+        sheet.status.textColor = .secondaryLabelColor
+        sheet.status.stringValue = "Checking your shell…"
+        engine.perform(background: true, { _, env in
+            try MCPShellVariables.checkedExtras(claude: claude, codex: codex, previous: previous, in: env)
+        }) { [weak self, weak sheet] result in
+            guard let self, let sheet, !sheet.cancelled, self.window.attachedSheet === sheet else { return }
+            for control in [sender as NSControl, sheet.claude, sheet.codex] { control.isEnabled = true }
+            sheet.status.textColor = .systemRed
+            switch result {
+            case .failure(let error):
+                sheet.status.stringValue = error.localizedDescription
+            case .success(let names):
+                var value = self.settings
+                value.extraMCPVariables = names
+                do {
+                    try self.onSave?(value)
+                    self.window.endSheet(sheet)
+                } catch { sheet.status.stringValue = "Couldn’t save your settings. Try again." }
+            }
+        }
     }
     @objc private func changeEnabledProviders() {
         let old = settings

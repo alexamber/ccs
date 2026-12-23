@@ -43,6 +43,10 @@ enum WorkspaceLaunch: Equatable {
         let key: String, command: String, folder: String, title: String, provider: String
         let environment: [String: String]
         let status: ClaudeWorkspaceStatus?
+        var mcpVariables: [String: String] = [:]
+        var terminalEnvironment: [String: String] {
+            environment.merging(mcpVariables) { _, value in value }
+        }
     }
 
     func prepare(document: URL?, attachHere: Bool, settings: Settings, service: SessionService,
@@ -50,8 +54,11 @@ enum WorkspaceLaunch: Equatable {
         guard !request.isCancelled else { throw CancellationError() }
         var environment = env
         environment["CCS_REPORT_PATH"] = document?.path
+        let provider: Provider
+        var launch: Prepared
         switch self {
         case .resume(let session):
+            provider = session.provider
             let status = session.provider == .claude
                 ? ClaudeWorkspaceStatus(folder: session.cwd, topicHook: session.topic != nil, environment: env) : nil
             let command = try attachHere
@@ -60,10 +67,10 @@ enum WorkspaceLaunch: Equatable {
             guard let command else { return nil }
             let topic = (try? service.topicLibrary.load())?.applying(to: session).topic
             environment["CCS_TOPIC_BRIEF"] = topic?.brief.path
-            return Prepared(key: session.key, command: command, folder: session.cwd, title: session.terminalTitle,
-                            provider: session.provider.title, environment: environment, status: status.flatMap { command.hasPrefix($0.command) ? $0 : nil })
+            launch = Prepared(key: session.key, command: command, folder: session.cwd, title: session.terminalTitle,
+                              provider: provider.title, environment: environment, status: status.flatMap { command.hasPrefix($0.command) ? $0 : nil })
         case .new(let start):
-            let provider = start.provider
+            provider = start.provider
             guard provider.isInstalled(environment: env) else { throw CCSError.message("Install \(provider.title) to start this session.") }
             let folder: String, topic: SessionTopic?
             let dated = start.directory == nil
@@ -103,8 +110,15 @@ enum WorkspaceLaunch: Equatable {
                 command = cli + " --session-id " + shellQuote(id) + " --append-system-prompt " + shellQuote(instructions)
                 providerKey = "claude:" + id
             }
-            return Prepared(key: providerKey, command: command, folder: folder,
-                          title: document?.deletingPathExtension().lastPathComponent ?? URL(fileURLWithPath: folder).lastPathComponent, provider: provider.title, environment: environment, status: status)
+            launch = Prepared(key: providerKey, command: command, folder: folder,
+                              title: document?.deletingPathExtension().lastPathComponent ?? URL(fileURLWithPath: folder).lastPathComponent,
+                              provider: provider.title, environment: environment, status: status)
         }
+        // Attaching a client cannot change an already running server's environment.
+        let attaching = provider == .claude ? launch.command.hasPrefix("claude attach ") : service.codex.sharedSocketPath != nil
+        if settings.mcpShellVariables && !attaching && !request.isCancelled {
+            launch.mcpVariables = MCPShellVariables.exports(for: provider, in: env, extras: settings.extraMCPVariables)
+        }
+        return launch
     }
 }

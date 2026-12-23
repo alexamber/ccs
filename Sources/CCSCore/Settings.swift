@@ -63,6 +63,8 @@ public struct Settings: Codable, Equatable {
     private var storedNewProvider: Provider?
     private var storedProviderFilter: ProviderFilter?
     private var storedEnabledProviders: [Provider]?
+    private var storedMCPShellVariables: Bool?
+    public var extraMCPVariables: [String: [String]]?
     private var storedTerminalPopups: Bool?
     private var storedUnicornAllSpaces: Bool?
     private var storedUnicornSize: String?
@@ -75,6 +77,7 @@ public struct Settings: Codable, Equatable {
         case topicsDirectory, defaultTerminalID, terminalBackground, defaultDays, folders, newDirectory, cleanup, hotkeyCode, hotkeyModifiers, hotkeyLabel
         case storedNewProvider = "newProvider", storedProviderFilter = "providerFilter"
         case storedEnabledProviders = "enabledProviders"
+        case storedMCPShellVariables = "mcpShellVariables", extraMCPVariables
         case storedTerminalPopups = "terminalPopups"
         case storedCodexTranscript = "codexTranscript"
         case storedTerminalPrompt = "terminalPrompt"
@@ -82,6 +85,10 @@ public struct Settings: Codable, Equatable {
         case storedUnicornAllSpaces = "unicornAllSpaces", storedNotifyAttention = "notifyAttention"
         case storedNotifyCompletion = "notifyCompletion", storedNotificationBubble = "notificationBubble"
         case storedNotificationSound = "notificationSound", storedNotificationWiggle = "notificationWiggle"
+    }
+    public var mcpShellVariables: Bool {
+        get { storedMCPShellVariables ?? true }
+        set { storedMCPShellVariables = newValue }
     }
     public var terminalPopups: Bool {
         get { storedTerminalPopups ?? false }

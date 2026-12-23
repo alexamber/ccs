@@ -57,7 +57,7 @@ extension WorkspaceLaunch {
             var env = launch.environment
             for key in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID"] { env[key] = nil }
             return (Prepared(key: launch.key, command: command, folder: folder, title: ask.title,
-                             provider: launch.provider, environment: env, status: launch.status), files)
+                             provider: launch.provider, environment: env, status: launch.status, mcpVariables: launch.mcpVariables), files)
         } catch {
             for file in files { _ = unlink(file.path) }
             throw error
@@ -90,7 +90,7 @@ extension ReportSessionStore {
             item.startedFromAsk = true
             item.metadata = session
             item.cleanup = cleanup
-            try start(item, command: "exec " + launch.command, environment: launch.environment)
+            try start(item, launch: launch)
             changed()
             return session
         } catch {

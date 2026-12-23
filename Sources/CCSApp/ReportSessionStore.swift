@@ -155,6 +155,10 @@ final class ReportSessionStore {
         return pending.contains(key)
     }
 
+    func start(_ item: ReportRunningSession, launch: WorkspaceLaunch.Prepared) throws {
+        try start(item, command: "exec " + launch.command, environment: launch.terminalEnvironment)
+    }
+
     func start(_ item: ReportRunningSession, command: String, environment: [String: String]) throws {
         guard !terminating, pending.remove(item.key) != nil, session(item.key) == nil else {
             throw CCSError.message("This session is already opening.")
@@ -286,7 +290,7 @@ final class ReportSessionStore {
                     let (session, launch) = try result.get()
                     let item = ReportRunningSession(launch: launch, report: nil)
                     item.metadata = session
-                    try self.start(item, command: "exec " + launch.command, environment: launch.environment)
+                    try self.start(item, launch: launch)
                     self.restoring.remove(ref.key)
                     if let focus = self.restoreFocus, focus.key == ref.key {
                         self.restoreFocus = nil

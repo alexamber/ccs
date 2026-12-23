@@ -61,6 +61,33 @@ final class WorkspaceAskLaunchTests: XCTestCase {
         XCTAssertFalse(AppDelegate.startupNeedsAttention("Searching Slack channels…"))
     }
 
+    @MainActor func testWorkspaceAskPassesPersonalMCPExportToEmbeddedClaudeOnly() async throws {
+        _ = NSApplication.shared
+        let path = root.appendingPathComponent("claude")
+        let marker = root.appendingPathComponent("received")
+        try #"""
+        #!/bin/sh
+        if [ "$EXAMPLE_API_KEY" = "sample" ] && [ -z "$UNRELATED" ]; then
+            touch "$HOME/received"
+        fi
+        exec /bin/sleep 15
+        """#.write(to: path, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
+        try #"{"mcpServers":{"tool":{"headers":{"X-Key":"${EXAMPLE_API_KEY}"}}}}"#
+            .write(to: root.appendingPathComponent(".claude.json"), atomically: true, encoding: .utf8)
+        try "export EXAMPLE_API_KEY=sample UNRELATED=other"
+            .write(to: root.appendingPathComponent(".zshrc"), atomically: true, encoding: .utf8)
+        let env = ["PATH": root.path + ":/usr/bin:/bin", "HOME": root.path, "ZDOTDIR": root.path, "SHELL": "/bin/zsh"]
+        let store = ReportSessionStore(), engine = Engine(environment: { env })
+        let session = try await store.startAsk(request(.claude), engine: engine, settings: Settings())
+        let client = try XCTUnwrap(store.session(session.key))
+        defer { store.close(client) }
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: marker.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+    }
+
     @MainActor func testBackgroundClientStartsOnceAndRemovesAttachmentsAtClose() async throws {
         _ = NSApplication.shared
         let path = root.appendingPathComponent("claude")
