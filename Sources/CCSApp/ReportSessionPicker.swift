@@ -91,6 +91,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         var file: SessionArtifact?
         var heading: String?
         var reference: String?
+        var isAsk = false
         var selectable: Bool { heading == nil }
 
         init(file: SessionArtifact) {
@@ -111,10 +112,10 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             indicator = Status(live: kind != "Saved", status: status, finished: unattended, hasDraft: hasDraft)
             self.title = title
             let current = key == active, previous = key == remembered && !current
-            state = current ? "Current" : previous ? "Last used" : kind
+            state = current ? "Current" : previous && kind != "Attach" ? "Last used" : kind
             detail = [topic, shortPath(folder, home: home)]
                 .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-            searchText = [title, detail, state, provider, reason ?? "", indicator.title, topic ?? "", folder].joined(separator: " ")
+            searchText = [title, detail, state, provider, kind == "Attach" ? "Background" : "", reason ?? "", indicator.title, topic ?? "", folder].joined(separator: " ")
         }
     }
 
@@ -122,6 +123,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
     // Reuse formatted rows, but always reapply filters and file references.
     private struct Rows {
         let open, saved: [(Session, String)]
+        let asks: [Session]
         let embedded: [(key: String, title: String, folder: String, provider: String, elsewhere: Bool)]
         let metadata: [String: Session]
         let finished, drafts: Set<String>
@@ -133,7 +135,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         }
 
         func sameLiveRows(as other: Rows) -> Bool {
-            active == other.active && remembered == other.remembered &&
+            active == other.active && remembered == other.remembered && asks == other.asks &&
                 finished == other.finished && drafts == other.drafts && metadata == other.metadata &&
                 embedded.elementsEqual(other.embedded, by: ==) && open.elementsEqual(other.open, by: ==)
         }
@@ -378,6 +380,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
     func update(open: [(Session, String)], saved: [(Session, String)], active: String?, remembered: String?,
                 searching: Bool, selecting: Bool, warning: String? = nil,
                 embedded: [(key: String, title: String, folder: String, provider: String, elsewhere: Bool)] = [],
+                asks: [Session] = [],
                 drafts: Set<String> = [], fileActions: [String: ReportReference.Action] = [:]) {
         self.fileActions = fileActions
         self.warning = warning
@@ -399,7 +402,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         // Reading ProcessInfo.environment for every row copies the environment
         // thousands of times on the main thread during a history refresh.
         let home = CCSPaths.home
-        let rows = Rows(open: open, saved: saved, embedded: embedded, metadata: embeddedMetadata,
+        let rows = Rows(open: open, saved: saved, asks: asks, embedded: embedded, metadata: embeddedMetadata,
                         finished: finished, drafts: drafts, active: active, remembered: remembered, home: home)
         let sameSaved = lastRows?.sameSavedRows(as: rows) == true
         if sameSaved, lastRows?.sameLiveRows(as: rows) == true {
@@ -430,10 +433,17 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             if a.indicator.group != b.indicator.group { return a.indicator.group.rawValue < b.indicator.group.rawValue }
             return a.touched != b.touched ? a.touched > b.touched : a.key < b.key
         }
+        // A provider can publish the same session while Ask still owns its
+        // running turn. Prefer an attached terminal, then the live Ask.
+        for ask in asks where seen.insert(ask.key).inserted {
+            var item = makeItem(ask, "Ask Uni", kind: "Ask")
+            item.isAsk = true
+            liveItems.append(item)
+        }
         for (session, reason) in open where seen.insert(session.key).inserted {
             let kind: String
             if session.provider == .claude, let live = session.live {
-                kind = live.kind == "background" ? "Attach" : "In Claude"
+                kind = live.isAttachable ? "Attach" : "In Claude"
             } else { kind = "External" }
             liveItems.append(makeItem(session, reason, kind: kind))
         }
@@ -616,7 +626,7 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         if filters.handle(event) { return true }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let row = table.selectedRow
-        let selected = visible.indices.contains(row) && visible[row].selectable ? visible[row].record : nil
+        let selected = visible.indices.contains(row) && visible[row].selectable && !visible[row].isAsk ? visible[row].record : nil
         switch (flags, event.keyCode) {
         case (.command, 3): focus(); filter.selectText(nil)
         case (.command, 15): onRefresh?()
@@ -685,14 +695,14 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         }
         let cell = tableView.makeView(withIdentifier: Cell.id, owner: self) as? Cell ?? Cell()
         let item = visible[row]
-        let preview = item.reference ?? item.record?.pickerExcerpt
+        let preview = item.reference ?? item.record?.pickerExcerpt ?? (item.isAsk ? item.indicator.title : nil)
         cell.setText(item, preview: preview)
         cell.press = { [weak self, weak cell] in
             guard let self, let cell else { return }
             self.choose(self.table.row(for: cell))
         }
-        cell.actions.isHidden = item.file != nil
-        cell.actions.isEnabled = !selecting && item.file == nil
+        cell.actions.isHidden = item.file != nil || item.isAsk
+        cell.actions.isEnabled = !selecting && !cell.actions.isHidden
         if let file = item.file {
             cell.manage = nil; cell.files = nil
             cell.symbol.image = Cell.symbols["doc"]
@@ -720,7 +730,11 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         if let preview { help.append(preview) }
         if item.record?.provider == .claude, let live = item.record?.live {
             if live.kind == "interactive" { help.append("Switch to its terminal. To continue here, run /bg there and select this session again.") }
-            if live.kind == "background" { help.append("Attach this background session in CCS.") }
+            if live.isAttachable {
+                help.append("Claude background session. ⌘W detaches the terminal and keeps the session running.")
+            } else if live.kind == "background" {
+                help.append("Waiting for Claude to report a background job ID. Refresh to check again.")
+            }
         }
         cell.toolTip = help.joined(separator: "\n")
         return cell
@@ -808,7 +822,8 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             // other metadata available to search, VoiceOver and the tooltip.
             let folder = item.record.map { ($0.cwd as NSString).lastPathComponent }
             let clue = item.file == nil ? (preview ?? topic ?? folder) : item.detail
-            detail = [item.record?.provider.title, clue].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            let background = item.record?.live?.isAttachable == true ? "Background" : nil
+            detail = [item.record?.provider.title, background, clue].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
             actions.setAccessibilityLabel("Actions for " + title)
             setAccessibilityLabel(item.searchText)
             setAccessibilityValue([preview, age].compactMap { $0 }.joined(separator: " "))

@@ -757,6 +757,13 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     func windowDidResignKey(_ notification: Notification) {
         if !composing && shortcutsPopover?.isShown != true && topicPopover == nil { dismissFromOutside() }
     }
+    func terminalExited() {
+        // Removing the local row may have started a scan before the PTY
+        // exited. Let refresh discard that result and request a new one.
+        if loading { generation += 1 }
+        else if panel.isVisible { refresh() }
+    }
+
     func refresh() {
         guard !loading else { return }; loading = true
         refreshError = nil

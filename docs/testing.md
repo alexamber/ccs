@@ -16,7 +16,19 @@ Regular app tests may open windows. The default selection leaves full-screen tra
 
 The Ask tests use local fixtures and simulated provider events. They cover
 request options, session IDs, approval handling and history without using
-provider quotas. Follow the [manual checklist](releasing.md#manual-sign-off-checklist)
+provider quotas. `WorkspaceAskTests` and `ReportDeskRegistryTests` check
+promotion, live controls and session ownership. `ReportSessionPickerTests`
+covers Claude background jobs with and without a usable job ID.
+
+To test a pending approval in the workspace and cancellation
+via Stop and Quit, run the following command. It starts the installed Codex
+server with an isolated home, a local model fixture and a test tool.
+
+```sh
+CCS_TEST_REPORT_CODEX=$(command -v codex) swift test --filter LiveCodexAskTests
+```
+
+Follow the [manual checklist](releasing.md#manual-sign-off-checklist)
 to verify account access, macOS permissions and live tool connections.
 
 ## Writing a regression test

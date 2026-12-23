@@ -1,9 +1,10 @@
 import CCSCore
 import Foundation
 
-/// A private app-server per turn. The provider owns its configuration, MCP
-/// connections and history. Only the exact native thread may receive the Ask.
+/// A dedicated client per turn. With a local daemon, the terminal can rejoin
+/// a pending tool request. A standalone CLI can only restore saved history.
 struct CodexAskSession {
+    struct LiveInteraction: Error {}
     private typealias Object = [String: Any]
     private typealias Failure = Provider.Failure
     private let request: UniRequest
@@ -17,19 +18,15 @@ struct CodexAskSession {
     static func run(_ request: UniRequest, executable: URL, payload: Data, instructions: String,
                     scratch: URL, timeout: Duration) async throws -> UniResponse {
         guard request.durable else { throw Failure.invalidSession }
-        let process = Process()
-        process.executableURL = executable
-        process.currentDirectoryURL = request.directory
-        process.environment = request.environment
-        process.arguments = ["app-server", "--stdio", "-c", request.web ? "web_search=\"live\"" : "web_search=\"disabled\"",
-                             "-c", "features.multi_agent=\(request.allowAgents)",
-                             "-c", "features.multi_agent_v2=\(request.allowAgents)"]
+        try Task.checkCancellation()
+        let connection = CodexRPCConnection.askConnection(environment: request.environment)
+        defer { connection?.close() }
         let initialize = try json(["id": 1, "method": "initialize", "params": [
             "clientInfo": ["name": "ccs", "title": "Ask Uni", "version": Product.version],
             "capabilities": ["experimentalApi": true, "requiredHumanApproval": true]
         ]])
         var session = Self(request: request)
-        try await AskChannel.run(process, initial: [initialize], scratch: scratch, timeout: timeout) { line, elapsed in
+        func receive(_ line: Data, _ elapsed: Int) async throws -> AskChannel.Step {
             guard let message = try? JSONSerialization.jsonObject(with: line) as? Object else { throw Failure.malformed }
             if let method = message["method"] as? String {
                 let params = message["params"] as? Object ?? [:]
@@ -45,7 +42,7 @@ struct CodexAskSession {
             guard let response = message["result"] as? Object else { throw Failure.malformed }
             switch message["id"] as? Int {
             case 1:
-                return .send([try json(["method": "initialized"]), try session.open(instructions)])
+                return .send([try json(["method": "initialized"]), try session.open(instructions, shared: connection != nil)])
             case 2:
                 return .send([try session.startTurn(response, payload: payload)])
             case 3:
@@ -58,6 +55,60 @@ struct CodexAskSession {
             default: throw Failure.malformed
             }
         }
+        if let connection {
+            let start = ContinuousClock.now
+            var deadline = start.advanced(by: timeout)
+            // Stop needs the exact turn ID, even when pressed between sending
+            // turn/start and receiving its acknowledgement.
+            var awaitingStart: ContinuousClock.Instant?
+            do {
+                try connection.sendAsk(initialize)
+                while !session.finished {
+                    if let awaitingStart {
+                        guard ContinuousClock.now < awaitingStart else { throw Failure.timedOut }
+                    } else { try Task.checkCancellation() }
+                    guard ContinuousClock.now < deadline else { throw Failure.timedOut }
+                    guard let data = try connection.receiveAsk(wait: Task.isCancelled ? 50 : 0) else {
+                        if !Task.isCancelled { try? await Task.sleep(for: .milliseconds(16)) }
+                        continue
+                    }
+                    let before = ContinuousClock.now
+                    let step = try await receive(data, NativeProcess.elapsed(start))
+                    deadline = deadline.advanced(by: before.duration(to: .now))
+                    if session.turnID != nil { awaitingStart = nil }
+                    if case .send(let messages) = step {
+                        try Task.checkCancellation()
+                        for message in messages { try connection.sendAsk(message) }
+                        if session.threadID != nil && session.turnID == nil {
+                            awaitingStart = ContinuousClock.now.advanced(by: .seconds(15))
+                        }
+                    }
+                }
+            } catch {
+                if let thread = session.threadID, let turn = session.turnID, !session.finished {
+                    if !Task.isCancelled, error as? Failure == .interaction {
+                        // Closing this client leaves the daemon's permission
+                        // request unresolved for the terminal. Never resend it.
+                        throw LiveInteraction()
+                    }
+                    // Closing the socket immediately can cancel the interrupt
+                    // itself. Wait for the server to acknowledge this exact turn.
+                    await Task.detached {
+                        try? interrupt(connection, thread: thread, turn: turn)
+                    }.value
+                }
+                throw error
+            }
+        } else {
+            let process = Process()
+            process.executableURL = executable
+            process.currentDirectoryURL = request.directory
+            process.environment = request.environment
+            process.arguments = ["app-server", "--stdio", "-c", request.web ? "web_search=\"live\"" : "web_search=\"disabled\"",
+                                 "-c", "features.multi_agent=\(request.allowAgents)",
+                                 "-c", "features.multi_agent_v2=\(request.allowAgents)"]
+            try await AskChannel.run(process, initial: [initialize], scratch: scratch, timeout: timeout, receive: receive)
+        }
         guard session.finished, let answer = session.answer, let id = session.threadID else { throw Failure.malformed }
         return UniResponse(answer: answer, sessionID: id, usage: session.usage)
     }
@@ -66,9 +117,25 @@ struct CodexAskSession {
         try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
     }
 
-    private func open(_ instructions: String) throws -> Data {
+    private static func interrupt(_ connection: CodexRPCConnection, thread: String, turn: String) throws {
+        try connection.sendAsk(json(["id": 4, "method": "turn/interrupt",
+            "params": ["threadId": thread, "turnId": turn]]))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while ContinuousClock.now < deadline {
+            guard let data = try connection.receiveAsk(wait: 100),
+                  let reply = try JSONSerialization.jsonObject(with: data) as? Object else { continue }
+            if reply["method"] == nil && reply["id"] as? Int == 4 { return }
+        }
+    }
+
+    private func open(_ instructions: String, shared: Bool) throws -> Data {
         var params: Object = ["cwd": request.directory.path, "developerInstructions": instructions,
                               "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "read-only"]
+        if shared {
+            params["config"] = ["web_search": request.web ? "live" : "disabled",
+                                "features": ["multi_agent": request.allowAgents, "multi_agent_v2": request.allowAgents],
+                                "agents": ["enabled": request.allowAgents]] as Object
+        }
         if let id = request.sessionID {
             params["threadId"] = id
             params["excludeTurns"] = true
@@ -80,10 +147,11 @@ struct CodexAskSession {
     private mutating func startTurn(_ result: Object, payload: Data) throws -> Data {
         guard threadID == nil, let thread = result["thread"] as? Object, let id = thread["id"] as? String,
               UUID(uuidString: id) != nil, request.sessionID == nil || request.sessionID?.lowercased() == id.lowercased(),
-              thread["ephemeral"] as? Bool != true else { throw Failure.invalidSession }
+              thread["ephemeral"] as? Bool != true,
+              (thread["status"] as? Object)?["type"] as? String != "active" else { throw Failure.invalidSession }
         guard result["approvalPolicy"] as? String == "on-request", result["approvalsReviewer"] as? String == "user",
               let sandbox = result["sandbox"] as? Object, sandbox["type"] as? String == "readOnly",
-              sandbox["networkAccess"] as? Bool == false else { throw Failure.interaction }
+              sandbox["networkAccess"] as? Bool == false else { throw Failure.policyMismatch }
         threadID = id
         usage.model = result["model"] as? String
         usage.effort = request.effort
@@ -177,14 +245,32 @@ struct CodexAskSession {
         else {
             return .send([try Self.json(["id": id, "error": ["code": -32601, "message": "No matching Ask turn"]])])
         }
+        guard id is Int || id is String else { throw Failure.malformed }
         let ui = request.interaction
         let result: Object
         switch method {
         case "mcpServer/elicitation/request":
-            guard params["mode"] as? String == "form", let schema = params["requestedSchema"] as? Object,
-                  let fields = schema["properties"] as? Object, fields.isEmpty,
-                  let server = params["serverName"] as? String, let message = params["message"] as? String
-            else { throw Failure.interaction }
+            guard let server = params["serverName"] as? String, !server.trimmed.isEmpty,
+                  let mode = params["mode"] as? String else { throw Failure.malformed }
+            switch mode {
+            case "url":
+                guard let url = params["url"] as? String, URL(string: url)?.host != nil else { throw Failure.malformed }
+                throw Failure.interaction
+            case "openai/userVerification":
+                guard ["title", "description", "challenge"].allSatisfy({ (params[$0] as? String)?.trimmed.isEmpty == false })
+                    else { throw Failure.malformed }
+                throw Failure.interaction
+            case "openai/form", "openaiForm":
+                guard (params["message"] as? String)?.trimmed.isEmpty == false, params["requestedSchema"] != nil
+                    else { throw Failure.malformed }
+                throw Failure.interaction
+            case "form": break
+            default: throw Failure.unsupportedRequest
+            }
+            guard let schema = params["requestedSchema"] as? Object, schema["type"] as? String == "object",
+                  let fields = schema["properties"] as? Object,
+                  let message = params["message"] as? String, !message.trimmed.isEmpty else { throw Failure.malformed }
+            guard fields.isEmpty else { throw Failure.interaction }
             let meta = params["_meta"] as? Object
             let tool = meta?["tool_name"] as? String
             var detail = message
@@ -196,28 +282,36 @@ struct CodexAskSession {
         case "item/commandExecution/requestApproval":
             let context = params["networkApprovalContext"] as? Object
             let command = params["command"] as? String
-            guard command?.trimmed.isEmpty == false || context?["host"] as? String != nil else { throw Failure.interaction }
+            guard command?.trimmed.isEmpty == false || (context?["host"] as? String)?.trimmed.isEmpty == false
+                else { throw Failure.malformed }
             let title = context == nil ? "Run command?" : "Allow network access?"
             let detail = [params["reason"] as? String, params["cwd"] as? String, command, try context.map(Self.details)]
                 .compactMap { $0 }.joined(separator: "\n\n")
             let allowed = await ui.approve(title: title, detail: detail)
             result = ["decision": allowed ? "accept" : "decline"]
         case "item/fileChange/requestApproval":
-            guard params["grantRoot"] as? String == nil, let id = params["itemId"] as? String,
-                  let changes = patches[id] else { throw Failure.interaction }
+            guard let id = params["itemId"] as? String, let changes = patches[id] else { throw Failure.malformed }
+            if let grant = params["grantRoot"], !(grant is NSNull) {
+                guard let root = grant as? String, !root.trimmed.isEmpty else { throw Failure.malformed }
+                throw Failure.interaction
+            }
             let allowed = await ui.approve(title: "Apply file changes?", detail: changes)
             result = ["decision": allowed ? "accept" : "decline"]
         case "item/permissions/requestApproval":
-            guard let permissions = params["permissions"] as? Object else { throw Failure.interaction }
+            guard let permissions = params["permissions"] as? Object else { throw Failure.malformed }
             let detail = [params["reason"] as? String, try Self.details(permissions)].compactMap { $0 }.joined(separator: "\n\n")
             let allowed = await ui.approve(title: "Grant access for this turn?", detail: detail)
             result = ["scope": "turn", "permissions": allowed ? permissions : Object()]
         case "item/tool/requestUserInput":
-            guard let questions = params["questions"] as? [Object] else { throw Failure.interaction }
+            guard let questions = params["questions"] as? [Object], !questions.isEmpty else { throw Failure.malformed }
             var answers: Object = [:]
             for question in questions {
-                guard let key = question["id"] as? String, let text = question["question"] as? String,
-                      question["isSecret"] as? Bool != true else { throw Failure.interaction }
+                guard let key = question["id"] as? String, !key.trimmed.isEmpty, answers[key] == nil,
+                      let text = question["question"] as? String, !text.trimmed.isEmpty else { throw Failure.malformed }
+                if let secret = question["isSecret"], !(secret is NSNull) {
+                    guard let flag = secret as? Bool else { throw Failure.malformed }
+                    if flag { throw Failure.interaction }
+                }
                 let options = question["options"] as? [Object] ?? []
                 let labels = options.compactMap { $0["label"] as? String }
                 let title = question["header"] as? String ?? "Codex needs input"
@@ -231,7 +325,7 @@ struct CodexAskSession {
                 if response == nil { break }
             }
             result = ["answers": answers]
-        default: throw Failure.interaction
+        default: throw Failure.unsupportedRequest
         }
         try Task.checkCancellation()
         return .send([try Self.json(["id": id, "result": result])])

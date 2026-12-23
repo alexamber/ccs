@@ -20,7 +20,7 @@ final class RequestControlsTests: XCTestCase {
         XCTAssertNil(initial.formatBadge)
         model.draft.question = "Look up the latest version in public docs"
         let lookup = RequestSummary(model)
-        XCTAssertEqual(lookup.historyBadge, "Asks")
+        XCTAssertEqual(lookup.historyBadge, "Workspace")
         XCTAssertEqual(lookup.webBadge, "Web")
         XCTAssertTrue(lookup.help.contains("Search terms"))
         model.draft.webChoice = .off

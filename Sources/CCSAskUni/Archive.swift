@@ -189,6 +189,11 @@ extension Archive {
                 bestCount = count
             }
         }
+        if let request = thread.workspaceRequest {
+            consider(request.question, thread.id)
+            consider(request.context, thread.id)
+            consider(request.origin, thread.id)
+        }
         for turn in thread.turns.reversed() {
             consider(turn.answer.summary, turn.id)
             consider(turn.question, turn.id)

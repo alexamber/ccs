@@ -57,6 +57,7 @@ package struct PaletteHistory {
     private let conversations: [UUID: Conversation]
     private let inputs: [UUID: (id: UUID, draft: Draft, date: Date)]
     private let failures, unread, pendingPromotions, jobs: Set<UUID>
+    private let live: [UUID: Session]
     private let preferences: UniPreferences
     private let preferred: UniProvider
 
@@ -67,6 +68,7 @@ package struct PaletteHistory {
         unread = model.unread
         pendingPromotions = model.pendingPromotions
         jobs = Set(model.jobs.keys)
+        live = model.inFlight
         preferences = model.preferences
         preferred = model.preferred
     }
@@ -87,9 +89,9 @@ package struct PaletteHistory {
             let input = inputs[id]?.draft
             if let topic, thread?.topicFolder != topic.folder { return nil }
             let choice = input?.provider ?? preferences.provider
-            let provider = thread == nil
+            let provider = live[id]?.provider ?? (thread == nil
                 ? CCSCore.Provider(rawValue: (choice == .follow ? preferred : choice).rawValue)
-                : thread?.provider
+                : thread?.provider)
             if let provider, !providers.contains(provider) { return nil }
 
             let running = jobs.contains(id)
@@ -104,7 +106,7 @@ package struct PaletteHistory {
             guard let snippet = paletteSnippet(thread, input: input, title: title, query: query) else { return nil }
             return PaletteEntry(id: id, title: title, snippet: snippet,
                                 date: inputs[id]?.date ?? thread?.updated ?? .distantPast,
-                                provider: provider, nativeKey: thread?.nativeKey, asksOnly: thread?.asksOnly == true,
+                                provider: provider, nativeKey: live[id]?.key ?? thread?.nativeKey, asksOnly: thread?.asksOnly == true,
                                 quick: retention == .quick && !attention && input == nil, pinned: thread?.pinned == true,
                                 running: running, unread: unseen, failed: failed, draft: input != nil && !running,
                                 promoted: pendingPromotions.contains(id))
@@ -117,7 +119,7 @@ package struct PaletteHistory {
     }
 
     private func paletteSnippet(_ thread: Conversation?, input: Draft?, title: String, query: String) -> String? {
-        let question = input?.quickAction ?? input?.question
+        let question = input?.quickAction ?? input?.question ?? thread?.workspaceRequest?.question
         var match: String?
         if !query.isEmpty {
             // Search a copy so terms can span a previous answer and an unsent follow-up.
@@ -133,6 +135,12 @@ package struct PaletteHistory {
             match = hit
         }
         let last = thread?.turns.last
+        if let request = thread?.workspaceRequest, request.pending || match == nil {
+            let provider = thread?.provider?.title ?? "CCS"
+            let action = (request.pending ? "Continue in " : "Open in ") + provider + " ↗"
+            if let match, match != title { return action + "  ·  " + match }
+            return action
+        }
         for candidate in [match, question, input?.context, last?.answer.summary, input?.origin, last?.origin] {
             guard let candidate else { continue }
             let line = String(candidate.prefix(200)).singleLine.clipped(155)

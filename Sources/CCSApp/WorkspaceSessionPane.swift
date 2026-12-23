@@ -16,7 +16,9 @@ final class WorkspaceSessionPane: WorkspaceSplitView, NSSplitViewDelegate {
 
     private let terminalHost = NSView(), chooserHost = ChooserHost()
     let footer = SessionFooter()
-    private weak var terminal: ReportEmbeddedTerminal?
+    // The main pane hosts either SwiftTerm or the live Ask view. Both use
+    // the same split dimensions, but only a real terminal owns the footer.
+    private weak var terminal: NSView?
     private weak var chooser: NSView?
     private var positioning = false
     private(set) var columnWidth: CGFloat?
@@ -42,12 +44,12 @@ final class WorkspaceSessionPane: WorkspaceSplitView, NSSplitViewDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(terminal: ReportEmbeddedTerminal?, chooser: NSView? = nil, terminalVisible: Bool = true) {
+    func show(terminal: NSView?, chooser: NSView? = nil, terminalVisible: Bool = true) {
         if self.terminal !== terminal {
             self.terminal?.removeFromSuperview()
             self.terminal = terminal
             if let terminal { terminalHost.addSubview(terminal) }
-            else { footer.removeFromSuperview() }
+            if !(terminal is ReportEmbeddedTerminal) { footer.removeFromSuperview() }
         }
         if self.chooser !== chooser {
             self.chooser?.removeFromSuperview()
@@ -137,6 +139,10 @@ final class WorkspaceSessionPane: WorkspaceSplitView, NSSplitViewDelegate {
     private func layoutContents() {
         if let chooser, chooser.frame != chooserHost.bounds { chooser.frame = chooserHost.bounds }
         guard showsTerminal, let terminal else { return }
+        guard let terminal = terminal as? ReportEmbeddedTerminal else {
+            if terminal.frame != terminalHost.bounds { terminal.frame = terminalHost.bounds }
+            return
+        }
         let rows = terminalHost.bounds.divided(atDistance: SessionFooter.height, from: .minYEdge)
         footer.isHidden = terminal.terminal == nil
         footer.frame = rows.slice

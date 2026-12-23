@@ -319,9 +319,9 @@ final class ReportSessionPickerTests: XCTestCase {
         NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
         XCTAssertEqual(calls, [4])
         var live = other
-        func update(_ kind: String, _ status: String) throws {
+        func update(_ kind: String, _ status: String, job: String = "") throws {
             live.live = try JSONDecoder().decode(LiveSession.self, from: Data("""
-                {"sessionId":"2","kind":"\(kind)","status":"\(status)"}
+                {"sessionId":"2","id":"\(job)","kind":"\(kind)","status":"\(status)"}
                 """.utf8))
             live.status = status
             panel.picker.update(open: [(live, "")], saved: [(current, "")], active: nil,
@@ -332,7 +332,12 @@ final class ReportSessionPickerTests: XCTestCase {
         XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("In Claude") == true)
         XCTAssertTrue(try panel.cell(0).toolTip?.contains("/bg") == true)
         try update("background", "idle")
+        XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("In Claude") == true)
+        XCTAssertTrue(try panel.cell(0).toolTip?.contains("job ID") == true)
+        try update("background", "idle", job: "aa12")
         XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("Attach") == true)
+        XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("Background") == true)
+        XCTAssertTrue(try panel.cell(0).toolTip?.contains("⌘W detaches") == true)
         XCTAssertTrue(try panel.cell(1) === saved)
         panel.picker.update(open: [], saved: [(other, ""), (current, "")], active: nil,
                             remembered: nil, searching: false, selecting: false)
@@ -414,6 +419,40 @@ final class ReportSessionPickerTests: XCTestCase {
                             searching: false, selecting: false, fileActions: actions)
         XCTAssertTrue(try panel.cell(0).accessibilityLabel()?.contains("Codex") == true)
         XCTAssertFalse((try panel.cell(0).accessibilityValue() as? String)?.contains("this file") == true)
+    }
+
+    func testLiveAskSupersedesProviderHistoryUntilTerminalTakesOver() throws {
+        let panel = try Panel()
+        var choices = [String]()
+        panel.picker.onChoose = { choices.append($0) }
+        var ask = previous
+        ask.title = "Investigate Dragonfruit"
+        func update(_ status: String, terminal: Bool = false) {
+            ask.status = status
+            panel.picker.update(open: [(previous, "External"), (current, "Other provider")], saved: [(previous, "")],
+                                active: nil, remembered: nil, searching: false, selecting: false,
+                                embedded: terminal ? [(ask.key, "Attached terminal", ask.cwd, "Claude", false)] : [],
+                                asks: [ask])
+        }
+        update("active")
+        XCTAssertEqual(panel.table.numberOfRows, 2, "Deduplicate by provider and ID")
+        panel.type("ask dragonfruit")
+        XCTAssertEqual(panel.table.numberOfRows, 1)
+        func indicator() throws -> NSImageView {
+            let cell = try panel.cell(0)
+            return try XCTUnwrap(cell.subviews.compactMap { $0 as? NSImageView }.first)
+        }
+        XCTAssertEqual(try indicator().contentTintColor, .systemYellow)
+        update("waiting")
+        XCTAssertEqual(try indicator().contentTintColor, .systemPurple)
+        panel.command(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(choices, [ask.key])
+        update("idle")
+        XCTAssertEqual(try indicator().contentTintColor, .systemGreen)
+        update("idle", terminal: true)
+        XCTAssertEqual(panel.table.numberOfRows, 0)
+        panel.type("attached")
+        XCTAssertEqual(panel.table.numberOfRows, 1)
     }
 
     func testSessionExcerptDistinguishesSameTitleAndGivesFileEvidencePriority() throws {

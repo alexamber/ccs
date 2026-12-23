@@ -97,23 +97,24 @@ final class CodexByteStream {
     }
 }
 
-/// JSON-RPC uses JSONL for an owned metadata process, WebSocket frames for the
-/// existing local daemon. No listening TCP port, model turn or thread resume.
-final class CodexRPCConnection: CodexConnection {
+/// JSON-RPC uses JSONL for an owned metadata process and WebSocket frames for
+/// the existing local daemon. Ask opens a separate client for each user turn.
+package final class CodexRPCConnection: CodexConnection {
     let isShared: Bool
     private let stream: CodexByteStream
     private var requestID = 0
     var onNotification: (([String: Any]) -> Void)?
-    init(stream: CodexByteStream, shared: Bool) throws {
+    init(stream: CodexByteStream, shared: Bool, forAsk: Bool = false) throws {
         self.stream = stream; isShared = shared
         do {
             if shared { try upgrade() }
+            if forAsk { return } // Ask supplies its own capabilities and handles server requests.
             _ = try request("initialize", ["clientInfo": ["name": "ccs", "title": "CCS", "version": Product.version],
                                             "capabilities": ["experimentalApi": shared]])
             try send(["method": "initialized"], until: Date().addingTimeInterval(5))
         } catch { stream.close(); throw error }
     }
-    func close() { stream.close() }
+    package func close() { stream.close() }
     deinit { close() }
     func request(_ method: String, _ params: [String: Any]) throws -> [String: Any] {
         requestID += 1; let id = requestID, deadline = Date().addingTimeInterval(10)
@@ -214,7 +215,27 @@ final class CodexRPCConnection: CodexConnection {
 }
 
 extension CodexRPCConnection {
-    static func shared(socketPath: String) throws -> CodexRPCConnection {
+    /// Only use an existing local server in the selected provider home. A
+    /// missing or unreachable socket is safe to fall back from before submission.
+    package static func askConnection(environment: [String: String]) -> CodexRPCConnection? {
+        guard environment["CODEX_HOME"] != nil || environment["HOME"] != nil else { return nil }
+        let path = CodexProvider.dataDirectory(environment)
+            .appendingPathComponent("app-server-control/app-server-control.sock").path
+        var info = stat()
+        guard stat(path, &info) == 0, info.st_uid == geteuid(), info.st_mode & S_IFMT == S_IFSOCK else { return nil }
+        return try? shared(socketPath: path, forAsk: true)
+    }
+
+    package func sendAsk(_ data: Data) throws {
+        try sendFrame(data, opcode: 1, until: Date().addingTimeInterval(10))
+    }
+
+    package func receiveAsk(wait: Int32 = 0) throws -> Data? {
+        guard try stream.hasInput(timeout: wait) else { return nil }
+        return try receiveFrame(until: Date().addingTimeInterval(10))
+    }
+
+    static func shared(socketPath: String, forAsk: Bool = false) throws -> CodexRPCConnection {
         var address = sockaddr_un(); address.sun_family = sa_family_t(AF_UNIX)
         let path = socketPath.utf8CString
         guard socketPath.hasPrefix("/"), path.count <= MemoryLayout.size(ofValue: address.sun_path) else { throw codexTransportError }
@@ -237,7 +258,8 @@ extension CodexRPCConnection {
             }
             guard error == 0 else { Darwin.close(fd); throw socketError(error) }
         }
-        return try CodexRPCConnection(stream: CodexByteStream(input: fd, output: fd) { Darwin.close(fd) }, shared: true)
+        return try CodexRPCConnection(stream: CodexByteStream(input: fd, output: fd) { Darwin.close(fd) },
+                                      shared: true, forAsk: forAsk)
     }
     static func metadataProcess(environment: [String: String]) throws -> CodexRPCConnection {
         let process = Process(), input = Pipe(), output = Pipe(), finished = DispatchSemaphore(value: 0)

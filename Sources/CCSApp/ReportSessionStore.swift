@@ -4,6 +4,8 @@ import CCSCore
 /// The app owns the process and its scrollback. A desk only hosts its view.
 final class ReportRunningSession {
     let terminal: ReportEmbeddedTerminal
+    private(set) var attachesToClaude = false
+    var showsAskContinuationHint = false
     var recoveredDraft: String?
     var hasDraft: Bool { terminal.hasDraft || recoveredDraft != nil }
     let notes = ReviewNotes()
@@ -42,6 +44,8 @@ final class ReportRunningSession {
 
     convenience init(launch: WorkspaceLaunch.Prepared, report: URL?, terminal: ReportEmbeddedTerminal = ReportEmbeddedTerminal()) {
         self.init(key: launch.key, title: launch.title, folder: launch.folder, provider: launch.provider, report: report, terminal: terminal)
+        // The launch rechecks ownership, so cached row metadata can be stale.
+        attachesToClaude = launch.command.hasPrefix("claude attach ")
         claudeStatus = launch.status
         claudeStatus?.listen()
     }
@@ -58,11 +62,13 @@ final class ReportRunningSession {
 /// asynchronous provider check so a repeated selection cannot resume it twice.
 final class ReportSessionStore {
     static let externalChanged = Notification.Name("ReportExternalSessionsChanged")
+    static let clientExited = Notification.Name("ReportSessionClientExited")
     private(set) var externalKeys = Set<String>()
     static let changed = Notification.Name("ReportSessionStoreChanged")
     // Only the application store persists history. Temporary desks and tests
     // must not write to the user's list.
     var history: WorkspaceSessionHistory?
+    var runningAskID: (String) -> UUID? = { _ in nil }
     var reviewRecovery: ReviewNoteRecovery?
     var draftRecovery: PromptDraftRecovery?
 
@@ -97,6 +103,7 @@ final class ReportSessionStore {
         }
     }
     private(set) var pending = Set<String>()
+    private var pendingAskContinuations = Set<String>()
     private var restoring = Set<String>()
     private var restoreFocus: (key: String, activate: () -> Void)?
     private var closing = Set<String>()
@@ -119,10 +126,22 @@ final class ReportSessionStore {
     }
 
     func reserve(_ key: String) -> Bool {
-        !terminating && session(key) == nil && pending.insert(key).inserted
+        !terminating && session(key) == nil && runningAskID(key) == nil && pending.insert(key).inserted
     }
+
+    /// Keep the hint with this client, including when its launch is already in flight.
+    func markAskContinuation(_ key: String) {
+        if let item = session(key) {
+            item.showsAskContinuationHint = true
+            item.owner?.updateFooter()
+        } else if pending.contains(key), !closing.contains(key) {
+            pendingAskContinuations.insert(key)
+        }
+    }
+
     func cancel(_ key: String) {
         pending.remove(key)
+        pendingAskContinuations.remove(key)
         restoring.remove(key)
         if restoreFocus?.key == key { restoreFocus = nil }
     }
@@ -138,6 +157,13 @@ final class ReportSessionStore {
         guard !terminating, pending.remove(item.key) != nil, session(item.key) == nil else {
             throw CCSError.message("This session is already opening.")
         }
+        // Restore and Reopen can finish their provider check after a new
+        // Ask turn has started. Check ownership again before creating a PTY.
+        guard runningAskID(item.key) == nil else {
+            cancel(item.key)
+            throw CCSError.message("This conversation is running in Ask.")
+        }
+        item.showsAskContinuationHint = pendingAskContinuations.remove(item.key) != nil
         item.terminal.onNotification = { [weak self, weak item] message in
             guard let self, let item, self.session(item.key) === item else { return }
             self.onTerminalNotice?(item.target, message)
@@ -151,6 +177,7 @@ final class ReportSessionStore {
                 guard let self, let item, self.session(item.key) === item else { return }
                 self.remove(item, status: status)
                 item.cleanup?()
+                self.clientDidExit()
             }
         }
         item.terminal.backgroundColor = backgroundColor
@@ -177,6 +204,11 @@ final class ReportSessionStore {
         changed()
     }
 
+    private func clientDidExit() {
+        guard !terminating else { return }
+        NotificationCenter.default.post(name: Self.clientExited, object: self)
+    }
+
     /// Keep the key reserved until SwiftTerm has reaped this client.
     func close(_ item: ReportRunningSession) {
         guard session(item.key) === item, pending.insert(item.key).inserted else { return }
@@ -191,6 +223,7 @@ final class ReportSessionStore {
             self?.cancel(item.key)
             self?.closing.remove(item.key)
             self?.afterClose.removeValue(forKey: item.key)?()
+            self?.clientDidExit()
         }
     }
 
@@ -327,27 +360,35 @@ final class ReportSessionStore {
     func changed() { NotificationCenter.default.post(name: Self.changed, object: self) }
 
     @discardableResult
-    func stopAll(completion: @escaping () -> Void = {}) -> Bool {
+    func stopAll(asks: [Task<Void, Never>] = [], completion: @escaping () -> Void = {}) -> Bool {
         // Quitting the app leaves history intact. Only individual exits remove keys.
         guard !terminating else { return false }
         terminating = true
         reviewRecovery?.flush()
         afterClose.removeAll()
         restoring.removeAll()
+        pendingAskContinuations.removeAll()
         restoreFocus = nil
         pending.removeAll(); associations.removeAll()
         let clients = running
         running.removeAll()
         // A terminal closed just before Quit can still be draining its PTY.
-        guard !clients.isEmpty || !closing.isEmpty else { return false }
+        guard !clients.isEmpty || !closing.isEmpty || !asks.isEmpty else { return false }
         let group = reaping
+        if !asks.isEmpty {
+            group.enter()
+            Task.detached {
+                for job in asks { await job.value }
+                group.leave()
+            }
+        }
         for item in clients {
             saveDraft(item)
             group.enter()
             item.terminal.onExit = nil
             item.terminal.stop { item.cleanup?(); group.leave() }
         }
-        // Give SwiftTerm a bounded interval to reap only these local clients.
+        // Bound both local PTY shutdown and acknowledgement of Ask cancellations.
         // A quit initiated from a main-queue callback can block that queue
         // in AppKit's modal termination loop. Reply through the run loop.
         var pendingReply: (() -> Void)? = completion
@@ -360,7 +401,7 @@ final class ReportSessionStore {
             RunLoop.main.perform(inModes: [.default, .modalPanel], block: finish)
         }
         group.notify(queue: .global(), execute: notify)
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2, execute: notify)
+        DispatchQueue.global().asyncAfter(deadline: .now() + (asks.isEmpty ? 2 : 5), execute: notify)
         return true
     }
 }

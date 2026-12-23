@@ -6,6 +6,30 @@ enum ClaudeAskSession {
     private typealias Object = [String: Any]
     private typealias Failure = Provider.Failure
 
+    // Exact server/tool pairs only. Never infer a grant from a prefix, a
+    // provider-supplied description, a permission suggestion or selected text.
+    private static let researchReads: String = {
+        func rules(_ servers: [String], _ tools: [String]) -> [String] {
+            servers.flatMap { server in tools.map { "mcp__\(server)__\($0)" } }
+        }
+        let slack = rules(["slack", "claude_ai_Slack", "plugin_slack_slack"], [
+            "slack_search_public", "slack_search_public_and_private", "slack_search_channels",
+            "slack_read_channel", "slack_read_thread", "slack_list_channels",
+            "slack_get_channel_history", "slack_get_thread_replies"
+        ])
+        let jira = rules(["atlassian", "jira", "claude_ai_Atlassian", "claude_ai_Atlassian_Rovo",
+                          "plugin_atlassian_atlassian"], [
+            "getAccessibleAtlassianResources", "getVisibleJiraProjects", "getJiraIssue",
+            "searchJiraIssuesUsingJql", "getJiraIssueRemoteIssueLinks", "getTransitionsForJiraIssue",
+            "getJiraProjectIssueTypesMetadata", "getJiraIssueTypeMetaWithFields"
+        ])
+        let github = rules(["github", "claude_ai_GitHub", "plugin_github_github"], [
+            "issue_read", "pull_request_read", "get_commit", "list_commits",
+            "list_issues", "list_pull_requests", "search_issues", "search_pull_requests", "search_code"
+        ])
+        return (slack + jira + github).joined(separator: ",")
+    }()
+
     static func run(_ request: UniRequest, executable: URL, payload: Data, instructions: String,
                     scratch: URL, timeout: Duration) async throws -> UniResponse {
         let id = request.sessionID ?? UUID().uuidString.lowercased()
@@ -24,6 +48,9 @@ enum ClaudeAskSession {
                     "--permission-prompt-tool", "stdio", "--system-prompt-snapshot", "off",
                     "--append-system-prompt", instructions, "--json-schema", Provider.schema,
                     request.sessionID == nil ? "--session-id" : "--resume", id]
+        // Scope allows to this process. Claude still enforces its ask/deny
+        // rules, and every prompt that reaches the host needs a user decision.
+        if request.automaticReads { args += ["--allowedTools", researchReads] }
         var disabled = [String]()
         if !request.web { disabled += ["WebSearch", "WebFetch"] }
         if !request.allowAgents { disabled += ["Agent", "Task", "Workflow"] }
@@ -37,6 +64,7 @@ enum ClaudeAskSession {
         let start = ContinuousClock.now
         var result = NativeEvents()
         var sent = false
+        var started = false
         var answer: Answer?
         try await AskChannel.run(cli, initial: [initialize], scratch: scratch, timeout: timeout) { line, elapsed in
             guard let event = try? JSONSerialization.jsonObject(with: line) as? Object,
@@ -49,12 +77,14 @@ enum ClaudeAskSession {
                 sent = true
                 return .send([message])
             case "control_request":
-                guard sent else { throw Failure.interaction }
+                guard started, event["session_id"] == nil || (event["session_id"] as? String)?.lowercased() == id.lowercased()
+                    else { throw Failure.invalidSession }
                 return .send([try await response(to: event, interaction: request.interaction)])
             case "system" where event["subtype"] as? String == "init":
                 guard sent, (event["session_id"] as? String)?.lowercased() == id.lowercased()
                     else { throw Failure.invalidSession }
                 try result.receive(line, elapsed: elapsed)
+                started = true
                 await request.interaction.started(id)
             case "assistant":
                 guard sent, ((event["session_id"] as? String) ?? id).lowercased() == id.lowercased(),
@@ -95,10 +125,30 @@ enum ClaudeAskSession {
     }
 
     private static func response(to event: Object, interaction: AskInteraction) async throws -> Data {
-        guard let id = event["request_id"] as? String, !id.isEmpty,
-              let request = event["request"] as? Object, request["subtype"] as? String == "can_use_tool",
-              let name = request["tool_name"] as? String, !name.isEmpty,
-              let input = request["input"] as? Object else { throw Failure.interaction }
+        guard let id = event["request_id"] as? String, !id.trimmed.isEmpty,
+              let request = event["request"] as? Object, let subtype = request["subtype"] as? String
+            else { throw Failure.malformed }
+        // Only a user-facing prompt can trigger a switch to Workspace.
+        switch subtype {
+        case "elicitation":
+            guard let server = request["mcp_server_name"] as? String, !server.trimmed.isEmpty,
+                  let message = request["message"] as? String, !message.trimmed.isEmpty else { throw Failure.malformed }
+            switch request["mode"] as? String {
+            case "url":
+                guard let url = request["url"] as? String, URL(string: url)?.host != nil else { throw Failure.malformed }
+            case "form", nil:
+                guard request["requested_schema"] is Object else { throw Failure.malformed }
+            default: throw Failure.unsupportedRequest
+            }
+            throw Failure.interaction
+        case "request_user_dialog":
+            guard let kind = request["dialog_kind"] as? String, !kind.trimmed.isEmpty else { throw Failure.malformed }
+            throw Failure.interaction
+        case "can_use_tool": break
+        default: throw Failure.unsupportedRequest
+        }
+        guard let name = request["tool_name"] as? String, !name.trimmed.isEmpty,
+              let input = request["input"] as? Object else { throw Failure.malformed }
         // Return exactly this call's input. Never apply permission suggestions
         // or grant future access to a tool, directory, or MCP server.
         var decision: Object = ["behavior": "deny", "message": "User declined. Do not retry this action."]
@@ -118,11 +168,11 @@ enum ClaudeAskSession {
 
     private static func answers(to input: Object, interaction: AskInteraction) async throws -> Object? {
         guard let questions = input["questions"] as? [Object], (1...4).contains(questions.count)
-            else { throw Failure.interaction }
+            else { throw Failure.malformed }
         var answers = [String: String]()
         for question in questions {
             guard let title = question["question"] as? String, !title.trimmed.isEmpty, answers[title] == nil
-                else { throw Failure.interaction }
+                else { throw Failure.malformed }
             let options = question["options"] as? [Object] ?? []
             let labels = options.compactMap { $0["label"] as? String }
             var detail = options.compactMap { option -> String? in

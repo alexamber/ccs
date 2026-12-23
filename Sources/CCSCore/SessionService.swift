@@ -26,11 +26,32 @@ public final class SessionService {
         self.index = index; self.runner = runner; self.codex = codex; self.arguments = arguments
     }
 
+    // Claude may list jobs before assigning a transcript ID. Ignore those
+    // rows only. A malformed record for a known session must still fail closed.
+    private struct AgentRow: Decodable {
+        enum Key: CodingKey { case sessionId }
+        let session: LiveSession?
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            guard try fields.decodeIfPresent(String.self, forKey: .sessionId) != nil else {
+                session = nil
+                return
+            }
+            session = try LiveSession(from: decoder)
+        }
+    }
+
     public func liveSessions(includingBackgroundWork: Bool = false) -> [String: LiveSession]? {
         guard let result = try? runner("/usr/bin/env", ["claude", "agents", "--json"], nil, 15), result.code == 0,
-              let records = try? JSONDecoder().decode([LiveSession].self, from: Data(result.out.utf8)),
-              records.allSatisfy({ !$0.sessionId.isEmpty }) else { return nil }
-        return Dictionary(records.map { ($0.sessionId, includingBackgroundWork ? $0 : foregroundSession($0)) }, uniquingKeysWith: { _, new in new })
+              let rows = try? JSONDecoder().decode([AgentRow].self, from: Data(result.out.utf8)) else { return nil }
+        var sessions = [String: LiveSession]()
+        for row in rows {
+            guard let listed = row.session else { continue }
+            guard !listed.sessionId.isEmpty else { return nil }
+            sessions[listed.sessionId] = includingBackgroundWork ? listed : foregroundSession(listed)
+        }
+        return sessions
     }
 
     private func foregroundSession(_ listed: LiveSession) -> LiveSession {
@@ -155,15 +176,22 @@ public final class SessionService {
         if let live = running[s.id] {
             let ttys = (try? candidateTTYs(s, live: live)) ?? []
             if !ttys.isEmpty, try terminals.focusViewer(ttys: ttys.map { "/dev/" + $0 }, title: s.terminalTitle) { return }
-            if live.kind == "interactive" {
+            guard live.kind == "background" else {
                 throw CCSError.message("Couldn’t find the session in a supported terminal.")
             }
-            try openTerminal("claude attach \(shellQuote(live.name?.nonempty ?? s.id))", title: s.terminalTitle)
+            try openTerminal(claudeAttachCommand(live), title: s.terminalTitle)
         } else {
             let command = s.topic == nil ? "claude" : Self.claudeTopicLaunch(cli: AppInstallation.cli.path)
             let access = s.topic.map { " --add-dir " + shellQuote($0.folder) } ?? ""
             try openTerminal("cd \(shellQuote(s.cwd)) && \(command)\(access) --resume \(shellQuote(s.id))", title: s.terminalTitle)
         }
+    }
+
+    func claudeAttachCommand(_ live: LiveSession) throws -> String {
+        guard let jobID = live.attachmentJobID else {
+            throw CCSError.message("Claude hasn’t reported a background job ID yet. Select the conversation again in a moment.")
+        }
+        return "claude attach " + shellQuote(jobID)
     }
 
     private func activateCodex(_ s: Session, fresh: Bool) throws {

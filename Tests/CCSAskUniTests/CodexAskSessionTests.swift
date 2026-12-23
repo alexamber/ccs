@@ -149,6 +149,67 @@ final class CodexAskSessionTests: XCTestCase {
     }
 
     @MainActor
+    func testScreenshotAndJiraFormHandOffOneSavedTurnWithoutReplyingToTheTool() async throws {
+        try fixture("""
+        echo '{"id":7,"method":"mcpServer/elicitation/request","params":{"threadId":"\(id)","turnId":"current","serverName":"jira","mode":"form","message":"Choose the project","requestedSchema":{"type":"object","properties":{"project":{"type":"string"}}}}}'
+        recv unexpected-reply
+        """)
+        let archive = Archive(directory: folder.appendingPathComponent("Ask"))
+        let model = Workspace(archive: archive)
+        // Only the fixture executable is on the provider search path.
+        model.environment = ["PATH": folder.path]
+        model.isVisible = true
+        var sessions = [String]()
+        model.onContinue = { sessions.append($0.key); return true }
+        let image = Data([137, 80, 78, 71, 13, 10, 26, 10])
+        model.draft = Draft(question: "Create a Jira issue", context: "Onboarding", image: image, origin: "Chrome")
+        model.submit()
+        await model.jobs[model.current]?.value
+        let directory = try archive.sessionDirectory(model.current)
+        let turn = try String(contentsOf: directory.appendingPathComponent("turn"), encoding: .utf8)
+        XCTAssertTrue(turn.contains("Create a Jira issue"))
+        XCTAssertTrue(turn.contains(image.base64EncodedString()))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("unexpected-reply").path))
+        XCTAssertTrue(sessions.isEmpty)
+        XCTAssertEqual(model.pending, [model.current])
+        model.openInCCS()
+        XCTAssertEqual(sessions, ["codex:" + id])
+        XCTAssertEqual(try archive.load().compactMap(\.nativeKey), sessions)
+    }
+
+    @MainActor
+    func testOnlyRecognizedInteractivePromptsRequestWorkspace() async throws {
+        let cases: [(String, String, Provider.Failure)] = [
+            ("mcpServer/elicitation/request", #""serverName":"jira","mode":"form","message":"Choose","requestedSchema":{"type":"object","properties":{"project":{"type":"string"}}}"#, .interaction),
+            ("mcpServer/elicitation/request", #""serverName":"jira","mode":"openai/form","message":"Choose","requestedSchema":{}"#, .interaction),
+            ("mcpServer/elicitation/request", #""serverName":"jira","mode":"openaiForm","message":"Choose","requestedSchema":{}"#, .interaction),
+            ("mcpServer/elicitation/request", #""serverName":"jira","mode":"openai/userVerification","title":"Verify","description":"Verify account","challenge":"example""#, .interaction),
+            ("mcpServer/elicitation/request", #""serverName":"jira","mode":"openai/userVerification","title":"Verify""#, .malformed),
+            ("item/tool/requestUserInput", #""questions":[{"id":"q","question":"Token?","isSecret":true}]"#, .interaction),
+            ("mcpServer/elicitation/request", #""serverName":"jira","mode":"url""#, .malformed),
+            ("item/tool/requestUserInput", #""questions":[{"id":"q"}]"#, .malformed),
+            ("item/fileChange/requestApproval", #""itemId":"missing""#, .malformed),
+            ("item/commandExecution/requestApproval", #""command":null"#, .malformed),
+            ("item/permissions/requestApproval", #""permissions":null"#, .malformed),
+            ("unknown/control", #""itemId":"other""#, .unsupportedRequest)
+        ]
+        for (method, fields, expected) in cases {
+            try fixture("""
+            echo '{"id":7,"method":"\(method)","params":{"threadId":"\(id)","turnId":"current",\(fields)}}'
+            """)
+            var started: String?
+            do {
+                _ = try await runAsk(AskInteraction(onStart: { started = $0 }, onPrompt: { _ in
+                    XCTFail("Unexpected inline prompt for \(method)")
+                    return nil
+                }))
+                XCTFail("Unexpected success for \(method)")
+            } catch { XCTAssertEqual(error as? Provider.Failure, expected, method) }
+            XCTAssertEqual(started, id)
+        }
+    }
+
+    @MainActor
     func testFileNetworkAndScopedPermissionDecisionsIncludeWhatWillChange() async throws {
         try fixture("""
         echo '{"method":"item/started","params":{"threadId":"\(id)","turnId":"current","item":{"type":"fileChange","id":"patch","changes":[{"path":"local.txt","diff":"+new text"}]}}}'
@@ -178,7 +239,7 @@ final class CodexAskSessionTests: XCTestCase {
                 _ = try await runAsk(resume: reviewer == "user" ? UUID().uuidString : id)
                 XCTFail("Should refuse changed provider or session")
             } catch {
-                XCTAssertEqual(error as? Provider.Failure, reviewer == "user" ? .invalidSession : .interaction)
+                XCTAssertEqual(error as? Provider.Failure, reviewer == "user" ? .invalidSession : .policyMismatch)
             }
             XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("turn").path))
         }

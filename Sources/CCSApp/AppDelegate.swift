@@ -6,6 +6,7 @@ import CCSCore
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let uni = UniController()
     private var uniNotice: NSPanel?
+    private var uniNoticeRequest: UUID?
     private var uniUnread = 0
     private var statusSummary = ""
     private var statusClicks = StatusItemClicks()
@@ -25,6 +26,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func makeWorkspace() -> ReportDesk {
         let desk = ReportDesk(engine: self.engine)
         desk.applySettings(self.settings)
+        desk.onAskFocused = { [weak self] in self?.uni.workspaceFocused() }
+        desk.onAskClosed = { [weak self] id in self?.uni.closeWorkspaceAsk(id) }
+        desk.workspaceAsks = { [weak self] in self?.uni.workspaceSessions ?? [] }
+        desk.askID = { [weak self] key in self?.uni.workspaceAskID(for: key) }
+        desk.makeAskView = { [weak self] id in self?.uni.workspaceView(for: id) }
+        desk.onAskResumeFailure = { [weak self] key in self?.uni.resumeFailed(sessionKey: key) }
         desk.onProviderSetup = { [weak self] in self?.showProviderSettings() }
         desk.onSaveSettings = { [weak self] settings in try self?.updateSettings(settings) }
         desk.onTopicChange = { [weak self, weak desk] session, catalog in
@@ -78,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         engine.embeddedTargets = { [weak self] in self?.reportDesks.sessions.running.map(\.target) ?? [] }
         NotificationCenter.default.addObserver(self, selector: #selector(workspaceChanged), name: ReportSessionStore.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(workspaceChanged), name: ReportSessionStore.clientExited, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(workspaceFocusChanged), name: NSWindow.didBecomeMainNotification, object: nil)
         popup.onFocus = { [weak self] session in
             guard let self else { return false }
@@ -326,14 +334,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func askUniArea() { uni.area() }
-    @objc private func uniUpdates() {
+    @objc private func uniUpdates(_ sender: NSButton) {
+        guard sender.window === uniNotice else { return }
         uniNotice?.orderOut(nil)
-        uni.attention()
+        if let id = uniNoticeRequest { uni.continueAsk(id) }
+        else { uni.attention() }
     }
 
     private func installUni() {
         uni.configure(settings)
         uni.ownsSession = { [weak self] key in self?.reportDesks.sessions.session(key) != nil }
+        reportDesks.sessions.runningAskID = { [weak self] key in self?.uni.runningAskID(for: key) }
+        uni.workspaceHasFocus = { [weak self] id in self?.reportDesks.desk?.focusedAskID == id }
+        uni.onOpenAsk = { [weak self] id in
+            self?.reportDesks.openAsk(id, screen: NSScreen.main) ?? false
+        }
+        uni.onContinue = { [weak self] session in
+            self?.reportDesks.openSession(session, screen: NSScreen.main, continuingAsk: true) ?? false
+        }
+        uni.onLiveContinue = { [weak self] session in
+            guard session.provider == .codex else { return false }
+            // The provider is waiting on this turn. Attach to it directly and
+            // let the terminal present the outstanding permission or question.
+            var live = session
+            if !live.isLive { live.status = "waiting" }
+            return self?.reportDesks.openSession(live, screen: NSScreen.main, attachHere: true, continuingAsk: true) ?? false
+        }
         uni.onOpen = { [weak self] session, document in
             guard let self else { return false }
             if let session { return self.reportDesks.openSession(session, screen: NSScreen.main) }
@@ -341,6 +367,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         uni.onStatus = { [weak self] failed, unread, running in
+            self?.reportDesks.desk?.refreshActivity()
             guard let self, let button = self.status.button else { return }
             let suffix = failed > 0 ? " !\(failed)" : unread > 0 ? " •" : running > 0 ? " …" : ""
             self.status.length = suffix.isEmpty ? NSStatusItem.squareLength : NSStatusItem.variableLength
@@ -351,9 +378,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.terminalPopup.setUpdateCount(self.sessionUnread + self.uniUnread)
             self.statusSummary = count
             self.updateStatusHelp()
-            if failed == 0 { self.uniNotice?.orderOut(nil) }
+            if failed == 0 || self.uniNoticeRequest.map({ !self.uni.needsContinuation($0) }) == true {
+                self.uniNotice?.orderOut(nil)
+            }
         }
         uni.onAlert = { [weak self] in self?.showUniNotice() }
+        uni.onContinuationAlert = { [weak self] id, provider in
+            self?.showUniNotice(request: id, title: "Continue in \(provider)  ↗")
+        }
         popup.install(uni)
     }
 
@@ -364,7 +396,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             + "\nClick again to close. Double-click for the first active session. Right-click for settings."
     }
 
-    private func showUniNotice() {
+    private func showUniNotice(request: UUID? = nil, title: String = "Ask Uni needs attention    ›") {
         guard let screen = status.button?.window?.screen ?? NSScreen.main else { return }
         let area = screen.visibleFrame
         let box = NSPanel(contentRect: NSRect(x: area.maxX - 295, y: area.maxY - 61, width: 280, height: 46),
@@ -374,11 +406,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         box.hidesOnDeactivate = false
         box.isReleasedWhenClosed = false
         box.isOpaque = false; box.backgroundColor = .clear
-        let button = NSButton(title: "Ask Uni needs attention    ›", target: self, action: #selector(uniUpdates))
+        let button = NSButton(title: title, target: self, action: #selector(uniUpdates(_:)))
         button.bezelStyle = .rounded
         button.controlSize = .large
+        if request != nil {
+            button.image = NSImage(systemSymbolName: "arrow.up.forward.app.fill", accessibilityDescription: "Ask Uni")
+            button.imagePosition = .imageLeading
+            button.contentTintColor = .systemPurple
+        }
         box.contentView = button
         uniNotice?.orderOut(nil)
+        uniNoticeRequest = request
         uniNotice = box; box.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak box] in box?.orderOut(nil) }
     }
@@ -559,6 +597,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func workspaceFocusChanged() { terminalMonitor?.updateActivity() }
     @objc private func workspaceChanged(_ note: Notification) {
         guard note.object as? ReportSessionStore === reportDesks.sessions else { return }
+        if note.name == ReportSessionStore.clientExited {
+            popup.terminalExited()
+            return
+        }
         activity.syncEmbedded(Set(reportDesks.sessions.running.map(\.key)))
         terminalMonitor?.updateActivity()
         if settings.terminalPopups { activity.refresh(force: true) { _ in } }
@@ -761,7 +803,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if asks > 0 {
                 let pending = asks == 1 ? "1 running Ask" : "\(asks) running Asks"
                 let separator = count > 0 ? "\n\n" : ""
-                alert.informativeText += "\(separator)Quitting interrupts \(pending). Work already performed by a tool may still take effect."
+                alert.informativeText += "\(separator)CCS will try to stop \(pending). A tool may already have taken action."
             }
             let reviews = reportDesks.sessions.running.map(\.notes).filter { !$0.notes.isEmpty }
             if !reviews.isEmpty {
@@ -774,7 +816,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sender.activate(ignoringOtherApps: true)
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         }
-        let waiting = reportDesks.prepareForTermination { sender.reply(toApplicationShouldTerminate: true) }
+        let quittingAsks = uni.cancelForTermination()
+        let waiting = reportDesks.prepareForTermination(asks: quittingAsks) {
+            sender.reply(toApplicationShouldTerminate: true)
+        }
         return waiting ? .terminateLater : .terminateNow
     }
     func applicationWillTerminate(_ notification: Notification) {

@@ -56,12 +56,37 @@ ScreenCaptureKit and local text recognition.
 Ask history, moving large searches off the main thread. `PaletteRow` merges
 linked results by provider and session ID. `UniSessionVisibility` checks the
 `.ccs-asks-only` marker in the session directory so a resumable Ask can stay
-out of the workspace list until the user opens, pins or files it.
+out of the workspace list until promoted.
 
-Under automatic history, typed requests start a provider session. Codex uses
-app-server over standard I/O and Claude uses the streaming CLI. Each turn
-launches a process, checks the session ID and routes provider questions and
-approvals through the palette. Closing the panel leaves jobs running.
+`Workspace` tracks an Ask by local UUID from submission. `WorkspaceAsk` uses
+a temporary row key until the provider supplies its session ID. Auto shows
+substantial work immediately. Tool progress or a question can promote a
+saved run later. Opening a running Quick ask explicitly shows its progress
+without changing its execution policy. Temporary runs stay in Uni.
+
+`ReportDesk` and the palette observe the same job. The registry routes an
+attempt to resume a running session back to that job. Approvals target the
+original Ask UUID and prompt ID, even if another draft is open. Showing a
+row never activates a window or starts a second provider process.
+
+Under automatic history, typed requests start a provider session. For each
+saved Codex turn, Uni opens a dedicated connection to the existing local
+app-server when available. It can fall back to a private process over
+standard I/O before submission. Claude uses the streaming CLI. Uni checks
+the session ID and routes supported questions and approvals through the
+palette and workspace. Closing the panel leaves jobs running.
+
+Claude uses manual permission mode with host prompts. For a saved research
+turn in Auto, CCS passes an exact list of Slack, Jira and GitHub read tools
+to that process. Manual omits these additional grants. Neither mode accepts
+a prompt on the user's behalf. Visibility and permission decisions are
+independent.
+
+When a prompt requires the terminal, the workspace can join a live turn
+on the shared Codex server. Claude and standalone Codex restore the saved
+transcript. CCS records the handoff in Ask history and leaves any decision
+to retry the last action to the user.
+
 Quick and Temporary requests run with restricted tools and provider session
 persistence disabled. Promoting a Quick ask supplies its previous text and
 sources to the first saved turn. Later turns resume by ID. `Archive` keeps

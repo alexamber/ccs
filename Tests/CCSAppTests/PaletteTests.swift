@@ -59,6 +59,22 @@ final class PaletteTests: XCTestCase {
         return (popup, uni, item)
     }
 
+    @MainActor func testTerminalExitRequiresFreshPaletteHistory() throws {
+        _ = NSApplication.shared
+        var callbacks = [(Result<HistorySnapshot, Error>) -> Void]()
+        let popup = Popup(engine: Engine(environment: { [:] }), settings: Settings(),
+                          loadHistory: { callbacks.append($0) })
+        popup.refresh()
+        popup.terminalExited()
+        popup.terminalExited()
+        XCTAssertEqual(callbacks.count, 1)
+        let empty = HistorySnapshot(sessions: [], issues: [:], installedProviders: [.claude])
+        callbacks.first?(.success(empty))
+        XCTAssertEqual(callbacks.count, 2)
+        callbacks.last?(.success(empty))
+        XCTAssertEqual(callbacks.count, 2)
+    }
+
     @MainActor private func key(_ code: UInt16, _ text: String, _ popup: Popup, flags: NSEvent.ModifierFlags = []) throws {
         let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
             windowNumber: popup.panel.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
@@ -158,6 +174,43 @@ final class PaletteTests: XCTestCase {
         XCTAssertFalse(popup.panel.isVisible)
         XCTAssertFalse(uni.model.isVisible)
         XCTAssertEqual(uni.model.draft.question, "Draft a reply to this new ticket")
+    }
+
+    @MainActor func testInteractiveAsksStayInPlaceUntilReturnInAskOrSearch() async throws {
+        let (popup, uni, _) = try fixture()
+        defer { popup.hide(restoreFocus: false); uni.stop() }
+        let model = uni.model
+        let ids = [UUID().uuidString, UUID().uuidString]
+        var calls = 0, opened = [String](), notices = [UUID]()
+        model.native = { request in
+            let id = ids[calls]
+            calls += 1
+            await request.interaction.started(id)
+            throw CCSAskUni.Provider.Failure.interaction
+        }
+        uni.onContinue = { opened.append($0.id); return true }
+        uni.onContinuationAlert = { id, _ in notices.append(id) }
+        uni.compose("Investigate onboarding", selection: "One", submit: true)
+        await model.jobs[model.current]?.value
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(popup.panel.isVisible)
+        XCTAssertTrue(notices.isEmpty)
+        try key(36, "\r", popup)
+        XCTAssertEqual(opened, [ids[0]])
+        XCTAssertFalse(popup.panel.isVisible)
+        uni.compose("Check the dragonfruit issue", selection: "Two", submit: true)
+        let second = model.current
+        try key(53, "\u{1b}", popup)
+        await model.jobs[second]?.value
+        XCTAssertEqual(notices, [second])
+        XCTAssertFalse(popup.panel.isVisible)
+        popup.show()
+        popup.updateQuery("ask: dragonfruit")
+        try key(36, "\r", popup)
+        XCTAssertEqual(opened, ids)
+        XCTAssertFalse(popup.panel.isVisible)
+        XCTAssertTrue(model.pending.isEmpty)
+        XCTAssertEqual(calls, 2)
     }
 
     @MainActor func testEscapeClosesAskAndAnswerWithoutShowingSearch() throws {
@@ -638,7 +691,7 @@ final class PaletteTests: XCTestCase {
             return UniResponse(answer: Answer(summary: "Unique traceability result"), sessionID: UUID().uuidString,
                                usage: UniUsage(milliseconds: 3))
         }
-        uni.compose("check the issue")
+        uni.compose("fix typos")
         let id = uni.model.current
         uni.model.submit()
         await uni.model.jobs[id]?.value

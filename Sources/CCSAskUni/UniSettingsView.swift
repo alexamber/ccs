@@ -22,7 +22,7 @@ struct UniSettingsView: View {
                 Picker("History", selection: $model.preferences.retention) {
                     ForEach(Retention.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                Text("Auto starts a session in Asks for typed requests. Simple shortcuts stay in Quick asks. Pin or open a session to add it to the workspace. Temporary skips saved history.")
+                Text("Auto shows investigations and tool use in Sessions. Simple edits stay in Asks. Workspace shows every new session. Temporary skips saved history.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("History and topics") {
@@ -38,11 +38,19 @@ struct UniSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Tools") {
+                Picker("Claude permissions", selection: $model.preferences.permissions) {
+                    Text("Auto").tag(AskPermissions.auto)
+                    Text("Manual").tag(AskPermissions.manual)
+                }
+                Text(model.preferences.permissions == .auto
+                     ? "For research, CCS preapproves specific Slack, Jira and GitHub read tools in Claude for that request only. Claude can still require approval."
+                     : "CCS adds no permissions to Claude. Tools you’ve already allowed in Claude can run without a prompt.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Picker("Public web", selection: $model.preferences.web) {
                     ForEach(WebMode.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
                 Toggle("Allow subagents in sessions", isOn: $model.preferences.allowAgents)
-                Text("Sessions use the selected provider’s configured tools and permissions. Uni shows prompts the provider requests. Preapproved tools can run without a prompt.").font(.caption).foregroundStyle(.secondary)
+                Text("Codex sessions follow Codex permissions.").font(.caption).foregroundStyle(.secondary)
                 WorkTools(tools: $model.preferences.workTools)
                 Text("Public searches can send terms outside the provider. Turning web off still sends submitted material to the selected model.")
                     .font(.caption).foregroundStyle(.secondary)

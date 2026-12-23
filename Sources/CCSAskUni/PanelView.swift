@@ -39,6 +39,13 @@ struct PanelView: View {
             } else if let prompt = model.prompt {
                 Divider()
                 AskQuestionView(model: model, prompt: prompt).id(prompt.id)
+            } else if let request = model.thread?.workspaceRequest {
+                Divider()
+                if !model.busy, let thread = model.thread, !thread.turns.isEmpty {
+                    Transcript(model: model, thread: thread).id(thread.id)
+                    Divider()
+                }
+                WorkspaceContinuation(model: model, request: request)
             } else {
                 if let thread = model.thread {
                     Divider()
@@ -101,9 +108,21 @@ struct PanelView: View {
                 }
                 Spacer(minLength: 0)
                 if !model.editing && !model.showingAccess {
-                    if model.interruptedSession != nil && model.thread?.nativeKey == nil {
+                    if model.busy && model.canOpenInCCS {
+                        Button { model.openInCCS() } label: {
+                            HStack(spacing: 4) {
+                                Text("Open in workspace")
+                                Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold))
+                            }
+                            .font(.system(size: 12, weight: .medium)).padding(.horizontal, 6)
+                            .frame(height: 27).contentShape(Rectangle())
+                        }
+                        .help(model.runs[model.current]?.retention == .quick
+                              ? "Keep this quick ask and follow it in the workspace  ·  ⌘↩"
+                              : "Follow this request in the workspace  ·  ⌘↩")
+                    } else if model.interruptedSession != nil && model.thread?.nativeKey == nil {
                         Button("Open session ↗") { model.openInCCS() }.help("Continue in CCS  ·  ⌘↩")
-                    } else if let thread = model.thread, !model.busy {
+                    } else if let thread = model.thread, thread.workspaceRequest == nil, !model.busy {
                         ThreadActions(model: model, thread: thread).fixedSize()
                     }
                     if model.thread != nil || model.draft.ready || model.busy {
@@ -114,7 +133,7 @@ struct PanelView: View {
                         Button("Mac permissions…") { model.setAccessVisible(true) }
                         if !model.busy && (model.thread != nil || model.draft.ready) {
                             Divider()
-                            if model.thread?.asksOnly == true {
+                            if model.thread?.asksOnly == true && model.thread?.workspaceRequest == nil {
                                 Button("Add to workspace") { model.keep() }
                             }
                             if let thread = model.thread, thread.retention != .saved {
@@ -135,6 +154,45 @@ struct PanelView: View {
             }
             .frame(height: 30)
         }
+    }
+}
+
+private struct WorkspaceContinuation: View {
+    let model: Workspace
+    let request: WorkspaceRequest
+
+    var body: some View {
+        let provider = model.provider.label
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: request.label)
+                .font(.system(size: 14, weight: .medium)).lineLimit(2)
+            if model.busy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Continuing in \(provider)…").fontWeight(.medium)
+                }
+                Text(request.live == true
+                    ? "Opening the pending request in the CCS workspace."
+                    : "Opening the same conversation in the CCS workspace.").foregroundStyle(.secondary)
+            } else {
+                Text(model.warning ?? (request.pending
+                    ? "This step needs your input in the CCS workspace."
+                    : "This conversation continues in the CCS workspace."))
+                    .foregroundStyle(.secondary).lineLimit(3)
+                HStack {
+                    Spacer()
+                    Button { model.openInCCS() } label: {
+                        HStack(spacing: 8) {
+                            Text("Continue in \(provider)")
+                            Image(systemName: "return")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, maxHeight: model.warning == nil ? 134 : 156, alignment: .leading)
     }
 }
 
@@ -396,10 +454,13 @@ private struct Working: View {
                     .lineLimit(model.thread == nil ? 3 : 2).help(preview.text)
             }
             HStack(spacing: 9) {
-                ProgressView().controlSize(.small).tint(.yellow)
-                Text(model.provider.label + " · " + status)
+                Circle().fill(.yellow).frame(width: 8, height: 8)
+                Text((model.runs[model.current]?.session.provider.title ?? model.provider.label) + " · " + status)
                     .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 Spacer()
+                if let start = model.runs[model.current]?.started {
+                    Text(start, style: .timer).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                }
                 Button("Hide  ⌘W") { model.close() }.foregroundStyle(.secondary)
                 Button("Stop") { model.cancel() }.buttonStyle(.bordered)
             }

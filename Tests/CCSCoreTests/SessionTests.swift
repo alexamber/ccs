@@ -143,6 +143,35 @@ final class SessionTests: XCTestCase {
         listed["status"] = "shell"
         XCTAssertEqual(status(), "idle")
     }
+    func testClaudeJobsWithoutTranscriptIDsLeaveOtherOwnersDiscoverable() throws {
+        var listing = """
+        [{"kind":"background","id":"starting"},
+         {"sessionId":null,"kind":"background","id":"queued"},
+         {"sessionId":"abc","kind":"background","id":"deadbeef","name":"Repeated name","status":"idle"}]
+        """
+        var launched = [String]()
+        let service = SessionService(runner: { path, args, script, _ in
+            if path == "/usr/bin/env" { return CommandResult(out: listing) }
+            if path == "/bin/ps" { return CommandResult(out: "") }
+            XCTAssertEqual(script, SessionService.launchScript)
+            launched.append(args.last ?? "")
+            return CommandResult()
+        })
+        let session = Session(id: "abc", cwd: "/tmp/example")
+        let running = try XCTUnwrap(service.liveSessions())
+        XCTAssertEqual(Set(running.keys), ["abc"])
+        XCTAssertEqual(running["abc"]?.isAttachable, true)
+        XCTAssertEqual(try service.embeddedResumeCommand(session), "claude attach 'deadbeef'")
+        try service.activate(session)
+        XCTAssertEqual(launched, ["claude attach 'deadbeef'"])
+
+        listing = #"[{"sessionId":"abc","kind":"background","name":"Repeated name"}]"#
+        XCTAssertEqual(service.liveSessions()?["abc"]?.isAttachable, false)
+        XCTAssertThrowsError(try service.embeddedResumeCommand(session))
+        XCTAssertThrowsError(try service.activate(session))
+        XCTAssertEqual(launched.count, 1)
+    }
+
     func testMalformedLiveListsNeverAuthorizeResume() throws {
         for text in ["{}", "null", "[1]", "[{\"sessionId\":1}]", "[{\"sessionId\":\"\"}]"] {
             var launched = false

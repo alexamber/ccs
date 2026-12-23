@@ -151,6 +151,46 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertFalse(views(root).contains { $0 is WKWebView })
     }
 
+    func testClosingSessionDiscardsHistoryScanStartedBeforeClientExit() throws {
+        _ = NSApplication.shared
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let env = ["PATH": "/usr/bin:/bin", "HOME": home.path]
+        let engine = Engine(environment: { env }, makeService: { e in
+            SessionService(index: SessionIndex(projects: home.appendingPathComponent("projects"), cache: home.appendingPathComponent("index")),
+                           runner: { _, _, _, _ in CommandResult(out: "[]") },
+                           codex: CodexProvider(environment: e, enabled: false), environment: e)
+        })
+        let desk = ReportDesk(engine: engine)
+        defer { _ = desk.prepareForTermination {} }
+        let item = ReportRunningSession(key: "claude:exit", title: "Test", folder: home.path, provider: "Claude", report: nil)
+        XCTAssertTrue(desk.sessions.reserve(item.key))
+        try desk.sessions.start(item, command: "exec /bin/cat", environment: env)
+        let process = try XCTUnwrap(item.terminal.terminal?.process)
+        let screen = try XCTUnwrap(NSScreen.main)
+
+        // Hold the serial history lane until the PTY exits. The first scan is
+        // queued before the marker. Only a fresh scan can finish after it.
+        let release = DispatchSemaphore(value: 0)
+        engine.perform(background: true, { _, _ in _ = release.wait(timeout: .now() + 5) }) { _ in }
+        desk.openTerminal(folder: home, screen: screen, destination: .running(item))
+        defer { desk.header.window?.close() }
+        var crossedMarker = false
+        let loaded = expectation(description: "Fresh report history")
+        engine.loadReportHistory { _ in
+            XCTAssertTrue(crossedMarker)
+            loaded.fulfill()
+        }
+        engine.perform(background: true, { _, _ in () }) { _ in crossedMarker = true }
+        desk.sessions.close(item)
+        XCTAssertNil(desk.displayedSession)
+        XCTAssertTrue(waitUntil { !desk.sessions.pending.contains(item.key) })
+        XCTAssertFalse(process.running)
+        release.signal()
+        wait(for: [loaded], timeout: 3)
+    }
+
     func testRealPTYRemainsInOneWindowThroughNavigationAndReopening() throws {
         _ = NSApplication.shared
         let fm = FileManager.default

@@ -50,6 +50,22 @@ struct Turn: Codable, Identifiable, Equatable {
     var hasBrief: Bool { format == .html || (format == .auto && !answer.sections.isEmpty) }
 }
 
+/// A submitted request that needs the native terminal. It has no Uni answer.
+/// The provider's transcript owns any image, just as it does for completed turns.
+struct WorkspaceRequest: Codable, Equatable {
+    let question: String
+    let context: String
+    let origin: String
+    var pending = true
+    // Absent on older snapshots and when the provider process already ended.
+    var live: Bool?
+
+    var label: String {
+        let text = question.isEmpty ? context : question
+        return text.singleLine.clipped(98)
+    }
+}
+
 struct Conversation: Codable, Identifiable, Equatable {
     var id = UUID()
     var turns: [Turn] = []
@@ -59,6 +75,7 @@ struct Conversation: Codable, Identifiable, Equatable {
     var provider: CCSCore.Provider?
     var sessionID: String?
     var directory: String?
+    var workspaceRequest: WorkspaceRequest?
     // A native session can stay in Asks until the user brings it into CCS.
     // Older saved sessions predate this flag and stay visible.
     var hiddenFromWorkspace: Bool?
@@ -77,7 +94,7 @@ struct Conversation: Codable, Identifiable, Equatable {
         retention == .quick && now.timeIntervalSince(updated) >= Double(max(1, days)) * 86_400
     }
     var title: String {
-        guard let first = turns.first else { return "New question" }
+        guard let first = turns.first else { return workspaceRequest?.label ?? "New question" }
         let topic = first.context.replacingOccurrences(of: "[Image supplied for this turn]", with: "").trimmed
         let question = first.quickAction == nil ? first.question.trimmed : ""
         let text = [question, topic, first.answer.summary].first { !$0.isEmpty } ?? "Untitled"

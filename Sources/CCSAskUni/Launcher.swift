@@ -52,6 +52,11 @@ public final class UniController: NSObject {
     }
 
     public var onOpen: (Session?, URL?) -> Bool = { _, _ in false }
+    package var onOpenAsk: (UUID) -> Bool = { _ in false }
+    package var workspaceHasFocus: (UUID) -> Bool = { _ in false }
+    package var onContinue: ((Session) -> Bool)?
+    package var onLiveContinue: ((Session) -> Bool)?
+    package var onContinuationAlert: ((UUID, String) -> Void)?
     public var ownsSession: (String) -> Bool = { _ in false }
     public var onStatus: (Int, Int, Int) -> Void = { _, _, _ in }
     public var onChange: () -> Void = {}
@@ -101,8 +106,12 @@ public final class UniController: NSObject {
         }
     }
     public func refreshTopics() { model.refreshTopics() }
+    package func runningAskID(for key: String) -> UUID? {
+        model.jobs.keys.first { model.inFlight[$0]?.key == key || model.conversations[$0]?.nativeKey == key }
+    }
+
     public func openRunningThread(for key: String) -> Bool {
-        guard let id = model.jobs.keys.first(where: { model.conversations[$0]?.nativeKey == key }) else { return false }
+        guard let id = runningAskID(for: key) else { return false }
         openThread(id)
         return true
     }
@@ -115,6 +124,21 @@ public final class UniController: NSObject {
         guard self.panel == nil else { return }
         self.panel = panel
         model.onOpen = { [weak self] in self?.onOpen($0, $1) ?? false }
+        model.onOpenAsk = { [weak self] in self?.onOpenAsk($0) ?? false }
+        model.workspaceHasFocus = { [weak self] in self?.workspaceHasFocus($0) ?? false }
+        model.onContinue = { [weak self] session in
+            guard let self else { return false }
+            return self.onContinue?(session) ?? self.onOpen(session, nil)
+        }
+        model.onLiveContinue = { [weak self] session in
+            guard let self else { return false }
+            return self.onLiveContinue?(session) ?? self.onOpen(session, nil)
+        }
+        // The Ask panel is nonactivating. The frontmost app can still be Chrome.
+        model.panelHasFocus = { [weak panel] in
+            guard let panel else { return false }
+            return panel.isVisible && panel.isKeyWindow && panel.attachedSheet == nil && panel.isOnActiveSpace
+        }
         model.ownsSession = { [weak self] in self?.ownsSession($0) ?? false }
         model.onPreferences = { [weak self] in self?.onSettings() }
         model.onChanged = { [weak self] in self?.onChange() }
@@ -155,7 +179,13 @@ public final class UniController: NSObject {
         registerAreaHotKey = false
         areaHotKey = nil
         panel = nil
-        for job in model.jobs.values { job.cancel() }
+        _ = cancelForTermination()
+    }
+
+    /// The local server can outlive CCS. Give confirmed Quit the same
+    /// opportunity to interrupt each running turn as the Stop button.
+    package func cancelForTermination() -> [Task<Void, Never>] {
+        model.cancelForTermination()
     }
 
     /// The picker owns window visibility. Never call onDismiss from this callback.
@@ -179,9 +209,14 @@ public final class UniController: NSObject {
 
     private func updateStatus() {
         let pending = Set(model.pending)
-        let added = pending.subtracting(lastPending)
+        let added = pending.subtracting(lastPending).filter { !model.workspaceHasFocus($0) }
         lastPending = pending
         onStatus(pending.count, model.unread.subtracting(pending).count, model.jobs.count)
+        if let id = added.intersection(model.pendingContinuations).first(where: { !model.isFocused($0) }),
+           let provider = model.conversations[id]?.provider, let onContinuationAlert {
+            onContinuationAlert(id, provider.title)
+            return
+        }
         let needsDecision = added.intersection(model.waitingIDs).contains {
             !model.isVisible || model.current != $0 || model.showingAccess
         }
@@ -250,6 +285,12 @@ public final class UniController: NSObject {
     }
 
     public func openThread(_ id: UUID, query: String = "", attaching: Bool = false) {
+        let fromSearch = !model.isVisible
+        if !attaching, model.conversations[id]?.workspaceRequest?.pending == true,
+           model.continueInWorkspace(id) {
+            if fromSearch { onDismiss() }
+            return
+        }
         didHide()
         model.openFromPalette(id, query: query, attaching: attaching)
         model.presented()
@@ -264,6 +305,17 @@ public final class UniController: NSObject {
     public func attention() {
         if let id = model.pending.first ?? model.unread.first ?? model.jobs.keys.first { openThread(id) }
         else { back() }
+    }
+
+    package func needsContinuation(_ id: UUID) -> Bool { model.pendingContinuations.contains(id) }
+
+    package func resumeFailed(sessionKey: String) {
+        model.resumeFailed(sessionKey: sessionKey)
+    }
+
+    package func continueAsk(_ id: UUID) {
+        guard needsContinuation(id) else { return }
+        openThread(id)
     }
 
     @objc public func area() { pickArea(append: false) }
@@ -322,9 +374,16 @@ public final class UniController: NSObject {
         guard !model.showingAccess else { return false }
         let enter = key == kVK_Return || key == kVK_ANSI_KeypadEnter
         if model.confirmingDelete { return enter }
+        if model.thread?.workspaceRequest != nil {
+            if enter && (flags.isEmpty || flags == [.command]) {
+                if !event.isARepeat { model.openInCCS() }
+                return true
+            }
+            return false
+        }
         if flags == [.command], enter {
-            guard !model.editing, model.thread != nil || model.interruptedSession != nil else { return false }
-            if model.canOpenInCCS { model.openInCCS() } else { NSSound.beep() }
+            guard !model.editing, model.canOpenInCCS else { return false }
+            if !event.isARepeat { model.openInCCS() }
             return true
         }
         if flags == [.command, .shift], key == kVK_ANSI_V, !model.busy && !model.editing {

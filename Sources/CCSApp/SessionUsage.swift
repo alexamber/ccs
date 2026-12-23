@@ -128,10 +128,11 @@ final class SessionFooter: NSView {
         if key != item.key {
             key = item.key; nextRead = .distantPast; measurement = SessionUsage()
         }
-        if let warning = item.notes.recoveryWarning {
+        let hint = item.showsAskContinuationHint ? "Ask paused · Review the last step. Type “continue” if needed." : nil
+        if let message = item.notes.recoveryWarning ?? hint {
             renderedUsage = nil
-            label.stringValue = warning
-            label.toolTip = warning
+            label.stringValue = message
+            label.toolTip = message
             return
         }
         let turns = record?.turns

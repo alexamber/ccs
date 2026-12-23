@@ -80,6 +80,16 @@ final class ReportDeskRegistry {
         desk.openTerminal(folder: FileManager.default.homeDirectoryForCurrentUser, screen: screen, scratch: true)
     }
 
+    @discardableResult
+    func openAsk(_ id: UUID, screen: NSScreen?) -> Bool {
+        guard !sessions.terminating, let screen = screen ?? NSScreen.main, let desk = terminalDesk() else { return false }
+        guard desk.openAsk(id, screen: screen) else {
+            if !desk.isOpen { desk.onClose?() }
+            return false
+        }
+        return true
+    }
+
     func openFromPicker(_ request: WorkspaceLaunch, screen: NSScreen?) {
         guard let screen = screen ?? NSScreen.main else { return }
         switch request {
@@ -98,11 +108,15 @@ final class ReportDeskRegistry {
         desk.openTerminal(folder: directory, screen: screen, destination: .launch(.new(start), attachHere: true))
     }
 
-    func openSession(_ session: Session, screen: NSScreen?, attachHere: Bool = false) -> Bool {
-        if focusEmbedded(sessionKey: session.key) { return true }
+    func openSession(_ session: Session, screen: NSScreen?, attachHere: Bool = false, continuingAsk: Bool = false) -> Bool {
+        if focusEmbedded(sessionKey: session.key) {
+            if continuingAsk && !attachHere { sessions.markAskContinuation(session.key) }
+            return true
+        }
+        if let id = sessions.runningAskID(session.key) { return openAsk(id, screen: screen) }
         guard let screen = screen ?? NSScreen.main, let desk = terminalDesk() else { return false }
         desk.openTerminal(folder: URL(fileURLWithPath: session.cwd, isDirectory: true), screen: screen,
-                          destination: .launch(.resume(session), attachHere: attachHere))
+                          destination: .launch(.resume(session), attachHere: attachHere), continuingAsk: continuingAsk)
         return true
     }
 
@@ -121,8 +135,8 @@ final class ReportDeskRegistry {
     }
 
     @discardableResult
-    func prepareForTermination(_ completion: @escaping () -> Void) -> Bool {
+    func prepareForTermination(asks: [Task<Void, Never>] = [], _ completion: @escaping () -> Void) -> Bool {
         if hasWorkspace { desk?.saveReadingPosition() }
-        return sessions.stopAll(completion: completion)
+        return sessions.stopAll(asks: asks, completion: completion)
     }
 }

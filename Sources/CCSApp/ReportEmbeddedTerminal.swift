@@ -356,14 +356,15 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         return TerminalTranscriptOverlay.recoverableLine(live)
     }
 
-    func prepareForInput(_ event: NSEvent) {
-        guard let terminal, terminal.window?.firstResponder === terminal else { return }
+    func prepareForInput(_ event: NSEvent) -> Bool {
+        guard let terminal, terminal.window?.firstResponder === terminal else { return false }
         timeline.cancelScroll()
         guard !event.modifierFlags.contains(.function),
               !event.modifierFlags.contains(.command) || event.charactersIgnoringModifiers == "v",
-              event.characters?.isEmpty == false else { return }
+              event.characters?.isEmpty == false else { return false }
         editedPrompt = ![36, 76, 53].contains(event.keyCode) && !event.modifierFlags.contains(.control)
         returnToInput(terminal)
+        return true
     }
 
     private func returnToInput(_ terminal: LocalProcessTerminalView) {

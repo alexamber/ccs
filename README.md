@@ -9,7 +9,7 @@ Review the attachment, add an instruction and press **Return** to send it.
 Continue the conversation in the palette or open it in the CCS workspace
 alongside your files.
 
-Read [what’s new in CCS 2.4](docs/release-notes-2.4.0.md).
+Read [what’s new in CCS 2.4](docs/release-notes-2.4.1.md).
 Choose **Check for Updates** in CCS to upgrade.
 
 ## Common uses
@@ -26,7 +26,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.4.0/CCS-2.4.0-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.4.1/CCS-2.4.1-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -165,9 +165,12 @@ Use **Shift-Return** for a new line and **Return** to send.
 
 Use **⇧⌘C** to copy the answer summary or **⌘O** to open a local HTML brief.
 Keep a temporary conversation before opening its brief. Type a follow-up to
-continue in Ask. **⌘Return** opens the full provider session in the workspace
-when one exists. While its terminal is open, continue there. For a local-only
-thread, **⌘Return** saves and opens a transcript for review.
+continue in Ask. While a request runs, choose **Open in workspace** (⌘Return)
+to see the same progress, answer questions, review approvals or stop the job
+in CCS. After it finishes, **⌘Return** opens the provider session or a local
+transcript. While its terminal is open, continue there. With the workspace Ask
+focused, **⌘W** hides a running request or clears a finished result from
+the active list. Find it again under **Asks**.
 
 Press **Esc** to close Ask. A running request continues in the background.
 Use **Back** or **⌘K** to return to the list. Search by a question,
@@ -196,7 +199,8 @@ in the background. Type a follow-up to resume the same provider and session.
 The instruction can adjust reasoning effort locally without a second model call.
 Selected messages and screenshots are reference material.
 
-- **All** includes native Asks even after you read them. Choose **Asks** or type **ask:** to search only Ask history. Asks stay out of the workspace sessions list until you promote them. **Open session** (⌘Return), **Add to workspace**, **Pin** or linking the conversation to a topic brings it into the workspace. Choose **History → Workspace** to show a session there immediately.
+- **All** includes native Asks even after you read them. Choose **Asks** or type **ask:** to search only Ask history.
+- **Auto** adds investigations, analyses and HTML requests to **Sessions** in the background. Other saved requests appear there when a tool runs or the provider asks for input. A simple edit stays in Asks. Choose **History → Workspace** to show the request in Sessions from the start. You can also open, pin or file a saved Ask later.
 - **Quick asks** include the Proofread, Translate (to English), Explain and Draft reply shortcuts with default settings. Investigate starts a session. You can also choose **Quick ask** explicitly. Quick asks skip native session history and keep text locally for seven days by default. A typed follow-up normally starts a session with the earlier text and sources. Reattach any needed images. Choose **Stay a quick ask** to keep the follow-up lightweight.
 - **Temporary** keeps the thread in memory. It skips Uni's archive and requests a nonpersistent provider run. Keep it explicitly to save it.
 
@@ -208,7 +212,11 @@ A native session starts in its own Ask directory. Configure and sign in to
 tools such as Slack, Jira or GitHub in the selected CLI. Project-specific
 connections may be absent. The provider can use available tools for research,
 browser work and actions. Codex starts in a read-only sandbox with approvals
-on request. Claude uses manual permission mode. **Settings → Ask → Tools**
+on request. Under **Settings → Ask → Tools**, Claude permissions default to
+**Auto**. For research, CCS allows specific Slack, Jira and GitHub read tools
+for that turn. This can include private channels you can access. CCS adds no
+write permissions. Choose **Manual** to use your existing Claude rules alone.
+Claude's explicit ask and deny rules still apply. The same settings pane
 controls whether sessions can use subagents.
 Scheduling requires a configured scheduling tool. Verify that a job was created
 before relying on it. Public web **Auto** lets the provider decide when to
@@ -217,10 +225,23 @@ network. Quick and Temporary requests use a separate restricted runner. Only
 that runner uses the optional list of approved Codex HTTPS reads.
 
 Uni shows provider progress updates, questions and permission requests in the
-popup. While the provider finishes, Uni can preview a validated answer. Only
-the finished answer goes into Ask history. **Allow once** answers the current request. The provider may already
-allow a tool without prompting. Ask for a draft when you only want text.
+popup. Uni keeps answer previews in memory. Ask history can include finished
+answers and links to requests continued in the workspace.
+**Allow once** answers the current request. The provider may already allow
+a tool without prompting. Ask for a draft when you only want text.
 If Uni is hidden, the menu bar and the palette flag requests awaiting input.
+
+If a form or verification step needs the full terminal, CCS flags the request
+and waits for you. Choose **Continue in Codex** or **Continue in Claude** in
+Ask or the notification, or find the request in **Asks** and press **Return**.
+You can also open the session from the workspace Ask view.
+
+When the local Codex server is running, the terminal can attach to the
+live turn. Answer the pending prompt there. Claude and standalone Codex
+restore the saved conversation. If the prompt expired, review the last step
+and type `continue` if needed. CCS keeps the selected provider and never
+resends the original request or approves an action during this switch.
+
 Press Esc to hide a request or **Stop** to cancel it. A stopped request may
 already have performed work. Check the session before repeating it.
 Hover over the usage line below an answer for response times and token
@@ -496,7 +517,7 @@ Choose **Settings → Sessions → Internal terminal → Background** to set a c
 
 The palette and the Option-Tab switcher both list Apple Terminal and embedded sessions. Selecting a verified Apple Terminal session focuses its tab. Selecting an embedded session raises its workspace, including after its window was closed. A saved conversation can resume directly in a terminal-only workspace.
 
-In the workspace session list (**⌘K**), **In Claude** means an interactive Claude Code session already owns the conversation. Selecting it switches to its terminal when CCS can verify the tab. To continue in CCS, run `/bg` in the original Claude Code prompt and select the session again. **Attach** opens a background session in CCS. A saved session resumes from history. See [Claude Code’s guide to background sessions](https://code.claude.com/docs/en/agent-view).
+In the workspace session list (**⌘K**), **In Claude** means an interactive Claude Code session already owns the conversation. Selecting it switches to its terminal when CCS can verify the tab. To continue in CCS, run `/bg` in the original Claude Code prompt and select the session again. **Attach** connects to a Claude background session. With that terminal focused, **⌘W** detaches. The background session stays available and a green dot means it is ready. To end the background session, use `/stop` in the attached Claude prompt. A saved session resumes from history. See [Claude Code’s guide to background sessions](https://code.claude.com/docs/en/agent-view).
 
 Cross-folder results include all session dates and respect the provider filter.
 From a session row, Left focuses Topics and Right focuses Files. In Topics, Up and Down immediately show the highlighted topic’s sessions and files. Right moves focus into the session list. When only files match, Down enters them and Return opens
@@ -715,7 +736,8 @@ under `CODEX_HOME` (normally `~/.codex`). The Claude metadata cache in
 `~/.cache/ccs/index-v1.json` contains titles, recaps, and prompt excerpts, with
 private file permissions. Delete it to rebuild the index. Browsing history
 uses local data. When you submit an [Ask](#ask-uni), CCS sends the question
-and attached context to the selected provider through its CLI.
+and attached context to the selected provider through Claude Code, the
+Codex CLI or its local app-server.
 
 ## Distribution
 

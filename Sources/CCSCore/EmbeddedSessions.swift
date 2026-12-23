@@ -67,10 +67,7 @@ extension SessionService {
             guard live.kind == "background" else {
                 throw CCSError.message("This conversation is open in Claude. Enter /bg there, then select it here to continue.")
             }
-            guard let jobID = live.id?.nonempty else {
-                throw CCSError.message("Claude hasn’t reported a background job ID yet. Select the conversation again in a moment.")
-            }
-            return "claude attach " + shellQuote(jobID)
+            return try claudeAttachCommand(live)
         }
         guard session.isSaved || session.isLive else {
             throw CCSError.message("Refresh the session list to check whether this conversation can resume.")

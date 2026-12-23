@@ -28,6 +28,10 @@ enum WebMode: String, Codable, CaseIterable {
     var label: String { rawValue.capitalized }
 }
 
+enum AskPermissions: String, Codable {
+    case auto, manual
+}
+
 struct UniPreferences: Codable, Equatable {
     var retention = Retention.auto
     var provider = UniProvider.follow
@@ -41,6 +45,13 @@ struct UniPreferences: Codable, Equatable {
     var workTools = ""
     var showUsage = true
     var alertOnFailure = true
+
+    // Older preferences have no permissions key. Keep all other choices intact.
+    private var permissionMode: AskPermissions?
+    var permissions: AskPermissions {
+        get { permissionMode ?? .auto }
+        set { permissionMode = newValue }
+    }
 
     private static let key = "AskUni.preferences.v1"
     static func load(_ defaults: UserDefaults) -> Self {
@@ -68,6 +79,7 @@ struct UniRequest {
     let environment: [String: String]
     let allowAgents: Bool
     let workTools: [String]
+    var automaticReads = false
     var interaction = AskInteraction()
 }
 
@@ -139,11 +151,13 @@ struct UniPlan {
             }
         }
         automaticWeb = mode == .auto && !fromSelection && retention == .saved
-        if let thread, thread.retention == .saved {
-            asksOnly = thread.asksOnly
-        } else {
-            asksOnly = retention == .saved && requested != .saved
-        }
+        // Visibility is independent of permission grants. Start investigations
+        // in Sessions, and let actual tool activity reveal an ambiguous Ask.
+        let alreadyVisible = thread?.retention == .saved && thread?.asksOnly == false
+        let promote = research || inferred == .analysis || draft.format == .html || web ||
+            (!editingScope && (investigation || draft.quickAction == "Investigate" ||
+                has(#"\b(schedule|remind|check (?:the )?pr|browse|automate)\b"#)))
+        asksOnly = retention == .saved && requested != .saved && !alreadyVisible && !promote
         let selected = draft.effort ?? p.effort
         if let override = draft.effort, override != .auto { effort = override }
         else if has(#"\b(max(?:imum)? (?:effort|reasoning)|deepest reasoning)\b"#) { effort = .max }

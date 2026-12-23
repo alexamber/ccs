@@ -9,6 +9,16 @@ public struct LiveSession: Decodable, Equatable {
     public var kind: String?
     public var pid: Int?
     public var startedAt: Double?
+
+    // The background job ID and the transcript's session ID are different.
+    // A display name can identify multiple jobs.
+    var attachmentJobID: String? {
+        guard kind == "background", let id, !id.isEmpty, !id.hasPrefix("-"),
+              !id.contains(where: \.isWhitespace), !id.contains("\0") else { return nil }
+        return id
+    }
+
+    package var isAttachable: Bool { attachmentJobID != nil }
 }
 
 public struct Session: Codable, Identifiable, Equatable {

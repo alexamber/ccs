@@ -39,6 +39,9 @@ final class Workspace {
     var enabledProviders = [UniProvider.claude, .codex]
     var preferred = UniProvider.codex
     var onOpen: (Session?, URL?) -> Bool = { _, _ in false }
+    var onContinue: ((Session) -> Bool)?
+    var onLiveContinue: ((Session) -> Bool)?
+    var panelHasFocus: () -> Bool = { true }
     var onPreferences: () -> Void = {}
     var ownsSession: (String) -> Bool = { _ in false }
     var onChanged: () -> Void = {}
@@ -76,29 +79,38 @@ final class Workspace {
     var retention: Retention { plan.retention }
     var webChoice: WebMode { draft.webChoice ?? (draft.web ? .on : preferences.web) }
     var effort: Effort { draft.effort ?? preferences.effort }
-    var canOpenInCCS: Bool { (thread != nil || interruptedSession != nil) && !busy }
-    private var inFlight = [UUID: Session]()
+    var runs = [UUID: WorkspaceAsk]()
+    var viewedAsk: UUID?
+    var workspaceHasFocus: (UUID) -> Bool = { _ in false }
+    var onOpenAsk: (UUID) -> Bool = { _ in false }
+    var canOpenInCCS: Bool {
+        if busy { return runs[current] != nil && runs[current]?.retention != .temporary }
+        return thread != nil || interruptedSession != nil
+    }
+    private(set) var inFlight = [UUID: Session]()
     var interruptedSession: Session? { busy ? nil : inFlight[current] }
-    private var previews = [UUID: AskPreview]()
+    private(set) var previews = [UUID: AskPreview]()
     var currentPreview: AskPreview? { previews[current] }
-    private var progress = [UUID: String]()
+    private(set) var progress = [UUID: String]()
     var currentProgress: String? { progress[current] }
-    private var questions = [UUID: PendingAsk]()
-    var waitingIDs: Set<UUID> { Set(questions.keys) }
+    private(set) var questions = [UUID: PendingAsk]()
+    private(set) var pendingContinuations = Set<UUID>()
+    var waitingIDs: Set<UUID> { Set(questions.keys).union(pendingContinuations) }
     var prompt: AskPrompt? { questions[current]?.prompt }
     private(set) var suggestion: SessionTopic?
     var pending: [UUID] {
-        Array(questions.keys) + warnings.keys.filter {
-            questions[$0] == nil && (drafts[$0]?.ready == true || conversations[$0] != nil)
+        let waiting = waitingIDs
+        return Array(waiting) + warnings.keys.filter {
+            !waiting.contains($0) && (drafts[$0]?.ready == true || conversations[$0] != nil)
         }
     }
     func openSettings() { onPreferences() }
 
     private(set) var conversations: [UUID: Conversation] = [:] { didSet { cachedPlan = nil } }
-    private var drafts: [UUID: Draft] = [:] { didSet { cachedPlan = nil } }
+    private(set) var drafts: [UUID: Draft] = [:] { didSet { cachedPlan = nil } }
     private var draftDates: [UUID: Date] = [:]
     private(set) var jobs: [UUID: Task<Void, Never>] = [:]
-    private var warnings: [UUID: String] = [:]
+    private(set) var warnings: [UUID: String] = [:]
     private(set) var unread: Set<UUID> = []
     private(set) var pendingPromotions: Set<UUID> = []
     private(set) var current = UUID() { didSet { cachedPlan = nil } }
@@ -144,7 +156,10 @@ final class Workspace {
         do {
             var skipped = false
             let all = try archive.load { _ in skipped = true }
-            for thread in all { conversations[thread.id] = thread }
+            for thread in all {
+                conversations[thread.id] = thread
+                if thread.workspaceRequest?.pending == true { pendingContinuations.insert(thread.id) }
+            }
             expire()
             if skipped { startupMessage = "Some saved threads could not be read." }
         } catch {
@@ -168,6 +183,10 @@ final class Workspace {
     var panelHeight: CGFloat {
         if showingAccess { return 292 }
         if editing { return 430 }
+        if let thread, thread.workspaceRequest != nil {
+            if !busy && !thread.turns.isEmpty { return 494 }
+            return warning == nil ? 186 : 208
+        }
         if let prompt {
             let text = (prompt.title + "\n" + prompt.detail) as NSString
             let rect = text.boundingRect(with: NSSize(width: 480, height: 500),
@@ -268,7 +287,7 @@ final class Workspace {
     }
 
     func attach(_ text: String, image: Data? = nil, origin: String) {
-        guard !busy else { return }
+        guard !busy, thread?.workspaceRequest == nil else { return }
         if draft.image != nil && image != nil {
             banner("One image per question. Remove the current capture or start a new question.")
             return
@@ -323,7 +342,7 @@ final class Workspace {
 
     func canAttach(to target: UUID) -> Bool {
         draft.hasCapture && !busy && thread == nil && target != current &&
-            conversations[target] != nil && jobs[target] == nil &&
+            conversations[target] != nil && conversations[target]?.workspaceRequest == nil && jobs[target] == nil &&
             conversations[target]?.nativeKey.map(ownsSession) != true &&
             !(draft.image != nil && drafts[target]?.image != nil)
     }
@@ -368,15 +387,19 @@ final class Workspace {
         onStatus(); onChanged()
     }
 
-    private func interaction(for id: UUID, provider: CCSCore.Provider, directory: URL) -> AskInteraction {
+    private func interaction(for id: UUID, provider: CCSCore.Provider, directory: URL, durable: Bool) -> AskInteraction {
         AskInteraction(onStart: { [weak self] nativeID in
-            guard let self, self.jobs[id] != nil, !Task.isCancelled,
-                  UUID(uuidString: nativeID) != nil else { return }
+            guard durable, let self, self.jobs[id] != nil, !Task.isCancelled,
+                  let uuid = UUID(uuidString: nativeID), self.inFlight[id] == nil else { return }
+            if let expected = self.conversations[id]?.sessionID, UUID(uuidString: expected) != uuid { return }
             self.inFlight[id] = Session(id: nativeID, cwd: directory.path, mtime: Date().timeIntervalSince1970,
                                         title: self.drafts[id]?.label ?? "Ask Uni", provider: provider)
+            self.onStatus()
+            self.onChanged()
         }, onProgress: { [weak self] label in
             guard let self, self.jobs[id] != nil, !Task.isCancelled else { return }
             self.progress[id] = label.singleLine.clipped(90)
+            if durable { self.revealRun(id) }
         }, onPreview: { [weak self] preview in
             guard let self, self.jobs[id] != nil, !Task.isCancelled else { return }
             self.previews[id] = preview
@@ -385,6 +408,7 @@ final class Workspace {
             return await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     guard !Task.isCancelled else { continuation.resume(returning: nil); return }
+                    if durable { self.revealRun(id) }
                     self.questions[id] = PendingAsk(prompt, continuation)
                     if self.current == id { self.onResize() }
                     self.onStatus(); self.onChanged()
@@ -398,6 +422,98 @@ final class Workspace {
     private func failed(_ id: UUID, error: Error) {
         warnings[id] = error.localizedDescription
         finish(id)
+    }
+
+    func isFocused(_ id: UUID) -> Bool {
+        id == current && isVisible && !showingAccess && !editing && !confirmingDelete && panelHasFocus()
+    }
+
+    /// Once the provider accepts the turn, Return must never resubmit its original
+    /// instructions. Keep a searchable link even if CCS quits before the user returns.
+    private func handoff(_ id: UUID, session: Session, input: Draft, live: Bool = false) {
+        revealRun(id)
+        var item = conversations[id] ?? Conversation(id: id)
+        item.provider = session.provider
+        item.sessionID = session.id
+        item.directory = session.cwd
+        item.kind = .saved
+        item.hiddenFromWorkspace = runs[id]?.visible != true
+        item.updated = Date()
+        item.workspaceRequest = WorkspaceRequest(question: input.question.trimmed, context: input.requestContext,
+                                                 origin: input.origin, live: live ? true : nil)
+        conversations[id] = item
+        drafts[id] = nil
+        draftDates[id] = nil
+        inFlight[id] = nil
+        do { try archive.save(item) }
+        catch { warnings[id] = "Couldn’t save this request in Ask history. " + error.localizedDescription }
+
+        // The user may be typing in a different window. Offer the exact
+        // terminal on Return without activating it or replaying the request.
+        jobs[id] = nil
+        progress[id] = nil
+        previews[id] = nil
+        pendingContinuations.insert(id)
+        if id == current && isVisible { onResize() }
+        onStatus()
+        onChanged()
+    }
+
+    /// Resume the provider record, never replay a tool call or send terminal input.
+    @discardableResult
+    func continueInWorkspace(_ id: UUID) -> Bool {
+        guard jobs[id] == nil, var item = conversations[id], let request = item.workspaceRequest,
+              let provider = item.provider, let nativeID = item.sessionID, UUID(uuidString: nativeID) != nil
+        else { return false }
+        do {
+            let directory = try archive.prepareSession(id, asksOnly: false)
+            let session = Session(id: nativeID, cwd: directory.path, mtime: item.updated.timeIntervalSince1970,
+                                  title: item.title, turns: item.turns.count, provider: provider)
+            let resume = request.live == true && provider == .codex ? onLiveContinue : onContinue
+            let opened = request.pending ? (resume?(session) ?? onOpen(session, nil)) : onOpen(session, nil)
+            guard opened else {
+                if item.asksOnly { _ = try archive.prepareSession(id, asksOnly: true) }
+                warnings[id] = "CCS couldn’t open the workspace. Press Return to try again."
+                return false
+            }
+            item.hiddenFromWorkspace = false
+            item.workspaceRequest?.pending = false
+            conversations[id] = item
+            pendingContinuations.remove(id)
+            warnings[id] = nil
+            unread.remove(id)
+            pendingPromotions.remove(id)
+            do { try archive.save(item) }
+            catch { startupMessage = "Couldn’t update Ask history. " + error.localizedDescription }
+            runs[id] = nil
+            if current == id && isVisible { close() }
+            onStatus()
+            onChanged()
+            return true
+        } catch {
+            warnings[id] = "Couldn’t prepare this session. " + error.localizedDescription
+            return false
+        }
+    }
+
+    /// Opening a desk is synchronous, but its terminal can still fail to start.
+    /// Keep a retry in Asks without raising another window over the workspace.
+    func resumeFailed(sessionKey: String) {
+        guard var item = conversations.values.first(where: { $0.nativeKey == sessionKey }),
+              item.workspaceRequest?.pending == false, !ownsSession(sessionKey) else { return }
+        item.workspaceRequest?.pending = true
+        conversations[item.id] = item
+        pendingContinuations.insert(item.id)
+        do { try archive.save(item) }
+        catch { startupMessage = "Couldn’t update Ask history. " + error.localizedDescription }
+        onStatus()
+        onChanged()
+    }
+
+    func acknowledgeWorkspace(_ id: UUID) {
+        guard workspaceHasFocus(id) else { return }
+        pendingPromotions.remove(id)
+        if unread.remove(id) != nil { onStatus(); onChanged() }
     }
 
     /// Only acknowledge an answer when its thread is on screen. A background
@@ -418,26 +534,48 @@ final class Workspace {
         if id == current && isVisible && !showingAccess && !editing {
             acknowledgeCurrent()
             focus(); onResize()
+        } else if workspaceHasFocus(id) {
+            unread.remove(id)
+            pendingPromotions.remove(id)
         } else { unread.insert(id) }
+        if runs[id]?.visible != true { runs[id] = nil }
         onStatus()
         onChanged()
     }
 
-    func cancel() {
-        jobs.removeValue(forKey: current)?.cancel()
-        if let prompt { resolvePrompt(prompt.id, thread: current, answer: nil) }
-        progress[current] = nil
-        previews[current] = nil
+    func cancelForTermination() -> [Task<Void, Never>] {
+        let active = Array(jobs.values)
+        jobs.removeAll()
+        for job in active { job.cancel() }
+        let pending = questions
+        questions.removeAll()
+        for question in pending.values { question.finish(nil) }
+        return active
+    }
+
+    func cancel() { cancel(current) }
+
+    func cancel(_ id: UUID) {
+        guard let job = jobs.removeValue(forKey: id) else { return }
+        job.cancel()
+        runs[id]?.stopped = true
+        questions.removeValue(forKey: id)?.finish(nil)
+        progress[id] = nil
+        previews[id] = nil
+        if runs[id]?.visible != true { runs[id] = nil }
+        if id == current { focus(); onResize() }
         onChanged()
-        focus(); onResize(); onStatus()
+        onStatus()
     }
 
     private func discardMemory(_ id: UUID) {
         drafts[id] = nil; draftDates[id] = nil; warnings[id] = nil
         unread.remove(id)
+        pendingContinuations.remove(id)
         pendingPromotions.remove(id)
         inFlight[id] = nil
         conversations[id] = nil
+        runs[id] = nil
         onStatus()
     }
 
@@ -510,7 +648,7 @@ extension Workspace {
         }
     }
 
-    @discardableResult private func retain(_ source: Conversation, pin: Bool? = nil) -> Bool {
+    @discardableResult func retain(_ source: Conversation, pin: Bool? = nil) -> Bool {
         var item = source
         item.kind = .saved
         item.hiddenFromWorkspace = false
@@ -522,7 +660,10 @@ extension Workspace {
             onChanged(); onResize()
             if defaults != nil { refreshTopics() }
             return true
-        } catch { banner("Couldn’t save conversation. " + error.localizedDescription); return false }
+        } catch {
+            reportOpenFailure(item.id, message: "Couldn’t save conversation. " + error.localizedDescription)
+            return false
+        }
     }
 
     func keep() {
@@ -538,27 +679,58 @@ extension Workspace {
 
     func openInCCS() {
         guard canOpenInCCS else { return }
-        if let interruptedSession, interruptedSession.key != thread?.nativeKey {
-            do {
-                _ = try archive.prepareSession(current, asksOnly: false)
-                if onOpen(interruptedSession, nil) { close() } else { banner("Couldn’t open the CCS workspace.") }
-            } catch { banner(error.localizedDescription) }
-            return
+        if busy {
+            guard revealRun(current, explicit: true) else { return }
+            if onOpenAsk(current) { close() }
+            else { toast("Workspace unavailable. Try again.") }
+        } else {
+            _ = openSession(current)
         }
-        guard let item = thread else { return }
-        if (item.retention != .saved || item.asksOnly) && !retain(item) { return }
+    }
+
+    func reportOpenFailure(_ id: UUID, message: String) {
+        warnings[id] = message
+        if id == current { onResize() }
+        onStatus(); onChanged()
+    }
+
+    /// This can originate in the desk while Uni is showing a different draft.
+    @discardableResult func openSession(_ id: UUID) -> Bool {
+        guard jobs[id] == nil else { return false }
+        let source = conversations[id]
+        if source?.workspaceRequest != nil {
+            if continueInWorkspace(id) { return true }
+            if current == id { onResize() }
+            onStatus()
+            return false
+        }
         do {
             let opened: Bool
-            if let id = item.sessionID, let provider = item.provider, let path = item.directory {
-                let session = Session(id: id, cwd: path, mtime: item.updated.timeIntervalSince1970, title: item.title,
-                                      turns: item.turns.count, provider: provider)
-                opened = onOpen(session, nil)
-            } else {
-                // Quick and legacy chats have no native ID. Show their transcript for review.
-                opened = onOpen(nil, try archive.handoff(item))
+            if let interrupted = inFlight[id], interrupted.key != source?.nativeKey {
+                _ = try archive.prepareSession(id, asksOnly: false)
+                opened = onOpen(interrupted, nil)
+            } else if let item = source {
+                if (item.retention != .saved || item.asksOnly) && !retain(item) { return false }
+                if let native = item.sessionID, let provider = item.provider, let path = item.directory {
+                    let session = Session(id: native, cwd: path, mtime: item.updated.timeIntervalSince1970, title: item.title,
+                                          turns: item.turns.count, provider: provider)
+                    opened = onOpen(session, nil)
+                } else {
+                    opened = onOpen(nil, try archive.handoff(item))
+                }
+            } else { return false }
+            guard opened else {
+                reportOpenFailure(id, message: "Couldn’t open the CCS workspace.")
+                return false
             }
-            if opened { close() } else { banner("Couldn’t open the CCS workspace.") }
-        } catch { banner(error.localizedDescription) }
+            runs[id] = nil
+            if id == current && isVisible { close() }
+            onStatus()
+            return true
+        } catch {
+            reportOpenFailure(id, message: error.localizedDescription)
+            return false
+        }
     }
 
     func refreshTopics() {
@@ -635,6 +807,7 @@ extension Workspace {
     }
 
     func submit() {
+        if thread?.workspaceRequest != nil { openInCCS(); return }
         guard !busy, draft.ready else { return }
         if topicSave != nil { toast("Finishing topic save…"); return }
         let id = current, input = draft
@@ -650,8 +823,13 @@ extension Workspace {
             banner("Continue in the open workspace session."); return
         }
         let storage = archive, env = environment, call = native, test = respond
+        // A cancelled or failed attempt may have left a manual recovery link.
+        // Only a verified start from this attempt may trigger an automatic handoff.
+        inFlight[id] = nil
         warnings[id] = nil; copied = nil; notice = nil; editing = false; matchTurn = nil
-        draftDates[id] = Date()
+        let started = Date()
+        draftDates[id] = started
+        runs[id] = WorkspaceAsk(id: id, draft: input, previous: previous, provider: engine, plan: plan, now: started)
         jobs[id] = Task { [weak self] in
             let durable = plan.retention == .saved
             var scratch: URL?
@@ -667,7 +845,7 @@ extension Workspace {
                 } else {
                     let url: URL
                     if durable {
-                        url = try storage.prepareSession(id, asksOnly: plan.asksOnly)
+                        url = try storage.prepareSession(id, asksOnly: self?.runs[id]?.visible != true)
                         directory = url.path
                     } else {
                         url = FileManager.default.temporaryDirectory.appendingPathComponent("AskUni-" + UUID().uuidString)
@@ -676,13 +854,14 @@ extension Workspace {
                         scratch = url
                     }
                     let reads = policy.workTools.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty }
-                    guard let bridge = self?.interaction(for: id, provider: engine, directory: url) else { return }
+                    guard let bridge = self?.interaction(for: id, provider: engine, directory: url, durable: durable) else { return }
                     let request = UniRequest(turns: previous?.sessionID == nil ? previous?.turns ?? [] : [],
                         question: input.question.trimmed, context: input.requestContext, image: input.image, web: plan.web || plan.automaticWeb,
                         format: input.format, provider: engine, effort: plan.effort.rawValue, durable: durable,
                         sessionID: previous?.sessionID, directory: url, environment: env,
                         allowAgents: policy.allowAgents && durable,
                         workTools: !durable && engine == .codex && plan.research ? reads : [],
+                        automaticReads: engine == .claude && durable && plan.research && policy.permissions == .auto,
                         interaction: bridge)
                     result = try await call(request)
                     if let expected = previous?.sessionID, result.sessionID != expected {
@@ -699,8 +878,9 @@ extension Workspace {
                 item.turns.append(turn)
                 item.updated = turn.date
                 item.provider = engine
-                item.kind = plan.retention
-                item.hiddenFromWorkspace = plan.asksOnly
+                let visible = self.runs[id]?.visible == true
+                item.kind = visible ? .saved : plan.retention
+                item.hiddenFromWorkspace = durable && !visible
                 self.inFlight[id] = nil
                 if durable { item.sessionID = result.sessionID; item.directory = directory }
                 self.conversations[id] = item
@@ -716,15 +896,29 @@ extension Workspace {
                             _ = try UniTopics.save(.conversation, thread: linked, turn: turn, topic: topic, finding: "", environment: env)
                         }.value
                     }
+                    // Stop may have cancelled this turn while the topic was
+                    // being linked. A follow-up can already own this UUID.
+                    guard !Task.isCancelled else { return }
                     if promoted { self.pendingPromotions.insert(id) }
-                } catch { self.warnings[id] = "Couldn’t finish saving this conversation. " + error.localizedDescription }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self.warnings[id] = "Couldn’t finish saving this conversation. " + error.localizedDescription
+                }
                 if self.current == id && durable && self.defaults != nil { self.refreshTopics() }
                 self.finish(id)
                 if durable, engine == .codex, let session = item.sessionID, self.defaults != nil, policy.showUsage {
                     self.updateCosts(id, session: session, turn: turn.id, environment: env)
                 }
             } catch {
-                if !Task.isCancelled { self?.failed(id, error: error) }
+                guard !Task.isCancelled, let self else { return }
+                if durable, error is CodexAskSession.LiveInteraction, let session = self.inFlight[id], engine == .codex {
+                    self.handoff(id, session: session, input: input, live: true)
+                } else if durable, let failure = error as? Provider.Failure, let session = self.inFlight[id],
+                          failure == .interaction || failure == .unsupportedRequest {
+                    self.handoff(id, session: session, input: input)
+                } else {
+                    self.failed(id, error: error)
+                }
             }
         }
         onResize(); onStatus()

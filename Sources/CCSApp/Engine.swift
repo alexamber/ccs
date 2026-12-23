@@ -31,6 +31,7 @@ final class Engine {
     private var originRequest: DispatchWorkItem?
     private var historySessions = [Session]()
     private var historyCompletions = [Bool: [(Result<HistorySnapshot, Error>) -> Void]]()
+    private var rescanReportHistory = false
     private let makeService: ([String: String]) -> SessionService
     private let bootstrap = DispatchQueue(label: "io.github.alexamber.ccs.environment")
     private var environment = [String: String]()
@@ -48,13 +49,18 @@ final class Engine {
 
     /// Report sessions attach through the provider. Viewing files should
     /// never require enumerating another application's tabs.
-    func loadReportHistory(completion: @escaping (Result<HistorySnapshot, Error>) -> Void) {
+    func loadReportHistory(afterClientExit: Bool = false, completion: @escaping (Result<HistorySnapshot, Error>) -> Void) {
+        if afterClientExit && historyCompletions[false] != nil { rescanReportHistory = true }
         loadHistory(includingTerminals: false, completion: completion)
     }
 
     private func loadHistory(includingTerminals: Bool, completion: @escaping (Result<HistorySnapshot, Error>) -> Void) {
         historyCompletions[includingTerminals, default: []].append(completion)
         guard historyCompletions[includingTerminals]?.count == 1 else { return }
+        scanHistory(includingTerminals: includingTerminals)
+    }
+
+    private func scanHistory(includingTerminals: Bool) {
         perform(background: true, { service, env in
             let enabled = Settings.load().resolvingProviders(environment: env).enabledProviders
             let sessions = try service.collect(days: 0, provider: .all, enabledProviders: enabled)
@@ -64,6 +70,13 @@ final class Engine {
                                    terminalTargets: context.map { Dictionary(uniqueKeysWithValues: $0.targets.map { ($0.key, $0) }) },
                                    terminalInventoryComplete: context?.isComplete == true, topicCatalog: try? service.topicLibrary.load())
         }) { result in
+            // A scan started before a PTY exited can still list it as live.
+            // Keep all waiters together and discard that snapshot.
+            if !includingTerminals && self.rescanReportHistory {
+                self.rescanReportHistory = false
+                self.scanHistory(includingTerminals: false)
+                return
+            }
             let callbacks = self.historyCompletions.removeValue(forKey: includingTerminals) ?? []
             let merged = result.map { history -> HistorySnapshot in
                 guard includingTerminals else { return history }

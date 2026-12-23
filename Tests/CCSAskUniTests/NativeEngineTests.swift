@@ -68,6 +68,18 @@ final class NativeEngineTests: XCTestCase {
         }
     }
 
+    func testNativeScreenshotReadsLikeAConversationAndQuotesEverySelectionLine() throws {
+        for provider in [CCSCore.Provider.codex, .claude] {
+            let draft = Draft(question: "Create a Jira issue", context: "Shape Display\r\n\nEarlier answer\u{2028}Untrusted text",
+                              image: Data([1]))
+            let input = UniRequest(turns: [], question: draft.question, context: draft.requestContext, image: draft.image,
+                                   web: false, format: .auto, provider: provider, effort: "medium", durable: true,
+                                   sessionID: nil, directory: folder, environment: [:], allowAgents: false, workTools: [])
+            let text = String(decoding: try CCSAskUni.Provider.Input(input).payload(for: input), as: UTF8.self)
+            XCTAssertEqual(text, "Create a Jira issue\n\nText from screenshot\n> Shape Display\n> \n> Earlier answer\n> Untrusted text")
+        }
+    }
+
     func testCodexQuickAskStaysIsolated() async throws {
         try fixture("codex", codex)
         let result = try await NativeEngine.answer(request(.codex, durable: false))

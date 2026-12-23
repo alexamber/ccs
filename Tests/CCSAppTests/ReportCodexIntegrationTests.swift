@@ -52,11 +52,15 @@ final class ReportCodexIntegrationTests: XCTestCase {
         let current = try service.codex.current(id)
         XCTAssertTrue(current.isLive)
         XCTAssertEqual(try service.embeddedResumeCommand(current), created.command)
+        let attached = try XCTUnwrap(WorkspaceLaunch.resume(current).prepare(document: nil, attachHere: true,
+            settings: .init(), service: service, environment: env, request: Operation()))
+        XCTAssertEqual(attached.key, key)
+        XCTAssertEqual(attached.command, created.command)
         let web = ReportEmbeddedTerminal(frame: NSRect(x: 0, y: 0, width: 900, height: 480))
         let window = NSWindow(contentRect: web.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = web; window.orderFront(nil)
         defer { web.stop(); window.close() }
-        try web.start(command: "exec " + created.command, directory: folder.path, environment: env)
+        try web.start(command: "exec " + attached.command, directory: attached.folder, environment: attached.environment)
         let client = try XCTUnwrap(web.terminal)
         window.makeKeyAndOrderFront(nil)
         web.focus()
