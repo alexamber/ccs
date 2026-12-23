@@ -41,21 +41,23 @@ final class WorkspaceTests: XCTestCase {
     @MainActor func testThreadRestartSearchFollowUpAndDelete() async throws {
         let first = Workspace(archive: archive) { previous, question, context, image, web, format in
             XCTAssertTrue(previous.isEmpty)
-            XCTAssertTrue(web)
+            XCTAssertFalse(web)
+            XCTAssertEqual(question, "Summarize this")
             XCTAssertEqual(image, Data([3]))
             return Answer(summary: "Stay at ten percent.", sections: [SectionText(heading: "Criterion", body: "Wait thirty minutes.")])
         }
         first.newQuestion(context: "MOB-214 @ noon", origin: "Test", image: Data([3]))
-        first.draft.web = true
+        first.draft.question = "Summarize this"
+        first.draft.webChoice = .off
         first.submit()
         await first.jobs[first.current]?.value
-        XCTAssertFalse(first.draft.web)
+        XCTAssertNil(first.draft.webChoice)
         XCTAssertNil(first.draft.image)
         let id = first.current
         let restored = Workspace(archive: archive) { previous, question, _, image, web, _ in
             XCTAssertEqual(previous.count, 1)
             XCTAssertEqual(previous.first?.answer.summary, "Stay at ten percent.")
-            XCTAssertEqual(question, "Until when?")
+            XCTAssertEqual(question, "Make it shorter")
             XCTAssertNil(image)
             XCTAssertFalse(web)
             return Answer(summary: "At least until 12:30.")
@@ -65,7 +67,7 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(firstResult.id, id)
         restored.openFromPalette(firstResult.id, query: query)
         XCTAssertEqual(restored.current, id)
-        restored.draft.question = "Until when?"
+        restored.draft.question = "Make it shorter"
         restored.submit()
         await restored.jobs[id]?.value
         let conversation = try XCTUnwrap(archive.load().first)
@@ -83,13 +85,18 @@ final class WorkspaceTests: XCTestCase {
             return Answer(summary: question + " answered")
         }
         w.isVisible = true
-        w.draft.question = "One"; let one = w.current; w.submit()
-        w.newQuestion(); w.draft.question = "Two"; let two = w.current; w.submit()
+        w.draft.question = "Proofread"
+        let one = w.current
+        w.submit()
+        w.newQuestion()
+        w.draft.question = "Translate"
+        let two = w.current
+        w.submit()
         w.cancel()
         XCTAssertFalse(w.busy)
         await w.jobs[one]?.value
         XCTAssertEqual(w.current, two)
-        XCTAssertEqual(w.draft.question, "Two")
+        XCTAssertEqual(w.draft.question, "Translate")
         XCTAssertTrue(w.unread.contains(one))
         let rows = w.historyEntries("", providers: [.codex], topic: nil)
         XCTAssertEqual(rows.count, 2)
@@ -97,16 +104,18 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(rows.filter(\.draft).map(\.id), [two])
         w.openFromPalette(one)
         XCTAssertTrue(w.unread.isEmpty)
-        XCTAssertEqual(w.thread?.turns.first?.answer.summary, "One answered")
+        XCTAssertEqual(w.thread?.turns.first?.answer.summary, "Proofread answered")
         XCTAssertEqual(try archive.load().count, 1)
     }
 
     @MainActor func testRetryKeepsContext() async {
         let w = Workspace(archive: archive) { _, _, _, _, _, _ in throw Provider.Failure.network }
         w.newQuestion(context: "Selected text", origin: "Notes")
+        w.draft.question = "Fix grammar"
         w.submit()
         await w.jobs[w.current]?.value
-        XCTAssertNotNil(w.warning)
+        XCTAssertEqual(w.warning, Provider.Failure.network.localizedDescription)
+        XCTAssertEqual(w.draft.question, "Fix grammar")
         XCTAssertEqual(w.draft.context, "Selected text")
         XCTAssertNil(w.thread)
         XCTAssertTrue(w.draft.ready)
@@ -140,13 +149,15 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertFalse(w.showingAccess)
         w.newQuestion(context: "Are we good to ramp at noon? Timeouts at 2.4% vs a 1% limit.", origin: "Slack")
         try await snapshot("suggest")
-        w.draft.question = "What should we do about Android?"
+        w.draft.question = "Summarize this selection"
         w.setAccessVisible(true)
         w.setAccessVisible(false)
-        XCTAssertEqual(w.draft.question, "What should we do about Android?")
+        XCTAssertEqual(w.draft.question, "Summarize this selection")
         try await snapshot("selection")
         w.submit()
         await w.jobs[w.current]?.value
+        XCTAssertEqual(w.thread?.retention, .quick)
+        XCTAssertTrue(w.isVisible)
         try await snapshot("answer")
         w.newQuestion()
         w.draft.question = "Another draft"
@@ -159,7 +170,7 @@ final class WorkspaceTests: XCTestCase {
 extension WorkspaceTests {
     @MainActor func testAttachingSelectionPreservesWebOffFromEitherDraft() async throws {
         let w = Workspace(archive: archive) { _, _, _, _, _, _ in Answer(summary: "Draft") }
-        w.draft.question = "Start a thread"
+        w.draft.question = "Proofread"
         let target = w.current
         w.submit()
         await w.jobs[target]?.value
@@ -180,7 +191,7 @@ extension WorkspaceTests {
     @MainActor func testSelectionCanJoinOldThreadWithoutSubmitting() async throws {
         let w = Workspace(archive: archive) { _, _, _, _, _, _ in Answer(summary: "Pilot delayed.") }
         w.newQuestion(context: "Support coverage is limited", origin: "Slack")
-        w.quick("Explain", prompt: "Explain the selection.")
+        w.quick("Summarize", prompt: "Summarize this selection in a few sentences.")
         let original = w.current
         await w.jobs[original]?.value
         XCTAssertEqual(w.thread?.title, "Support coverage is limited")
@@ -218,20 +229,20 @@ extension WorkspaceTests {
         host.layoutSubtreeIfNeeded()
         let input = try XCTUnwrap(editor(host))
         XCTAssertTrue(panel.makeFirstResponder(input))
-        input.insertText("First question", replacementRange: NSRange(location: 0, length: 0))
-        XCTAssertEqual(w.draft.question, "First question")
+        input.insertText("Fix typos", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(w.draft.question, "Fix typos")
         let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "\r",
             charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
         input.keyDown(with: enter)
         await w.jobs[w.current]?.value
-        XCTAssertEqual(w.thread?.turns.first?.answer.summary, "Understood First question")
+        XCTAssertEqual(w.thread?.turns.first?.answer.summary, "Understood Fix typos")
         w.newQuestion()
         let found = try XCTUnwrap(w.historyEntries("Understood", providers: [.codex], topic: nil).first)
-        XCTAssertEqual(found.snippet, "Understood First question")
+        XCTAssertEqual(found.snippet, "Understood Fix typos")
         w.openFromPalette(found.id, query: "Understood")
         XCTAssertEqual(w.matchTurn, w.thread?.turns.first?.id)
-        XCTAssertEqual(w.thread?.title, "First question")
+        XCTAssertEqual(w.thread?.title, "Fix typos")
         panel.orderOut(nil)
     }
 }

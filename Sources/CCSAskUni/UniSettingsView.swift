@@ -19,10 +19,10 @@ struct UniSettingsView: View {
                 Picker("Reasoning effort", selection: $model.preferences.effort) {
                     ForEach(Effort.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                Picker("History", selection: $model.preferences.retention) {
-                    ForEach(Retention.allCases, id: \.self) { Text($0.label).tag($0) }
+                Picker("Destination", selection: $model.preferences.retention) {
+                    ForEach(Retention.destinations, id: \.self) { Text($0.label).tag($0) }
                 }
-                Text("Auto shows investigations and tool use in Sessions. Simple edits stay in Asks. Workspace shows every new session. Temporary skips saved history.")
+                Text("Auto keeps short edits, translations and summaries in Ask. Everything else starts a workspace session. Temporary skips saved history.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("History and topics") {
@@ -31,31 +31,19 @@ struct UniSettingsView: View {
                         Text(number == 1 ? "1 day" : "\(number) days").tag(number)
                     }
                 }
-                Toggle("Start a session for typed Quick ask follow-ups", isOn: $model.preferences.autoPromote)
                 Toggle("Expand Quick asks by default", isOn: $model.preferences.showQuickInCCS)
                 Toggle("Suggest related topics", isOn: $model.preferences.suggestTopics)
                 Text("Search includes quick asks until they expire. Keep or pin an ask to save it. Only items you choose go into a topic.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Tools") {
-                Picker("Claude permissions", selection: $model.preferences.permissions) {
-                    Text("Auto").tag(AskPermissions.auto)
-                    Text("Manual").tag(AskPermissions.manual)
-                }
-                Text(model.preferences.permissions == .auto
-                     ? "For research, CCS preapproves specific Slack, Jira and GitHub read tools in Claude for that request only. Claude can still require approval."
-                     : "CCS adds no permissions to Claude. Tools you’ve already allowed in Claude can run without a prompt.")
-                    .font(.caption).foregroundStyle(.secondary)
+            Section("Web and permissions") {
                 Picker("Public web", selection: $model.preferences.web) {
                     ForEach(WebMode.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                Toggle("Allow subagents in sessions", isOn: $model.preferences.allowAgents)
-                Text("Codex sessions follow Codex permissions.").font(.caption).foregroundStyle(.secondary)
-                WorkTools(tools: $model.preferences.workTools)
-                Text("Public searches can send terms outside the provider. Turning web off still sends submitted material to the selected model.")
+                Text("Public searches can send terms outside the provider. Off asks the provider to avoid web searches. Workspace sessions use the provider’s usual tools and permissions.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Results") {
+            Section("Ask results") {
                 Toggle("Show time, tokens and available cost estimates", isOn: $model.preferences.showUsage)
                 Toggle("Alert me if a request fails", isOn: $model.preferences.alertOnFailure)
             }
@@ -101,49 +89,5 @@ struct UniSettingsView: View {
             }
             else { model.preferences.quickDays = number }
         })
-    }
-}
-
-/// Keep grants separate from partial text as the user types.
-private struct WorkTools: View {
-    @Binding var tools: String
-    @State private var draft = ""
-
-    private var validation: String? {
-        let names = draft.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty }
-        if names.count > 64 || Set(names.compactMap { $0.split(separator: ".").first }).count > 8 {
-            return "Choose up to 64 tools across up to eight servers."
-        }
-        if !names.allSatisfy(NativeWorkTools.accepts) {
-            return "Use exact server.tool names with get, search, list, read or fetch."
-        }
-        return nil
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("Codex reads for Quick and Temporary asks").fontWeight(.medium)
-            Text("List exact read tools from trusted HTTPS MCP servers configured in Codex. Separate server.tool names with commas. Leave blank for no work tools.")
-                .font(.caption).foregroundStyle(.secondary)
-            TextField("github.get_issue, slack.search_messages", text: $draft, axis: .vertical)
-                .textFieldStyle(.roundedBorder).lineLimit(1...4)
-                .accessibilityLabel("Approved Codex work tools")
-            if draft != tools {
-                if let validation {
-                    Text(validation).font(.caption).foregroundStyle(.orange)
-                }
-                HStack {
-                    Spacer()
-                    Button("Revert") { draft = tools }
-                    Button("Apply") {
-                        draft = draft.trimmed
-                        tools = draft
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(validation != nil)
-                }
-            }
-        }
-        .onAppear { draft = tools }
     }
 }

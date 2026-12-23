@@ -17,7 +17,13 @@ session and keeps it through full-screen transitions. Opening the session
 chooser keeps the active terminal mounted without tearing down the render loop.
 Apple/AppleTerminalView.swift exposes the selected columns of a single
 absolute row so the prompt marker can yield to selection without reading
-the selected transcript.
+the selected transcript. Its `normalRowsText` method and the corresponding
+method in Apple/TerminalRenderOwner.swift let the timeline copy just the
+unwrapped rows that begin with prompt or reply markers, in short batches.
+The parser increments `terminalOutputRevision` before the next redraw so
+a fast return to the timeline can check whether cached rows are current.
+`sendWheelEvents` encodes a vertical wheel event in the active terminal
+protocol and sends a bounded group of reports in one write for folded Codex.
 
 Keep those changes separate when importing a new
 upstream snapshot. Regenerate the build information and terminfo table from

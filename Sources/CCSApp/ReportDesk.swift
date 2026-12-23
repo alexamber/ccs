@@ -54,11 +54,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private var filing = false
     var onTopicChange: ((Session, TopicCatalog) -> Void)?
     var onAskResumeFailure: ((String) -> Void)?
-    var workspaceAsks: () -> [Session] = { [] }
-    var askID: (String) -> UUID? = { _ in nil }
-    var makeAskView: (UUID) -> NSView? = { _ in nil }
-    var onAskFocused: (() -> Void)?
-    var onAskClosed: ((UUID) -> Void)?
     var onSaveSettings: ((Settings) throws -> Void)?
     var onProviderSetup: (() -> Void)? {
         didSet { picker.onProviderSetup = onProviderSetup }
@@ -88,12 +83,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private var temporaryPreview: Bool { previewSession != nil }
     private var keyMonitor: Any?
     private var active: ReportRunningSession?
-    // A selected Ask owns a view, never a second terminal or provider process.
-    // Its Ask UUID survives the transition from a provisional to a native key.
-    private var activeAsk: (id: UUID, record: Session, view: NSView)?
-    private var sessionView: NSView? { active?.terminal ?? activeAsk?.view }
-    private var sessionKey: String? { active?.key ?? activeAsk?.record.key }
-    private var sessionTitle: String? { active?.title ?? activeAsk?.record.terminalTitle }
     private var showingPicker: Bool { sidebar.hasChooser }
     private var origins = [URL: String]()
     private var folder: URL?
@@ -231,12 +220,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     var onClose: (() -> Void)?
     var isOpen: Bool { folder != nil }
     var displayedSession: ReportRunningSession? { sidebar.showsTerminal ? active : nil }
-    var displayedAskID: UUID? { sidebar.showsTerminal ? activeAsk?.id : nil }
-    var focusedAskID: UUID? {
-        guard NSApp.isActive, window.isKeyWindow, window.isVisible, !window.isMiniaturized,
-              window.isOnActiveSpace, window.attachedSheet == nil else { return nil }
-        return displayedAskID
-    }
     var focusedSession: ReportRunningSession? {
         NSApp.isActive && window.isMainWindow && window.isOnActiveSpace && !window.isMiniaturized ? displayedSession : nil
     }
@@ -317,7 +300,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         picker.onCancel = { [weak self] in
             guard let self, !self.selecting else { return }
             if self.sidebar.showsTerminal || self.artifactVisible { self.toggleChooser() }
-            else if self.sessionView != nil { self.toggleTerminal() }
+            else if self.active != nil { self.toggleTerminal() }
             else { self.window.performClose(nil) }
         }
         documentPreview.onLocalLink = { [weak self] url in
@@ -578,12 +561,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     @objc func reopenLastSession() {
         guard !selecting, isOpen else { return }
-        let enabled = picker.filters.settings.enabledProviders
-        if let ref = sessions.history?.recentlyClosed.first(where: { enabled.contains($0.provider) }),
-           let id = sessions.runningAskID(ref.key) {
-            selectAsk(id)
-            return
-        }
         let revision = generation
         let queued = sessions.reopenLast(engine: engine, settings: picker.filters.settings) { [weak self, weak previous = active] item in
             guard let self, self.isOpen, self.generation == revision, !self.selecting,
@@ -683,38 +660,11 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     enum TerminalDestination {
         case chooser
         case running(ReportRunningSession, restoring: Bool = false)
-        case ask(UUID, Session, NSView)
         case launch(WorkspaceLaunch, attachHere: Bool)
-    }
-
-    @discardableResult
-    func openAsk(_ id: UUID, screen: NSScreen) -> Bool {
-        guard !sessions.terminating, !selecting, window.attachedSheet == nil,
-              let record = workspaceAsks().first(where: { askID($0.key) == id }),
-              sessions.session(record.key) == nil, !sessions.pending.contains(record.key) else { return false }
-        if activeAsk?.id == id {
-            if !sidebar.showsTerminal { toggleTerminal() }
-            else if showingPicker && !keepSessionsOpen { toggleChooser() }
-            bringForward()
-            focusVisiblePane()
-            return true
-        }
-        guard let view = makeAskView(id) else { return false }
-        // The Ask's private archive directory must not become the default
-        // working directory or a topic for an unrelated new session.
-        openTerminal(folder: FileManager.default.homeDirectoryForCurrentUser, screen: screen,
-                     destination: .ask(id, record, view), scratch: true)
-        return true
     }
 
     func openTerminal(folder directory: URL, screen: NSScreen, destination: TerminalDestination = .chooser,
                       showFirstArtifact: Bool = false, scratch: Bool = false, continuingAsk: Bool = false) {
-        // Check before changing folders or detaching the current surface.
-        // A provider can publish a running Ask while its history row is open.
-        if case .launch(.resume(let record), _) = destination, let id = sessions.runningAskID(record.key) {
-            if !openAsk(id, screen: screen), isOpen { picker.showError("Open the running request from Asks.") }
-            return
-        }
         if case .launch(.new, _) = destination, selecting { bringForward(); return }
         if !isOpen { window.setFrame(screen.visibleFrame.insetBy(dx: 12, dy: 12), display: false) }
         rememberVisit()
@@ -722,7 +672,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         // Keep the terminal host mounted through a direct replacement. A
         // chooser or a confirmation sheet really does need its own layout.
         switch destination {
-        case .running, .ask: releaseSession(replacing: true)
+        case .running: releaseSession(replacing: true)
         case .launch(let action, _): releaseSession(replacing: action.session?.isLarge != true)
         case .chooser: releaseSession()
         }
@@ -733,25 +683,11 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         pendingTopicSession = nil
         reloadTopics()
         candidates = []; origins = [:]
-        // A live Ask can replace a terminal while the Sessions list stays
-        // open. Reuse its history snapshot until the refresh completes.
-        if case .ask = destination {
-            if showingPicker { picker.useAllSessionsScope() }
-        } else { history = nil }
+        history = nil
         resetDocument()
         window.title = directory.lastPathComponent
         lastHistoryRead = Date()
         switch destination {
-        case .ask(let id, let record, let view):
-            activeAsk = (id, record, view)
-            window.title = record.terminalTitle
-            install(view)
-            populateTopics()
-            updateChoices()
-            if showingPicker { loadHistory() }
-            bringForward()
-            focusVisiblePane()
-            sessions.changed()
         case .running(let item, let restoring):
             bringForward()
             let prior = record(for: item)?.topic.flatMap { workspaceHistory.entry(in: $0.folder) }
@@ -918,7 +854,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private func setArtifactVisible(_ visible: Bool) {
         let hadFocus = containsFocus(artifactPane)
         divider.setReportVisible(visible)
-        window.title = visible ? (document?.lastPathComponent ?? "Workspace") : (sessionTitle ?? (scratch ? "Workspace" : folder?.lastPathComponent ?? "Workspace"))
+        window.title = visible ? (document?.lastPathComponent ?? "Workspace") : (active?.title ?? (scratch ? "Workspace" : folder?.lastPathComponent ?? "Workspace"))
         if visible {
             lastPane = .artifact
             web?.refreshIfChanged()
@@ -949,7 +885,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         // In reading-only mode, give the space back to the existing
         // terminal or to Sessions. Never leave an empty workspace.
         if artifactVisible && !showingPicker && !sidebar.showsTerminal {
-            if sessionView != nil { toggleTerminal() }
+            if active != nil { toggleTerminal() }
             else { openSessions(keepOpen: false) }
         }
         if !temporaryPreview { selectDocument(document) }
@@ -1423,7 +1359,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         search.search(prioritized + history.sessions.filter { $0.cwd != folder }, delay: 0)
     }
 
-    private func install(_ terminal: NSView, reveal: Bool = true) {
+    private func install(_ terminal: ReportEmbeddedTerminal, reveal: Bool = true) {
         reviewPopover?.close()
         let list = showingPicker && (keepSessionsOpen || (!reveal && !artifactVisible))
         sidebar.show(terminal: terminal, chooser: list ? picker.view : nil, terminalVisible: reveal)
@@ -1438,7 +1374,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         picker.useDefaultScope(hasTopic: !global && scopeTopic != nil)
         if !showingPicker { keepSessionsOpen = keepOpen }
         active?.terminal.timeline.hide()
-        sidebar.show(terminal: sessionView, chooser: picker.view, terminalVisible: sidebar.showsTerminal)
+        sidebar.show(terminal: active?.terminal, chooser: picker.view, terminalVisible: sidebar.showsTerminal)
         documentPreview.reader?.updateCommentButton()
         refreshMarkers()
         populateTopics()
@@ -1452,7 +1388,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     /// Only route the global picker shortcut into the workspace that owns
     /// keyboard focus. Other apps and Spaces keep the standalone launcher.
     func presentSessionPicker(repeatedHotkey: Bool) -> Bool {
-        guard sessionView != nil, window.isKeyWindow, window.isVisible, !window.isMiniaturized,
+        guard active != nil, window.isKeyWindow, window.isVisible, !window.isMiniaturized,
               window.isOnActiveSpace, window.attachedSheet == nil,
               reviewPopover?.isShown != true, topicPopover?.isShown != true else { return false }
         guard !selecting else { return true }
@@ -1476,10 +1412,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if let item = displayedSession {
             lastPane = .terminal
             item.terminal.focus()
-        } else if sidebar.showsTerminal, let ask = activeAsk {
-            lastPane = .terminal
-            if !containsFocus(ask.view), !window.makeFirstResponder(ask.view) { window.makeFirstResponder(nil) }
-            if focusedAskID != nil { onAskFocused?() }
         } else if showingPicker {
             picker.focus()
         } else if artifactVisible {
@@ -1507,7 +1439,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         guard pane != .sidebar else { return nil }
         if selecting { return "Opening a session…" }
         if pane == .document { return document == nil ? "Choose an artifact to preview" : nil }
-        if pane == .terminal && sessionView == nil { return "Choose a session to show its terminal" }
+        if pane == .terminal && active == nil { return "Choose a session to show its terminal" }
         if paneVisible(pane) && !WorkspacePane.allCases.contains(where: {
             $0 != pane && $0 != .sidebar && paneVisible($0)
         }) { return "Show another pane before hiding " + pane.title }
@@ -1518,26 +1450,26 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         let status = active.map { item in
             ReportSessionPicker.Status(status: item.metadata?.status ?? "unknown", finished: sessions.finished.contains(item.key),
                                        hasDraft: item.hasDraft)
-        } ?? activeAsk.map { ReportSessionPicker.Status(status: $0.record.status, finished: false) }
+        }
         header.previewToggle.isEnabled = !selecting
-        header.updateSession(title: sessionTitle, status: status, open: showingPicker,
+        header.updateSession(title: active?.title, status: status, open: showingPicker,
                              starting: selecting, canHide: disabledReason(.sessions) == nil)
     }
 
     @objc func toggleTerminal() {
-        guard disabledReason(.terminal) == nil, let sessionView else { return }
+        guard disabledReason(.terminal) == nil, let active else { return }
         let reveal = !sidebar.showsTerminal
-        let moveFocus = reveal || containsFocus(sessionView) || containsFocus(footer)
+        let moveFocus = reveal || containsFocus(active.terminal) || containsFocus(footer)
         if !reveal {
-            active?.terminal.timeline.hide()
+            active.terminal.timeline.hide()
             reviewPopover?.close()
         }
-        sidebar.show(terminal: sessionView, chooser: showingPicker ? picker.view : nil, terminalVisible: reveal)
+        sidebar.show(terminal: active.terminal, chooser: showingPicker ? picker.view : nil, terminalVisible: reveal)
         documentPreview.reader?.updateCommentButton()
         refreshMarkers()
         populateTopics()
         updateChoices()
-        if reveal, let active {
+        if reveal {
             sessions.history?.focused(active.key)
             active.terminal.timeline.refresh()
         }
@@ -1558,7 +1490,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         let moveFocus = picker.hasFocus || window.firstResponder === window
         keepSessionsOpen = false
         stopSearches()
-        sidebar.show(terminal: sessionView, terminalVisible: sidebar.showsTerminal)
+        sidebar.show(terminal: active?.terminal, terminalVisible: sidebar.showsTerminal)
         updateChoices()
         if moveFocus { focusVisiblePane() }
     }
@@ -1614,12 +1546,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
 
     private func updateChoices() {
         guard let folder = folder?.path else { return }
-        let asks = showingPicker || activeAsk != nil ? workspaceAsks() : []
-        if let ask = activeAsk,
-           let current = asks.first(where: { $0.key == ask.record.key }) ?? asks.first(where: { askID($0.key) == ask.id }) {
-            activeAsk?.record = current
-            if !artifactVisible, window.title != current.terminalTitle { window.title = current.terminalTitle }
-        }
         updateSessionButton()
         updateFooter()
         guard showingPicker else { return }
@@ -1629,7 +1555,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         let originKey = document.flatMap { origins[$0] }
         let path = document?.path
         let choices = (history ?? .empty).choices(folder: folder, topic: topic, allSessions: picker.allSessions,
-            remembered: remembered, origin: originKey, active: sessionKey,
+            remembered: remembered, origin: originKey, active: active?.key,
             embeddedKeys: Set(sessions.running.map(\.key)), externalKeys: sessions.externalKeys) { session in
             path.flatMap { search.reference(for: session, path: $0, name: nil) }
         }
@@ -1645,17 +1571,11 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             picker.allSessions || choices.relatedKeys.contains(item.key) || item.report.map(candidates.contains) == true ||
                 (topic == nil ? item.folder == folder : picker.embeddedMetadata[item.key]?.topic == topic)
         }.map { ($0.key, $0.title, picker.embeddedMetadata[$0.key]?.cwd ?? $0.folder, $0.provider, $0.owner != nil && $0.owner !== self) }
-        let visibleAsks = asks.compactMap { ask -> Session? in
-            let record = catalog?.applying(to: ask) ?? ask
-            guard picker.allSessions || choices.relatedKeys.contains(record.key) ||
-                    (topic == nil ? record.cwd == folder : record.topic == topic) else { return nil }
-            return record
-        }
         picker.finished = sessions.finished
         picker.installedProviders = history?.installedProviders
-        picker.update(open: choices.open, saved: choices.saved, active: sessionKey, remembered: remembered,
+        picker.update(open: choices.open, saved: choices.saved, active: active?.key, remembered: remembered,
                       searching: history == nil || search.searching, selecting: selecting, warning: warning, embedded: embedded,
-                      asks: visibleAsks, drafts: sessions.draftKeys, fileActions: choices.fileActions)
+                      drafts: sessions.draftKeys, fileActions: choices.fileActions)
     }
 
     func choose(_ key: String) {
@@ -1664,7 +1584,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             display(item, related: !picker.allSessions)
             return
         }
-        if let id = askID(key) { selectAsk(id); return }
         if key == "new" {
             launch(.new(.newSession(in: workspaceTopic, provider: newProvider)))
         } else if let session = history?.session(for: key) {
@@ -1676,13 +1595,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             picker.showError("That session ended. Choose another session.")
             loadHistory()
         }
-    }
-
-    private func selectAsk(_ id: UUID) {
-        if let screen = window.screen ?? NSScreen.main, openAsk(id, screen: screen) { return }
-        if sessionView == nil { sidebar.removeTerminal() }
-        if !showingPicker { showChooser(); loadHistory() }
-        picker.showError("This Ask is unavailable. Choose it again from Asks.")
     }
 
     private func select(_ action: WorkspaceLaunch, attachHere: Bool, continuingAsk: Bool = false) {
@@ -1706,7 +1618,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         pendingLaunch.request.cancel()
         sessions.cancel(pendingLaunch.key)
         self.pendingLaunch = nil
-        if sessionView == nil { sidebar.removeTerminal() }
+        if active == nil { sidebar.removeTerminal() }
         if returnToChooser {
             if !showingPicker { showChooser(); loadHistory() }
             else { updateChoices(); picker.focus() }
@@ -1714,10 +1626,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     }
 
     private func launch(_ action: WorkspaceLaunch, attachHere: Bool = true, direct: Bool = false, continuingAsk: Bool = false) {
-        if let key = action.session?.key, let id = sessions.runningAskID(key) {
-            selectAsk(id)
-            return
-        }
         cancelOutput()
         let document: URL?
         switch action {
@@ -1739,7 +1647,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         }
         let key = action.session?.key ?? "report:" + UUID().uuidString
         guard sessions.reserve(key) else {
-            if sessionView == nil { sidebar.removeTerminal() }
+            if active == nil { sidebar.removeTerminal() }
             if !showingPicker { showChooser(); loadHistory() }
             picker.showError("This conversation is already opening.")
             return
@@ -1771,17 +1679,10 @@ final class ReportDesk: NSObject, NSWindowDelegate {
             // slow provider check is returning. Only its request can commit.
             guard let self, !sessions.terminating, self.pendingLaunch?.request === request else { return }
             self.pendingLaunch = nil
-            // A follow-up may have started while the provider checked
-            // availability. Never start another writer for the same turn.
-            if action.session != nil, let id = sessions.runningAskID(key) {
-                sessions.cancel(key)
-                self.selectAsk(id)
-                return
-            }
             defer { sessions.cancel(key) }
             do {
                 guard let launch = try result.get() else {
-                    if self.sessionView == nil { self.sidebar.removeTerminal() }
+                    if self.active == nil { self.sidebar.removeTerminal() }
                     if !self.showingPicker { self.showChooser(focus: false) }
                     self.loadHistory(); self.updateChoices(); return
                 }
@@ -1799,7 +1700,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
                              related: action.session != nil && !direct && !self.picker.allSessions,
                              startingNew: action.session == nil)
             } catch {
-                if self.sessionView == nil { self.sidebar.removeTerminal() }
+                if self.active == nil { self.sidebar.removeTerminal() }
                 if !self.showingPicker { self.showChooser() }
                 if self.history == nil { self.loadHistory() }
                 self.updateChoices()
@@ -2029,7 +1930,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         case sessions = "Hide Sessions"
         case terminal = "End Session"
         case detach = "Detach from Claude"
-        case ask = "Hide Ask"
         case workspace = "Close Workspace"
     }
 
@@ -2038,7 +1938,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         if !browser.isHidden && browser.hasFocus { return .sidebar }
         if showingPicker && picker.hasFocus && disabledReason(.sessions) == nil { return .sessions }
         if artifactVisible && containsFocus(artifactPane) && disabledReason(.document) == nil { return .document }
-        if displayedAskID != nil { return .ask }
         if let item = displayedSession, containsFocus(item.terminal) { return item.attachesToClaude ? .detach : .terminal }
         return .workspace
     }
@@ -2049,13 +1948,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         case .sidebar: dismissBrowser()
         case .document: toggleArtifact()
         case .sessions: toggleChooser()
-        case .ask:
-            guard let id = displayedAskID else { return }
-            releaseSession()
-            onAskClosed?(id)
-            if !showingPicker { showChooser(global: true) }
-            else { updateChoices(); picker.focus() }
-            loadHistory()
         case .workspace: window.performClose(nil)
         case .terminal, .detach:
             guard let item = displayedSession else { return }
@@ -2091,10 +1983,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         browser.inspectionTitle = nil
         browser.resetNavigation()
         reviewPopover?.close(); reviewPopover = nil
-        if activeAsk != nil {
-            activeAsk = nil
-            if !replacing { sidebar.removeTerminal() }
-        }
         if let active {
             if let place = currentPlace, active.report == place.document { sessionHistory.remember(place, for: active) }
             // The replacement is installed in one layout pass so the list
@@ -2186,7 +2074,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         updateRefresh()
         guard isOpen else { return }
         focusPrompt()
-        if focusedAskID != nil { onAskFocused?() }
         if let item = displayedSession { sessions.history?.focused(item.key) }
         if Date().timeIntervalSince(lastHistoryRead) > 15 {
             reloadTopics()
@@ -2230,8 +2117,7 @@ extension ReportDesk: NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if let pane = WorkspacePane.allCases.first(where: { $0.action == item.action }) {
-            let title = pane == .terminal && activeAsk != nil ? "Ask" : pane.title
-            item.title = (paneVisible(pane) ? "Hide " : "Show ") + title
+            item.title = (paneVisible(pane) ? "Hide " : "Show ") + pane.title
             return isOpen && disabledReason(pane) == nil
         }
         switch item.action {

@@ -176,41 +176,32 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(uni.model.draft.question, "Draft a reply to this new ticket")
     }
 
-    @MainActor func testInteractiveAsksStayInPlaceUntilReturnInAskOrSearch() async throws {
+    @MainActor func testWorkspaceAskClosesImmediatelyAndHistoryOpensTheSameSession() async throws {
         let (popup, uni, _) = try fixture()
         defer { popup.hide(restoreFocus: false); uni.stop() }
-        let model = uni.model
-        let ids = [UUID().uuidString, UUID().uuidString]
-        var calls = 0, opened = [String](), notices = [UUID]()
-        model.native = { request in
-            let id = ids[calls]
-            calls += 1
-            await request.interaction.started(id)
-            throw CCSAskUni.Provider.Failure.interaction
+        var started = [Session](), opened = [String]()
+        uni.startSession = { ask in
+            let session = Session(id: UUID().uuidString, cwd: ask.directory.path, title: ask.title, provider: ask.provider)
+            started.append(session)
+            return session
         }
-        uni.onContinue = { opened.append($0.id); return true }
-        uni.onContinuationAlert = { id, _ in notices.append(id) }
-        uni.compose("Investigate onboarding", selection: "One", submit: true)
-        await model.jobs[model.current]?.value
+        uni.onOpen = { session, _ in
+            guard let session else { return false }
+            opened.append(session.key)
+            return true
+        }
+        uni.compose("Find action items in Slack from the last 3 days", selection: "Dragonfruit", submit: true)
+        XCTAssertFalse(popup.panel.isVisible)
+        await uni.model.jobs[uni.model.current]?.value
+        XCTAssertEqual(started.count, 1)
         XCTAssertTrue(opened.isEmpty)
-        XCTAssertTrue(popup.panel.isVisible)
-        XCTAssertTrue(notices.isEmpty)
-        try key(36, "\r", popup)
-        XCTAssertEqual(opened, [ids[0]])
-        XCTAssertFalse(popup.panel.isVisible)
-        uni.compose("Check the dragonfruit issue", selection: "Two", submit: true)
-        let second = model.current
-        try key(53, "\u{1b}", popup)
-        await model.jobs[second]?.value
-        XCTAssertEqual(notices, [second])
-        XCTAssertFalse(popup.panel.isVisible)
         popup.show()
         popup.updateQuery("ask: dragonfruit")
         try key(36, "\r", popup)
-        XCTAssertEqual(opened, ids)
+        XCTAssertEqual(opened, started.map(\.key))
         XCTAssertFalse(popup.panel.isVisible)
-        XCTAssertTrue(model.pending.isEmpty)
-        XCTAssertEqual(calls, 2)
+        XCTAssertTrue(uni.model.pending.isEmpty)
+        XCTAssertEqual(started.count, 1)
     }
 
     @MainActor func testEscapeClosesAskAndAnswerWithoutShowingSearch() throws {
@@ -268,18 +259,46 @@ final class PaletteTests: XCTestCase {
         popup.apply(settings)
         var launches = [WorkspaceLaunch]()
         popup.onOpenWorkspace = { action, _ in launches.append(action) }
-        popup.invokeShortcut()
+        popup.invokeShortcut(at: 10)
         XCTAssertTrue(popup.panel.isVisible)
         XCTAssertFalse(popup.panel.contentView === uni.content)
         XCTAssertTrue(launches.isEmpty)
         popup.openTopic(try TopicLibrary(environment: ["HOME": dir.path]).create("Atlas"))
-        popup.invokeShortcut()
+        popup.invokeShortcut(at: 10.05)
         XCTAssertEqual(launches, [.new(.dated(.codex))])
         XCTAssertFalse(popup.isPresentingPalette)
-        popup.invokeShortcut()
-        popup.invokeShortcut()
+        popup.invokeShortcut(at: 11)
+        popup.invokeShortcut(at: 11.05)
         XCTAssertEqual(launches, [.new(.dated(.codex)), .new(.dated(.codex))])
         XCTAssertTrue(uni.model.jobs.isEmpty)
+    }
+
+    @MainActor func testDatedSessionNeedsTwoQuickSearchPressesEvenAcrossPanelTransitions() throws {
+        let (popup, uni, _) = try fixture()
+        defer { popup.hide(restoreFocus: false); uni.stop() }
+        var launches = [WorkspaceLaunch]()
+        popup.onOpenWorkspace = { action, _ in launches.append(action) }
+
+        popup.invokeShortcut(from: .current, at: 10)
+        popup.invokeShortcut(from: .current, at: 10 + NSEvent.doubleClickInterval + 1)
+        XCTAssertFalse(popup.panel.isVisible)
+        XCTAssertTrue(launches.isEmpty)
+
+        popup.invokeShortcut(from: .current, at: 20)
+        popup.invokeAsk()
+        popup.invokeShortcut(from: .current, at: 20.05)
+        XCTAssertTrue(popup.panel.isVisible)
+        XCTAssertTrue(launches.isEmpty)
+        popup.dismissFromOutside()
+        popup.invokeShortcut(from: .current, at: 20.1)
+        XCTAssertTrue(popup.panel.isVisible)
+        XCTAssertTrue(launches.isEmpty)
+
+        popup.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: popup.panel))
+        XCTAssertFalse(popup.panel.isVisible)
+        popup.invokeShortcut(from: .current, at: 20.15)
+        XCTAssertEqual(launches, [.new(.dated(popup.settings.newProvider))])
+        XCTAssertFalse(popup.panel.isVisible)
     }
 
     @MainActor func testAskReadsFocusedTerminalBeforeChangingWindowsAndUserCanMoveSelection() async throws {
@@ -680,15 +699,15 @@ final class PaletteTests: XCTestCase {
         XCTAssertEqual(rows.compactMap(\.artifact).count, paths.count)
     }
 
-    @MainActor func testReadNativeAskStaysInAllAndAsksWithoutPromotingToWorkspace() async throws {
+    @MainActor func testSimpleEditStaysInAllAndAsksWithoutStartingATerminal() async throws {
         let (popup, uni, _) = try fixture()
         defer { popup.hide(restoreFocus: false); uni.stop() }
         let table = NSTableView()
         popup.show()
         let count = popup.numberOfRows(in: table)
         uni.model.native = { request in
-            XCTAssertTrue(request.durable)
-            return UniResponse(answer: Answer(summary: "Unique traceability result"), sessionID: UUID().uuidString,
+            XCTAssertFalse(request.durable)
+            return UniResponse(answer: Answer(summary: "Unique traceability result"), sessionID: nil,
                                usage: UniUsage(milliseconds: 3))
         }
         uni.compose("fix typos")
@@ -696,22 +715,22 @@ final class PaletteTests: XCTestCase {
         uni.model.submit()
         await uni.model.jobs[id]?.value
         try key(40, "k", popup, flags: .command)
-        XCTAssertEqual(popup.numberOfRows(in: table), count + 1)
-        popup.selectScope(.chats)
         XCTAssertEqual(popup.numberOfRows(in: table), count)
+        popup.selectScope(.chats)
+        XCTAssertEqual(popup.numberOfRows(in: table), count + 1)
         popup.selectScope(.asks)
         XCTAssertEqual(popup.numberOfRows(in: table), 4)
         popup.selectScope(.all)
-        XCTAssertEqual(popup.numberOfRows(in: table), count + 1)
+        XCTAssertEqual(popup.numberOfRows(in: table), count)
         popup.hide(restoreFocus: false)
         popup.show()
-        XCTAssertEqual(popup.numberOfRows(in: table), count + 1)
+        XCTAssertEqual(popup.numberOfRows(in: table), count)
         popup.selectScope(.all)
         popup.updateQuery("traceability")
         XCTAssertEqual(popup.numberOfRows(in: table), 2)
         try key(36, "\r", popup)
         XCTAssertEqual(uni.model.current, id)
-        XCTAssertTrue(uni.model.thread?.asksOnly == true)
+        XCTAssertEqual(uni.model.thread?.retention, .quick)
     }
 
     @MainActor func testAsksIncludesQuickAndSavedOnceAndSearchesOnlyAskHistory() async throws {

@@ -15,11 +15,10 @@ public struct PaletteEntry: Identifiable, Equatable {
     public let unread: Bool
     public let failed: Bool
     public let draft: Bool
-    public let promoted: Bool
 
     public init(id: UUID, title: String, snippet: String, date: Date, provider: CCSCore.Provider? = nil,
                 nativeKey: String? = nil, asksOnly: Bool = false, quick: Bool = false, pinned: Bool = false, running: Bool = false,
-                unread: Bool = false, failed: Bool = false, draft: Bool = false, promoted: Bool = false) {
+                unread: Bool = false, failed: Bool = false, draft: Bool = false) {
         self.id = id
         self.title = title
         self.snippet = snippet
@@ -33,7 +32,6 @@ public struct PaletteEntry: Identifiable, Equatable {
         self.unread = unread
         self.failed = failed
         self.draft = draft
-        self.promoted = promoted
     }
 }
 
@@ -56,19 +54,16 @@ extension Workspace {
 package struct PaletteHistory {
     private let conversations: [UUID: Conversation]
     private let inputs: [UUID: (id: UUID, draft: Draft, date: Date)]
-    private let failures, unread, pendingPromotions, jobs: Set<UUID>
-    private let live: [UUID: Session]
+    private let failures, unread, jobs: Set<UUID>
     private let preferences: UniPreferences
     private let preferred: UniProvider
 
     @MainActor init(_ model: Workspace) {
         conversations = model.conversations
         inputs = Dictionary(uniqueKeysWithValues: model.paletteDrafts().map { ($0.id, $0) })
-        failures = model.failedIDs.union(model.waitingIDs)
+        failures = model.failedIDs.union(model.pendingContinuations)
         unread = model.unread
-        pendingPromotions = model.pendingPromotions
         jobs = Set(model.jobs.keys)
-        live = model.inFlight
         preferences = model.preferences
         preferred = model.preferred
     }
@@ -89,7 +84,7 @@ package struct PaletteHistory {
             let input = inputs[id]?.draft
             if let topic, thread?.topicFolder != topic.folder { return nil }
             let choice = input?.provider ?? preferences.provider
-            let provider = live[id]?.provider ?? (thread == nil
+            let provider = (thread == nil
                 ? CCSCore.Provider(rawValue: (choice == .follow ? preferred : choice).rawValue)
                 : thread?.provider)
             if let provider, !providers.contains(provider) { return nil }
@@ -106,10 +101,9 @@ package struct PaletteHistory {
             guard let snippet = paletteSnippet(thread, input: input, title: title, query: query) else { return nil }
             return PaletteEntry(id: id, title: title, snippet: snippet,
                                 date: inputs[id]?.date ?? thread?.updated ?? .distantPast,
-                                provider: provider, nativeKey: live[id]?.key ?? thread?.nativeKey, asksOnly: thread?.asksOnly == true,
+                                provider: provider, nativeKey: thread?.nativeKey, asksOnly: thread?.asksOnly == true,
                                 quick: retention == .quick && !attention && input == nil, pinned: thread?.pinned == true,
-                                running: running, unread: unseen, failed: failed, draft: input != nil && !running,
-                                promoted: pendingPromotions.contains(id))
+                                running: running, unread: unseen, failed: failed, draft: input != nil && !running)
         }.sorted { lhs, rhs in
             if lhs.failed != rhs.failed { return lhs.failed }
             if lhs.pinned != rhs.pinned { return lhs.pinned }

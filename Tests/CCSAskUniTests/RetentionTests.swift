@@ -19,14 +19,13 @@ final class RetentionTests: XCTestCase {
         return model
     }
 
-    /// Exercise the real submission, completion, promotion and archival path.
     /// Replace only the final boundary to the installed model clients.
     @MainActor private func ask(_ model: Workspace, _ question: String) async throws -> UniRequest {
         var sent: UniRequest?
         model.native = { request in
             sent = request
-            let id = request.durable ? request.sessionID ?? UUID().uuidString.lowercased() : nil
-            return UniResponse(answer: Answer(summary: "Answer to " + request.question), sessionID: id,
+            XCTAssertFalse(request.durable)
+            return UniResponse(answer: Answer(summary: "Answer to " + request.question),
                                usage: UniUsage(milliseconds: 35, input: 12, output: 4, effort: request.effort))
         }
         model.draft.question = question
@@ -37,11 +36,35 @@ final class RetentionTests: XCTestCase {
         return try XCTUnwrap(sent)
     }
 
-    @MainActor func testRepeatedEditsPromoteOnceWithPriorTextThenResumeByID() async throws {
+    private static func session(_ ask: TerminalAsk) -> Session {
+        Session(id: ask.sessionID ?? UUID().uuidString.lowercased(), cwd: ask.directory.path,
+                title: ask.title, provider: ask.provider)
+    }
+
+    @MainActor private func start(_ model: Workspace, _ question: String) async throws -> TerminalAsk {
+        var requests = [TerminalAsk]()
+        model.native = { _ in
+            XCTFail("Terminal work must skip the inline provider")
+            throw CCSError.message("Unexpected inline request")
+        }
+        model.startSession = { ask in
+            requests.append(ask)
+            return Self.session(ask)
+        }
+        model.draft.question = question
+        model.submit()
+        XCTAssertFalse(model.isVisible)
+        let job = try XCTUnwrap(model.jobs[model.current])
+        await job.value
+        XCTAssertNil(model.warning)
+        XCTAssertEqual(requests.count, 1)
+        return try XCTUnwrap(requests.first)
+    }
+
+    @MainActor func testRepeatedEditsHandOffOnceWithPriorTextThenReopenTheSameSession() async throws {
         for provider in [CCSCore.Provider.codex, .claude] {
             let model = workspace()
             model.preferred = provider == .codex ? .codex : .claude
-            model.preferences.workTools = "jira/getIssue, github/getPR"
             model.newQuestion(context: "Investigate MOB-214 in Jira and post a message", origin: "Slack", image: Data([1]))
             let localID = model.current
             model.draft.effort = .medium
@@ -51,13 +74,11 @@ final class RetentionTests: XCTestCase {
             XCTAssertFalse(initial.durable)
             XCTAssertTrue(initial.turns.isEmpty)
             XCTAssertFalse(initial.web)
-            XCTAssertFalse(initial.allowAgents)
-            XCTAssertTrue(initial.workTools.isEmpty)
             XCTAssertEqual(initial.effort, "medium")
             XCTAssertFalse(FileManager.default.fileExists(atPath: initial.directory.path))
 
-            for _ in 1...9 {
-                model.draft.retention = .quick
+            for index in 1...9 {
+                model.attach("Edit sample \(index)", origin: "Notes")
                 let edit = try await ask(model, "Make it shorter")
                 XCTAssertFalse(edit.durable)
                 XCTAssertEqual(edit.effort, "low")
@@ -69,33 +90,46 @@ final class RetentionTests: XCTestCase {
             XCTAssertNil(quick.nativeKey)
             XCTAssertNil(quick.directory)
 
-            let promotion = try await ask(model, "Verify this against Jira and draft a reply")
-            XCTAssertTrue(promotion.durable)
-            XCTAssertNil(promotion.sessionID)
-            XCTAssertNil(promotion.image)
-            XCTAssertEqual(promotion.turns, quick.turns)
-            XCTAssertEqual(promotion.effort, "high")
-            XCTAssertTrue(promotion.workTools.isEmpty)
-            XCTAssertTrue(promotion.allowAgents)
+            let question = "Verify this against Jira and draft a reply"
+            let request = try await start(model, question)
+            XCTAssertNil(request.sessionID)
+            XCTAssertNil(request.image)
+            XCTAssertEqual(request.provider, provider)
+            XCTAssertEqual(request.effort, "high")
+            XCTAssertTrue(request.text.contains(question))
+            XCTAssertTrue(request.text.contains("MOB-214"))
+            XCTAssertTrue(request.text.contains("Answer to Fix typos"))
+            for index in 1...9 { XCTAssertTrue(request.text.contains("Edit sample \(index)")) }
             XCTAssertEqual(model.current, localID)
             let saved = try XCTUnwrap(model.thread)
             XCTAssertEqual(saved.retention, .saved)
             XCTAssertNotNil(saved.sessionID)
-            XCTAssertEqual(saved.directory, promotion.directory.path)
-            XCTAssertEqual(saved.turns.last?.usage?.milliseconds, 35)
+            XCTAssertEqual(saved.directory, request.directory.path)
+            XCTAssertEqual(saved.turns, quick.turns)
+            XCTAssertEqual(saved.workspaceRequest?.question, question)
+            XCTAssertEqual(saved.workspaceRequest?.pending, false)
+            XCTAssertTrue(model.pending.isEmpty)
+            XCTAssertFalse(model.draft.ready)
 
             let reopened = workspace()
             reopened.preferred = provider == .codex ? .claude : .codex
-            reopened.openFromPalette(localID)
-            let resumed = try await ask(reopened, "Make it shorter")
-            XCTAssertTrue(resumed.durable)
-            XCTAssertEqual(resumed.provider, provider)
-            XCTAssertEqual(resumed.sessionID, saved.sessionID)
-            XCTAssertEqual(resumed.directory, promotion.directory)
-            XCTAssertTrue(resumed.turns.isEmpty)
-            XCTAssertTrue(resumed.workTools.isEmpty)
-            XCTAssertTrue(resumed.allowAgents)
-            XCTAssertEqual(reopened.thread?.turns.count, 12)
+            let matches = reopened.historyEntries("MOB-214 verify", providers: [provider], topic: nil)
+            XCTAssertEqual(matches.map(\.id), [localID])
+            XCTAssertEqual(matches.first?.nativeKey, saved.nativeKey)
+            var opened: Session?
+            reopened.onOpen = { session, url in
+                XCTAssertNil(url)
+                opened = session
+                return true
+            }
+            reopened.startSession = { _ in
+                XCTFail("Reopening must never replay the request")
+                throw CCSError.message("Unexpected start")
+            }
+            XCTAssertTrue(reopened.openSession(localID))
+            XCTAssertEqual(opened?.key, saved.nativeKey)
+            XCTAssertEqual(opened?.cwd, saved.directory)
+            XCTAssertEqual(reopened.conversations[localID]?.turns, quick.turns)
         }
     }
 
@@ -115,9 +149,11 @@ final class RetentionTests: XCTestCase {
         XCTAssertTrue(model.historyEntries("Investigate", providers: [.codex], topic: nil).isEmpty)
         model.newQuestion()
         XCTAssertNil(model.conversations[id])
-        let fresh = try await ask(model, "Fix typos")
-        XCTAssertTrue(fresh.durable)
-        XCTAssertTrue(fresh.turns.isEmpty)
+        let fresh = try await start(model, "Fix typos")
+        XCTAssertNil(fresh.sessionID)
+        XCTAssertFalse(fresh.text.contains("Investigate this"))
+        XCTAssertFalse(fresh.text.contains("What changed?"))
+        XCTAssertTrue(try XCTUnwrap(model.thread).turns.isEmpty)
         XCTAssertEqual(try archive.load().map(\.id), [model.current])
     }
 
@@ -128,7 +164,7 @@ final class RetentionTests: XCTestCase {
         model.draft.retention = .quick
         _ = try await ask(model, "Proofread")
         model.newQuestion()
-        _ = try await ask(model, "Research the rollout")
+        _ = try await start(model, "Research the rollout")
         let savedID = model.current
         let entries = model.historyEntries("", providers: [.codex], topic: nil)
         XCTAssertEqual(entries.filter(\.quick).map(\.id), [quickID])
@@ -171,11 +207,10 @@ final class RetentionTests: XCTestCase {
 
     @MainActor func testManualKeepAndPendingDraftProtectShortLivedConversations() async throws {
         let model = workspace()
-        model.preferences.autoPromote = false
         model.preferences.quickDays = 1
         model.draft.retention = .quick
         _ = try await ask(model, "Fix typos")
-        let follow = try await ask(model, "Investigate the cause")
+        let follow = try await ask(model, "Shorter")
         XCTAssertFalse(follow.durable)
         model.draft.question = "Unsent follow-up"
         model.close()
@@ -189,12 +224,12 @@ final class RetentionTests: XCTestCase {
         XCTAssertEqual(try archive.load().first?.retention, .saved)
     }
 
-    @MainActor func testFailedPromotionStaysVisibleAndKeepsTheOriginalExchangeForRetry() async throws {
+    @MainActor func testFailedLaunchKeepsTheOriginalExchangeForRetry() async throws {
         let model = workspace()
         model.draft.retention = .quick
         _ = try await ask(model, "Fix typos")
         let original = try XCTUnwrap(model.thread)
-        model.native = { _ in throw CCSError.message("Simulation unavailable") }
+        model.startSession = { _ in throw CCSError.message("Simulation unavailable") }
         model.draft.question = "Verify with Jira"
         model.submit()
         await model.jobs[original.id]?.value
@@ -207,16 +242,19 @@ final class RetentionTests: XCTestCase {
         model.openFromPalette(entry.id)
         XCTAssertEqual(model.pending, [original.id])
         XCTAssertEqual(model.draft.question, "Verify with Jira")
-        let retry = try await ask(model, model.draft.question)
-        XCTAssertEqual(retry.turns, original.turns)
+        let retry = try await start(model, model.draft.question)
+        XCTAssertTrue(retry.text.contains("Answer to Fix typos"))
+        XCTAssertEqual(model.thread?.turns, original.turns)
         XCTAssertTrue(model.pending.isEmpty)
         let key = try XCTUnwrap(model.thread?.nativeKey)
         model.ownsSession = { $0 == key }
-        model.draft.question = "Further follow-up"
+        var reopened: String?
+        model.onOpen = { session, _ in reopened = session?.key; return true }
         model.submit()
         XCTAssertFalse(model.busy)
-        XCTAssertNotNil(model.warning)
-        XCTAssertEqual(model.thread?.turns.count, 2)
+        XCTAssertEqual(reopened, key)
+        XCTAssertNil(model.warning)
+        XCTAssertEqual(model.thread?.turns, original.turns)
     }
 
     @MainActor func testExpandQuickAskPreparesReviewAndSavedSessionOpensExactProviderID() async throws {
@@ -239,7 +277,8 @@ final class RetentionTests: XCTestCase {
         XCTAssertTrue(review.contains("Answer to Fix typos"))
         XCTAssertFalse(model.busy)
         model.isVisible = true
-        _ = try await ask(model, "Check current public documentation")
+        let request = try await start(model, "Check current public documentation")
+        XCTAssertTrue(request.text.contains("Answer to Fix typos"))
         let key = try XCTUnwrap(model.thread?.nativeKey)
         model.openInCCS()
         XCTAssertNil(handoff)
@@ -270,70 +309,71 @@ final class RetentionTests: XCTestCase {
         XCTAssertEqual(try archive.load().first?.topicFolder, topic.folder)
         let resumed = workspace()
         resumed.openFromPalette(model.current)
-        let request = try await ask(resumed, "Investigate this")
-        XCTAssertTrue(request.durable)
-        XCTAssertEqual(request.turns, [turn])
+        let request = try await start(resumed, "Investigate this")
+        XCTAssertTrue(request.text.contains(turn.answer.summary))
+        XCTAssertEqual(resumed.thread?.turns, [turn])
         let session = Session(id: try XCTUnwrap(resumed.thread?.sessionID), cwd: request.directory.path, provider: request.provider)
         XCTAssertEqual(try library.load().topic(for: session), topic)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
-    @MainActor func testBackgroundPromotionIsAcknowledgedOnceByTheMatchingThread() async throws {
+    @MainActor func testBackgroundLaunchLeavesNewDraftAloneAndCreatesOneHistoryLink() async throws {
         let model = workspace()
-        model.draft.retention = .quick
         _ = try await ask(model, "Fix grammer")
         let first = model.current
         model.draft.question = "What caused the outage?"
-        XCTAssertEqual(model.plan.retention, .saved)
         model.draft.retention = .quick
-        XCTAssertEqual(model.plan.retention, .quick)
-        model.draft.retention = nil
-        model.preferences.autoPromote = false
-        XCTAssertEqual(model.plan.retention, .quick)
-        model.preferences.autoPromote = true
-        XCTAssertEqual(model.plan.retention, .saved)
+        XCTAssertTrue(model.plan.useTerminal)
+        model.startSession = { Self.session($0) }
         model.submit()
         let job = try XCTUnwrap(model.jobs[first])
         model.newQuestion()
+        model.isVisible = true
+        model.draft.question = "Another draft"
         await job.value
+        XCTAssertTrue(model.isVisible)
+        XCTAssertEqual(model.draft.question, "Another draft")
         XCTAssertNil(model.notice)
-        func result() -> PaletteEntry? {
-            model.historyEntries("", providers: [.codex], topic: nil).first { $0.id == first }
-        }
-        XCTAssertEqual(result()?.unread, true)
-        XCTAssertEqual(result()?.promoted, true)
-        model.isVisible = false
-        model.openFromPalette(first)
-        XCTAssertNil(model.notice)
-        XCTAssertEqual(result()?.promoted, true)
-        model.presented()
-        XCTAssertTrue(model.notice?.contains("Saved to Codex") == true)
-        XCTAssertEqual(result()?.promoted, false)
         XCTAssertFalse(model.unread.contains(first))
-        model.newQuestion()
-        model.openFromPalette(first)
-        XCTAssertNil(model.notice)
+        XCTAssertTrue(model.pending.isEmpty)
+        let rows = model.historyEntries("outage", providers: [.codex], topic: nil)
+        XCTAssertEqual(rows.map(\.id), [first])
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertEqual(row.nativeKey, try XCTUnwrap(model.conversations[first]?.nativeKey))
+        XCTAssertFalse(row.unread)
+        XCTAssertFalse(row.running)
+        XCTAssertFalse(row.draft)
+        XCTAssertFalse(row.quick)
     }
 
-    @MainActor func testFailedLocalSaveNeverShowsSuccessfulPromotion() async throws {
+    @MainActor func testFailedLocalSavePreservesTheRunningSessionWithoutResubmitting() async throws {
         let model = workspace()
-        model.draft.retention = .quick
         _ = try await ask(model, "Shorten this")
         let original = model.current
-        // Simulate a blocked atomic replacement after the provider has answered.
+        // Block replacement of the history snapshot after launch.
         let snapshot = root.appendingPathComponent("Ask Uni/" + original.uuidString + ".json")
         try FileManager.default.moveItem(at: snapshot, to: snapshot.appendingPathExtension("backup"))
         try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: false)
+        var starts = 0
+        model.startSession = { ask in
+            starts += 1
+            return Self.session(ask)
+        }
         model.draft.question = "Check Jira"
         model.submit()
         await model.jobs[original]?.value
         XCTAssertNotNil(model.warning)
         XCTAssertNil(model.notice)
-        XCTAssertFalse(model.pendingPromotions.contains(original))
-        XCTAssertEqual(model.thread?.turns.count, 2)
-        XCTAssertNotNil(model.thread?.nativeKey, "Keep the provider ID to avoid replaying the action")
+        XCTAssertFalse(model.draft.ready)
+        XCTAssertEqual(model.thread?.turns.count, 1)
+        let key = try XCTUnwrap(model.thread?.nativeKey)
         let row = try XCTUnwrap(model.historyEntries("", providers: [.codex], topic: nil).first)
         XCTAssertTrue(row.failed)
-        XCTAssertFalse(row.promoted)
+        XCTAssertEqual(row.nativeKey, key)
+        var opened: String?
+        model.onOpen = { session, _ in opened = session?.key; return true }
+        model.submit()
+        XCTAssertEqual(opened, key)
+        XCTAssertEqual(starts, 1)
     }
 }

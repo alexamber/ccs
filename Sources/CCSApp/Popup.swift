@@ -53,6 +53,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private var composing: Bool { panel.contentView !== background }
     private var lookup: Task<Void, Never>?
     private var askAfterLookup = false
+    private var searchPress: TimeInterval?
     private var launcherSelection: (text: String, origin: String)? {
         didSet { updateAskButton() }
     }
@@ -83,7 +84,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     var onSave: ((Settings) throws -> Void)?
     private let topicHint = NSTextField(labelWithString: "↵ Browse topic")
     private var exactTopic: SessionTopic?
-    private let search = NSSearchField(), table = NSTableView(), scroll = NSScrollView()
+    private let search = NSSearchField(), table = FileTableView(), scroll = NSScrollView()
     private let scopeButton = NSButton()
     private let createButton = NSButton(title: "Create topic", target: nil, action: nil)
     private let topics = PickerTopics()
@@ -243,6 +244,10 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         stack.addArrangedSubview(bar)
         bar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("session")))
+        table.menuForRow = { [weak self] row in
+            guard let self, self.rows.indices.contains(row), let file = self.rows[row].artifact else { return nil }
+            return self.artifactBrowser.fileMenu(file)
+        }
         table.headerView = nil; table.backgroundColor = .clear; table.style = .fullWidth
         table.dataSource = self; table.delegate = self; table.target = self; table.action = #selector(browseSessionFiles); table.doubleAction = #selector(clicked)
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle; table.intercellSpacing = NSSize(width: 0, height: 2)
@@ -438,11 +443,18 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
 
     var isPresentingPalette: Bool { panel.isVisible || lookup != nil }
 
-    /// Search never requests Accessibility. A second press in the picker
-    /// starts a dated session, even when the current topic has a folder.
-    func invokeShortcut(from source: NSRunningApplication? = NSWorkspace.shared.frontmostApplication) {
-        guard !launching, !asking, panel.attachedSheet == nil else { return }
-        if panel.isVisible && !composing { newSession(); return }
+    /// Search is immediate. Only a second physical press within the double-click
+    /// interval starts a dated session. Menu actions supply no timestamp.
+    func invokeShortcut(from source: NSRunningApplication? = NSWorkspace.shared.frontmostApplication,
+                        at time: TimeInterval? = ProcessInfo.processInfo.systemUptime) {
+        guard !launching, !asking, panel.attachedSheet == nil else { searchPress = nil; return }
+        if let time, let first = searchPress, (0...NSEvent.doubleClickInterval).contains(time - first) {
+            searchPress = nil
+            newSession()
+            return
+        }
+        defer { searchPress = time }
+        if panel.isVisible && !composing { hide(); return }
         guard !panel.isVisible else { show(); return }
         // Keep Search instant. Snapshot CCS cells before focusing the search
         // field, and defer external access until the user actually chooses Ask.
@@ -460,6 +472,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     /// Keep a typed search as the question, separate from the selection.
     func invokeAsk(origin: String? = nil, menuSource: NSRunningApplication? = nil,
                    readSelection: (() async -> String?)? = nil) {
+        searchPress = nil
         guard !launching, !asking, panel.attachedSheet == nil else { return }
         if panel.isVisible {
             if composing { panel.makeKeyAndOrderFront(nil) }
@@ -474,6 +487,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     /// Both icons toggle the same picker immediately. A selection can change
     /// the Ask button, never the active mode, search text or current row.
     func invokePalette(origin: String? = nil, readSelection: (() async -> String?)? = nil) {
+        searchPress = nil
         guard !launching, !asking, panel.attachedSheet == nil else { return }
         if isPresentingPalette { hide(); return }
         readContext(ask: false, origin: origin, readSelection: readSelection)
@@ -569,6 +583,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     }
 
     private func showComposer(height: CGFloat) {
+        searchPress = nil
         guard let uni else { return }
         clearLauncherSelection()
         if !composing {
@@ -674,12 +689,12 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         uni?.openThread(id, query: paletteQuery.text, attaching: true)
     }
 
-    func show(repeatedHotkey: Bool = false, browse: Bool = false, activate: Bool = true) {
+    func show(browse: Bool = false, activate: Bool = true) {
+        searchPress = nil
         guard !launching else { return }
         uni?.cancelDocsCopy()
         clearLauncherSelection()
         if panel.isVisible {
-            if repeatedHotkey { newSession(); return }
             if composing { returnToList() }
             else { panel.makeKeyAndOrderFront(nil) }
             if browse && compact { toggleBrowse() }
@@ -715,6 +730,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     }
 
     func hide(restoreFocus: Bool = true, preservingCapture: Bool = false) {
+        searchPress = nil
         clearLauncherSelection()
         guard panel.isVisible, !asking, panel.attachedSheet == nil else { return }
         historySearch.invalidate()
@@ -755,7 +771,13 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         window === panel || window.sheetParent === panel || window.parent === panel || window === shortcutsPopover?.contentViewController?.view.window || window === topicPopover?.contentViewController?.view.window
     }
     func windowDidResignKey(_ notification: Notification) {
-        if !composing && shortcutsPopover?.isShown != true && topicPopover == nil { dismissFromOutside() }
+        if !composing && shortcutsPopover?.isShown != true && topicPopover == nil {
+            // A key-window transition can dismiss the panel between taps.
+            // Outside clicks and explicit dismissals cancel the gesture.
+            let press = searchPress
+            dismissFromOutside()
+            searchPress = press
+        }
     }
     func terminalExited() {
         // Removing the local row may have started a scan before the PTY
@@ -1053,6 +1075,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         }
     }
     func handle(_ event: NSEvent) -> Bool {
+        searchPress = nil
         if composing { return uni?.handle(event) ?? false }
         if event.keyCode == 53, panel.attachedSheet != nil || (panel.firstResponder as? NSTextView)?.hasMarkedText() == true {
             return false
@@ -1197,7 +1220,7 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
         if shortcutsPopover?.isShown == true { shortcutsPopover?.close(); return }
         guard panel.isVisible else { return }
         var reference: [(String, String)] = [
-            (settings.hotkeyLabel, "Search · press again for a new dated session"),
+            (settings.hotkeyLabel, "Search · press twice quickly for a new dated session"),
             ("⌘K", "Toggle Sessions in the workspace"),
             ("⌘B", "Show topics, filters and files"),
             ("⌘↩", "Expand an answer in the workspace"),
@@ -1614,8 +1637,8 @@ extension Popup {
         undo.isHidden = undoAction == nil
     }
 
-    private func openFile(_ file: SessionArtifact) {
-        if !artifactBrowser.open(file) { fileOpenError = file.url; updateFooter() }
+    private func openFile(_ file: SessionArtifact, external: Bool = false) {
+        if !artifactBrowser.open(file, external: external) { fileOpenError = file.url; updateFooter() }
     }
 
     private func showPreview(_ file: SessionArtifact) {
@@ -1624,7 +1647,7 @@ extension Popup {
         let files = artifactBrowser.files
         guard let index = files.firstIndex(where: { $0.url == file.url }) else { return }
         let overlay = FilePreview(files: files, index: index)
-        overlay.onOpen = { [weak self] file in self?.closePreview(); self?.openFile(file) }
+        overlay.onOpen = { [weak self] file in self?.closePreview(); self?.openFile(file, external: true) }
         overlay.onClose = { [weak self] in self?.closePreview() }
         content.addSubview(overlay); overlay.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([overlay.leadingAnchor.constraint(equalTo: content.leadingAnchor),

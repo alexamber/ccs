@@ -144,9 +144,9 @@ final class PickerLaunchTests: XCTestCase {
             timestamp: 0, windowNumber: popup.panel.windowNumber, context: nil, characters: "n",
             charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45))
         XCTAssertTrue(popup.handle(commandN))
-        popup.show()
+        popup.invokeShortcut(at: 1)
         popup.openTopic(topic)
-        popup.show(repeatedHotkey: true)
+        popup.invokeShortcut(at: 1.05)
         XCTAssertFalse(popup.panel.isVisible)
         XCTAssertEqual(requests, [.new(.topic(topic, .codex)), .new(.topic(topic, .codex)), .new(.dated(.codex))])
     }
@@ -161,10 +161,10 @@ final class PickerLaunchTests: XCTestCase {
         defer { popup.hide(restoreFocus: false) }
         var requests = [WorkspaceLaunch]()
         popup.onOpenWorkspace = { action, _ in requests.append(action) }
-        popup.show(repeatedHotkey: true)
+        popup.invokeShortcut(at: 2)
         XCTAssertTrue(popup.panel.isVisible)
         XCTAssertTrue(requests.isEmpty)
-        popup.show(repeatedHotkey: true)
+        popup.invokeShortcut(at: 2.05)
         XCTAssertFalse(popup.panel.isVisible)
         popup.show()
         popup.activateSelected(fresh: false)

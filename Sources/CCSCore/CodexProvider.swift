@@ -64,7 +64,7 @@ public final class CodexProvider {
             throw CCSError.message("Codex live status unavailable.")
         }
         do {
-            let metadata = try CodexRPCConnection.metadataProcess(environment: environment)
+            let metadata = try CodexRPCConnection.localProcess(environment: environment)
             connection = metadata; return metadata
         } catch {
             if let denied { throw denied }
@@ -228,9 +228,29 @@ public final class CodexProvider {
     /// Injecting local context does not submit a model turn.
     package func newEmbeddedSession(directory: String, context: String, transcript: CodexTranscript = .folded) throws -> (key: String?, command: String) {
         guard let shared = try? client(allowMetadata: false), shared.isShared, let socket = socketPath else {
-            // A standalone Codex CLI chooses its own thread ID after launch.
             return (nil, embeddedLaunchCommand(transcript))
         }
+        let id = try prepareThread(directory: directory, context: context, using: shared)
+        return ("codex:" + id, embeddedAttachCommand(id: id, socket: socket, transcript: transcript))
+    }
+
+    /// The Ask link needs a real ID even without a shared server. Prepare
+    /// context only. The interactive CLI owns the first turn and all approvals.
+    package func prepareAsk(directory: String, context: String, transcript: CodexTranscript) throws -> (key: String, command: String) {
+        let session = try newEmbeddedSession(directory: directory, context: context, transcript: transcript)
+        if let key = session.key { return (key, session.command) }
+        let local = try CodexRPCConnection.localProcess(environment: environment, preparingSession: true)
+        defer { local.close() }
+        let id = try prepareThread(directory: directory, context: context, using: local)
+        let result = try local.request("thread/read", ["threadId": id])
+        guard let thread = result["thread"] as? [String: Any], thread["id"] as? String == id,
+              let path = thread["path"] as? String, FileManager.default.fileExists(atPath: path) else {
+            throw CCSError.message("Couldn’t save the Codex session. The request hasn’t been sent.")
+        }
+        return ("codex:" + id, session.command + " resume " + shellQuote(id))
+    }
+
+    private func prepareThread(directory: String, context: String, using shared: CodexConnection) throws -> String {
         let created = try shared.request("thread/start", ["cwd": directory])
         guard let thread = created["thread"] as? [String: Any], let id = thread["id"] as? String, !id.isEmpty else {
             throw CCSError.message("Codex did not return a conversation ID.")
@@ -242,7 +262,7 @@ public final class CodexProvider {
             _ = try? shared.request("thread/archive", ["threadId": id])
             throw error
         }
-        return ("codex:" + id, embeddedAttachCommand(id: id, socket: socket, transcript: transcript))
+        return id
     }
 
     public var launchCommand: String { "env CODEX_HOME=" + shellQuote(home.path) + " codex" }

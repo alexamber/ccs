@@ -25,10 +25,22 @@ final class RequestControlsTests: XCTestCase {
         XCTAssertTrue(lookup.help.contains("Search terms"))
         model.draft.webChoice = .off
         XCTAssertEqual(RequestSummary(model).webBadge, "Web off")
-        model.draft = Draft(question: "Fix typos")
-        XCTAssertEqual(RequestSummary(model).historyBadge, "Asks")
-        model.draft.quickAction = "Proofread"
+        model.draft = Draft(question: "Fix typos", context: "Selected text")
         XCTAssertEqual(RequestSummary(model).historyBadge, "Quick ask")
+        model.draft.retention = .saved
+        XCTAssertEqual(RequestSummary(model).historyBadge, "Workspace")
+    }
+
+    @MainActor func testSelectionShowsWhereReturnWillSendBeforeSubmission() {
+        let model = Workspace(archive: Archive(directory: dir))
+        XCTAssertEqual(Retention.destinations, [.auto, .saved, .temporary])
+        model.draft = Draft(context: "A short selection")
+        XCTAssertEqual(RequestSummary(model).historyBadge, "Workspace")
+        model.draft.question = "Summarize this selection"
+        XCTAssertEqual(RequestSummary(model).historyBadge, "Quick ask")
+        model.draft.question = "Find my Slack action items from the past three days"
+        XCTAssertEqual(RequestSummary(model).historyBadge, "Workspace")
+        XCTAssertTrue(model.jobs.isEmpty)
     }
 
     @MainActor func testResetOverridesKeepsDraftAndUserDefaults() {
@@ -70,7 +82,7 @@ final class RequestControlsTests: XCTestCase {
         model.draft.format = .html
         let promoted = RequestSummary(model)
         XCTAssertEqual(promoted.provider, "Claude")
-        XCTAssertEqual(promoted.historyBadge, "Will keep")
+        XCTAssertEqual(promoted.historyBadge, "Workspace")
         XCTAssertTrue(promoted.help.contains("earlier text"))
         XCTAssertTrue(model.jobs.isEmpty)
         if let folder = ProcessInfo.processInfo.environment["ASK_UNI_TEST_SNAPSHOTS"] {
@@ -87,6 +99,8 @@ final class RequestControlsTests: XCTestCase {
                 .write(to: URL(fileURLWithPath: folder).appendingPathComponent("request-options.png"))
         }
         model.draft.retention = .quick
+        XCTAssertEqual(RequestSummary(model).historyBadge, "Workspace")
+        model.draft = Draft(question: "Shorter")
         XCTAssertEqual(RequestSummary(model).historyBadge, "Quick ask")
     }
 }

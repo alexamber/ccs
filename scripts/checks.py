@@ -23,7 +23,7 @@ HEADLESS = ("CCSCoreTests|ArtifactSearchTests|SessionNotificationQueueTests|Time
 SCREEN = "ReportSpacesTests|WorkspacePerformanceTests"
 AREAS = {
     "TerminalTimeline TimelineHistory":
-        "TimelineHistoryTests|ReportDeskTests.testScrollFocus|WorkspaceSessionPaneTests.testSessionShortcut|ReportCodexIntegrationTests",
+        "TimelineHistoryTests|TimelineRowTests|ReportDeskTests.testScrollFocus|WorkspaceSessionPaneTests.testSessionShortcut|ReportCodexIntegrationTests",
     "WorkspaceBrowser WorkspaceFileTree WorkspaceFileSearch WorkspacePins":
         "WorkspaceFileSearchTests|WorkspaceTreeTests|WorkspacePinsTests|WorkspaceSessionPaneTests.testFilesSidebar",
     "WorkspaceSessionPane ReportDivider WorkspaceHeader":

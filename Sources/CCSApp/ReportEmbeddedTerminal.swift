@@ -60,6 +60,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
+            (terminalDelegate as? ReportEmbeddedTerminal)?.timeline.cancelScroll()
             if let window, window.firstResponder !== self { window.makeFirstResponder(self) }
             // Folded Codex requests mouse reports. Hold an ordinary press until
             // we can distinguish an app click from a native text selection.
@@ -492,6 +493,7 @@ final class ReportEmbeddedTerminal: NSView, TerminalViewDelegate {
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         terminal?.sizeChanged(source: source, newCols: newCols, newRows: newRows)
+        timeline.refresh()
     }
 
     func send(source: TerminalView, data: ArraySlice<UInt8>) {

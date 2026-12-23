@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let uni = UniController()
     private var uniNotice: NSPanel?
     private var uniNoticeRequest: UUID?
+    private var uniNoticeSession: String?
     private var uniUnread = 0
     private var statusSummary = ""
     private var statusClicks = StatusItemClicks()
@@ -26,11 +27,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func makeWorkspace() -> ReportDesk {
         let desk = ReportDesk(engine: self.engine)
         desk.applySettings(self.settings)
-        desk.onAskFocused = { [weak self] in self?.uni.workspaceFocused() }
-        desk.onAskClosed = { [weak self] id in self?.uni.closeWorkspaceAsk(id) }
-        desk.workspaceAsks = { [weak self] in self?.uni.workspaceSessions ?? [] }
-        desk.askID = { [weak self] key in self?.uni.workspaceAskID(for: key) }
-        desk.makeAskView = { [weak self] id in self?.uni.workspaceView(for: id) }
         desk.onAskResumeFailure = { [weak self] key in self?.uni.resumeFailed(sessionKey: key) }
         desk.onProviderSetup = { [weak self] in self?.showProviderSettings() }
         desk.onSaveSettings = { [weak self] settings in try self?.updateSettings(settings) }
@@ -80,6 +76,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let embeddedDrafts = { [weak self] in self?.reportDesks.sessions.draftKeys ?? [] }
         popup.embeddedDrafts = embeddedDrafts
         sessionOverview.embeddedDrafts = embeddedDrafts
+        reportDesks.sessions.onAskExit = { [weak self] key, status in
+            self?.uni.sessionExited(key: key, status: status)
+        }
+        reportDesks.sessions.onAskUpdate = { [weak self] session, activity in
+            guard let self, !self.settings.terminalPopups else { return }
+            self.showSessionUpdate(session, activity: activity)
+        }
         reportDesks.sessions.onTerminalNotice = { [weak self] target, message in
             self?.activity.terminalNotice(target, message: message)
         }
@@ -89,7 +92,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(workspaceFocusChanged), name: NSWindow.didBecomeMainNotification, object: nil)
         popup.onFocus = { [weak self] session in
             guard let self else { return false }
-            if self.uni.openRunningThread(for: session.key) { return true }
             if self.reportDesks.focusEmbedded(sessionKey: session.key) { return true }
             if let target = self.popup.target(for: session.key) {
                 self.focus(target, sessions: self.popup.sessions)
@@ -98,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         popup.onOpenWorkspace = { [weak self] request, screen in
-            self?.reportDesks.openFromPicker(request, screen: screen)
+            self?.reportDesks.openFromPalette(request, screen: screen)
         }
         let browser = popup.artifactBrowser
         browser.onOpenReport = { [weak self, weak browser] file, nearby in
@@ -337,17 +339,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func uniUpdates(_ sender: NSButton) {
         guard sender.window === uniNotice else { return }
         uniNotice?.orderOut(nil)
-        if let id = uniNoticeRequest { uni.continueAsk(id) }
+        if let key = uniNoticeSession { _ = reportDesks.focusEmbedded(sessionKey: key) }
+        else if let id = uniNoticeRequest { uni.continueAsk(id) }
         else { uni.attention() }
     }
 
     private func installUni() {
         uni.configure(settings)
         uni.ownsSession = { [weak self] key in self?.reportDesks.sessions.session(key) != nil }
-        reportDesks.sessions.runningAskID = { [weak self] key in self?.uni.runningAskID(for: key) }
-        uni.workspaceHasFocus = { [weak self] id in self?.reportDesks.desk?.focusedAskID == id }
-        uni.onOpenAsk = { [weak self] id in
-            self?.reportDesks.openAsk(id, screen: NSScreen.main) ?? false
+        uni.startSession = { [weak self] ask in
+            guard let self else { throw CancellationError() }
+            let session = try await self.reportDesks.sessions.startAsk(ask, engine: self.engine, settings: self.settings)
+            self.checkSessionStartup(session)
+            return session
         }
         uni.onContinue = { [weak self] session in
             self?.reportDesks.openSession(session, screen: NSScreen.main, continuingAsk: true) ?? false
@@ -378,7 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.terminalPopup.setUpdateCount(self.sessionUnread + self.uniUnread)
             self.statusSummary = count
             self.updateStatusHelp()
-            if failed == 0 || self.uniNoticeRequest.map({ !self.uni.needsContinuation($0) }) == true {
+            if self.uniNoticeSession == nil, failed == 0 || self.uniNoticeRequest.map({ !self.uni.needsContinuation($0) }) == true {
                 self.uniNotice?.orderOut(nil)
             }
         }
@@ -396,7 +400,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             + "\nClick again to close. Double-click for the first active session. Right-click for settings."
     }
 
-    private func showUniNotice(request: UUID? = nil, title: String = "Ask Uni needs attention    ›") {
+    private func showSessionUpdate(_ session: Session, activity: SessionActivity) {
+        guard reportDesks.focusedSession?.key != session.key,
+              activity == .attention ? settings.notifyAttention : settings.notifyCompletion else { return }
+        let title = session.provider.title + (activity == .attention ? " needs you" : " finished") + "  ↗"
+        showUniNotice(session: session.key, title: title)
+    }
+
+    /// Provider trust and sign-in screens can precede the first activity
+    /// event. Offer the exact terminal without interacting with its prompt.
+    private func checkSessionStartup(_ session: Session) {
+        guard settings.notifyAttention, let item = reportDesks.sessions.session(session.key) else { return }
+        Task { @MainActor [weak self, weak item] in
+            for delay in [650, 1_500, 3_000] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard let self, let item, item.owner == nil, self.reportDesks.sessions.session(session.key) === item,
+                      let terminal = item.terminal.terminal else { return }
+                let screen = String(decoding: terminal.getBufferAsData(), as: UTF8.self)
+                if Self.startupNeedsAttention(screen) {
+                    self.showSessionUpdate(session, activity: .attention)
+                    return
+                }
+            }
+        }
+    }
+
+    static func startupNeedsAttention(_ text: String) -> Bool {
+        let line = text.lowercased().split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return ["trust this folder", "trust the contents", "trust this directory", "sign in with chatgpt",
+                "select login method", "choose the text style", "trust this workspace"].contains(where: line.contains)
+    }
+
+    private func showUniNotice(request: UUID? = nil, session: String? = nil, title: String = "Ask Uni needs attention    ›") {
         guard let screen = status.button?.window?.screen ?? NSScreen.main else { return }
         let area = screen.visibleFrame
         let box = NSPanel(contentRect: NSRect(x: area.maxX - 295, y: area.maxY - 61, width: 280, height: 46),
@@ -409,7 +444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let button = NSButton(title: title, target: self, action: #selector(uniUpdates(_:)))
         button.bezelStyle = .rounded
         button.controlSize = .large
-        if request != nil {
+        if request != nil || session != nil {
             button.image = NSImage(systemSymbolName: "arrow.up.forward.app.fill", accessibilityDescription: "Ask Uni")
             button.imagePosition = .imageLeading
             button.contentTintColor = .systemPurple
@@ -417,6 +452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         box.contentView = button
         uniNotice?.orderOut(nil)
         uniNoticeRequest = request
+        uniNoticeSession = session
         uniNotice = box; box.orderFrontRegardless()
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak box] in box?.orderOut(nil) }
     }
@@ -703,7 +739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         browserReports.close()
         uniNotice?.orderOut(nil)
         switch action {
-        case .search: popup.invokeShortcut()
+        case .search: popup.invokeShortcut(at: hotkey.pressTime)
         case .ask:
             popup.invokeAsk(origin: menuSource?.localizedName, menuSource: menuSource)
         case .launcher:
@@ -713,7 +749,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showPopup(_ sender: NSMenuItem) {
         guard !popup.panel.isVisible, let menu = sender.menu as? PaletteMenu else { popup.show(); return }
-        popup.invokeShortcut(from: menu.selectionSource)
+        popup.invokeShortcut(from: menu.selectionSource, at: nil)
     }
     @objc private func showAsk(_ sender: NSMenuItem) {
         presentPalette(.ask, menuSource: (sender.menu as? PaletteMenu)?.selectionSource)

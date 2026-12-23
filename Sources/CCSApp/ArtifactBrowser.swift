@@ -35,9 +35,7 @@ final class ArtifactService {
     }
 
     func open(_ file: SessionArtifact) -> Bool {
-        guard let values = try? file.url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-              values.isRegularFile == true, values.isSymbolicLink != true,
-              NSWorkspace.shared.open(file.url) else { return false }
+        guard DefaultFileApp.canOpen(file.url), NSWorkspace.shared.open(file.url) else { return false }
         recordOpen(file)
         return true
     }
@@ -142,7 +140,7 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         table.menuForRow = { [weak self] row in
             guard let self, self.files.indices.contains(row) else { return nil }
             self.noteInteraction()
-            return FileContextMenu(url: self.files[row].url)
+            return self.fileMenu(self.files[row])
         }
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.drawsBackground = false
         status.font = .systemFont(ofSize: 11); status.textColor = sharedSearch ? .secondaryLabelColor : .labelColor.withAlphaComponent(0.8)
@@ -308,8 +306,12 @@ final class ArtifactBrowser: NSView, NSTableViewDataSource, NSTableViewDelegate,
         guard files.indices.contains(row) else { return }
         open(files[row])
     }
-    @discardableResult func open(_ file: SessionArtifact) -> Bool {
-        if onOpenReport?(file, files) == true {
+    func fileMenu(_ file: SessionArtifact) -> FileContextMenu? {
+        FileContextMenu(url: file.url, opener: { [weak self] _ in self?.open(file, external: true) ?? false })
+    }
+
+    @discardableResult func open(_ file: SessionArtifact, external: Bool = false) -> Bool {
+        if !external, onOpenReport?(file, files) == true {
             ArtifactService.shared.recordOpen(file); onOpened?()
         } else if opener(file) { onOpened?() }
         else { status.isHidden = false; status.stringValue = "Couldn’t open this file. It may have moved."; return false }

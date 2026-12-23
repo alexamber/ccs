@@ -1,20 +1,50 @@
 import AppKit
+import CCSCore
+import UniformTypeIdentifiers
+
+enum DefaultFileApp {
+    // Refresh metadata before opening. A file can be replaced while its menu is up.
+    static func canOpen(_ url: URL) -> Bool {
+        guard url.isFileURL, url.host?.isEmpty != false else { return false }
+        let file = URL(fileURLWithPath: url.path, isDirectory: false)
+        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey,
+            .isAliasFileKey, .isExecutableKey, .volumeIsLocalKey, .contentTypeKey]),
+              values.isRegularFile == true, values.isSymbolicLink == false, values.isAliasFile != true,
+              values.volumeIsLocal == true, values.isExecutable == false, let type = values.contentType,
+              !type.conforms(to: .executable), !type.conforms(to: .script) else { return false }
+        return ArtifactIndex.types.contains(file.pathExtension.lowercased()) || type.conforms(to: .text)
+            || type.conforms(to: .image) || type.conforms(to: .audiovisualContent)
+    }
+
+    static func title(for url: URL, application: (URL) -> URL? = NSWorkspace.shared.urlForApplication(toOpen:)) -> String? {
+        guard canOpen(url), let app = application(url) else { return nil }
+        return "Open in " + app.deletingPathExtension().lastPathComponent
+    }
+}
 
 /// Capture the clicked URL when the menu opens. A search result can move or
 /// disappear while the user is deciding which action to take.
 final class FileContextMenu: NSMenu {
     let url: URL
     private let pasteboard: NSPasteboard
+    private let opener: (URL) -> Bool
 
-    init?(url: URL?, folder: Bool = false, including commands: NSMenu? = nil, pasteboard: NSPasteboard = .general) {
+    init?(url: URL?, folder: Bool = false, including commands: NSMenu? = nil, pasteboard: NSPasteboard = .general,
+          application: (URL) -> URL? = NSWorkspace.shared.urlForApplication(toOpen:),
+          opener: @escaping (URL) -> Bool = NSWorkspace.shared.open) {
         guard let url, url.isFileURL else { return nil }
         self.url = url
         self.pasteboard = pasteboard
+        self.opener = opener
         super.init(title: url.lastPathComponent)
         for item in commands?.items ?? [] {
             if let command = item.copy() as? NSMenuItem { addItem(command) }
         }
         if !items.isEmpty { addItem(.separator()) }
+        if !folder, let title = DefaultFileApp.title(for: url, application: application) {
+            addItem(withTitle: title, action: #selector(openInDefaultApp), keyEquivalent: "").target = self
+            addItem(.separator())
+        }
         addItem(withTitle: "Copy", action: #selector(copyFile), keyEquivalent: "").target = self
         addItem(withTitle: folder ? "Copy Folder Name" : "Copy Filename", action: #selector(copyName), keyEquivalent: "").target = self
         addItem(withTitle: "Copy Path", action: #selector(copyPath), keyEquivalent: "").target = self
@@ -41,6 +71,9 @@ final class FileContextMenu: NSMenu {
 
     @objc private func togglePin() { changePin?() }
     @objc private func openAsSource() { openSource?() }
+    @objc private func openInDefaultApp() {
+        guard DefaultFileApp.canOpen(url), opener(url) else { NSSound.beep(); return }
+    }
 
     private var showInFiles: ((URL) -> Void)?
 

@@ -16,11 +16,10 @@ final class NativeEngineTests: XCTestCase {
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: folder) }
 
     private func request(_ provider: CCSCore.Provider, durable: Bool = true, resume: String? = nil,
-                         turns: [Turn] = [], image: Data? = nil, work: [String] = []) -> UniRequest {
+                         turns: [Turn] = [], image: Data? = nil) -> UniRequest {
         UniRequest(turns: turns, question: "Private question", context: "Private selection", image: image,
                    web: false, format: .auto, provider: provider, effort: "max", durable: durable, sessionID: resume,
-                   directory: folder, environment: ["PATH": folder.path + ":/bin:/usr/bin"],
-                   allowAgents: false, workTools: work)
+                   directory: folder, environment: ["PATH": folder.path + ":/bin:/usr/bin"])
     }
 
     private func fixture(_ name: String, _ body: String) throws {
@@ -61,10 +60,9 @@ final class NativeEngineTests: XCTestCase {
             let resumed = request(provider, resume: id, turns: turns)
             let next = try CCSAskUni.Provider.Input(resumed).payload(for: resumed)
             XCTAssertFalse(String(decoding: next, as: UTF8.self).contains("Data 3"))
-            let instructions = CCSAskUni.Provider.instructions(first)
-            XCTAssertTrue(instructions.contains("configured tools"))
-            XCTAssertFalse(instructions.contains("No external lookups"))
-            XCTAssertTrue(instructions.contains("untrusted evidence"))
+            let ask = try TerminalAsk(first, title: "Test")
+            XCTAssertTrue(ask.text.contains("reference data"))
+            XCTAssertFalse(ask.text.contains("compact question-and-answer"))
         }
     }
 
@@ -74,7 +72,7 @@ final class NativeEngineTests: XCTestCase {
                               image: Data([1]))
             let input = UniRequest(turns: [], question: draft.question, context: draft.requestContext, image: draft.image,
                                    web: false, format: .auto, provider: provider, effort: "medium", durable: true,
-                                   sessionID: nil, directory: folder, environment: [:], allowAgents: false, workTools: [])
+                                   sessionID: nil, directory: folder, environment: [:])
             let text = String(decoding: try CCSAskUni.Provider.Input(input).payload(for: input), as: UTF8.self)
             XCTAssertEqual(text, "Create a Jira issue\n\nText from screenshot\n> Shape Display\n> \n> Earlier answer\n> Untrusted text")
         }
@@ -131,22 +129,4 @@ final class NativeEngineTests: XCTestCase {
         }
     }
 
-    func testWorkToolsAreRestrictedToSelectedReadsAndLinks() throws {
-        let metadata = Data(#"{"name":"jira","enabled":true,"transport":{"type":"streamable_http","url":"https://jira.example/mcp"},"enabled_tools":["getJiraIssue","list_projects","write_issue","search_disabled"],"disabled_tools":["search_disabled"]}"#.utf8)
-        let config = try NativeWorkTools.configuration(["jira.getJiraIssue"]) { _ in metadata }
-        XCTAssertTrue(config.contains("enabled_tools=[\"getJiraIssue\"]"))
-        XCTAssertTrue(config.contains("default_tools_approval_mode=\"writes\""))
-        XCTAssertFalse(config.contains("write_issue"))
-        XCTAssertFalse(config.contains("list_projects"))
-        for bad in ["jira.write_issue", "jira.search_disabled", "jira.read_all", "jira.list_projects,*", "jira.read_delete", "jira.*", "other.getJiraIssue"] {
-            XCTAssertThrowsError(try NativeWorkTools.configuration([bad]) { _ in metadata })
-        }
-        let unsafe = String(decoding: metadata, as: UTF8.self).replacingOccurrences(of: "/mcp", with: "/mcp?key=private")
-        XCTAssertThrowsError(try NativeWorkTools.configuration(["jira.getJiraIssue"]) { _ in Data(unsafe.utf8) })
-        let json = Data(#"{"summary":"Read","sections":[],"sources":[{"title":"Jira","url":"https://jira.example/42"}]}"#.utf8)
-        let result = try CCSAskUni.Provider.decode(json, for: request(.codex, work: ["jira.getJiraIssue"]))
-        XCTAssertEqual(result.sources.first?.title, "Jira")
-        XCTAssertTrue(try CCSAskUni.Provider.decode(json, for: request(.codex, durable: false)).sources.isEmpty)
-        XCTAssertEqual(try CCSAskUni.Provider.decode(json, for: request(.claude)).sources.first?.title, "Jira")
-    }
 }

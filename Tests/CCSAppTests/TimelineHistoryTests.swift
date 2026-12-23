@@ -35,6 +35,21 @@ final class TimelineHistoryTests: XCTestCase {
         XCTAssertEqual(replacement.map(\.text), ["Replacement"])
     }
 
+    func testLongMultilineMessageBeforeItsRecordTypeStillHasARenderedAnchor() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let body = String(repeating: "detail ", count: 300)
+        let reply = """
+        {"payload":{"content":[{"type":"output_text","text":"Decision\\n\(body)"}],"role":"assistant","type":"message"},"type":"response_item"}
+
+        """
+        try (codex("user", "Review") + Data(reply.utf8)).write(to: file)
+        let messages = await TimelineHistory().read(file, provider: .codex)
+        XCTAssertEqual(messages.count, 2)
+        XCTAssertEqual(messages.last?.firstLine, "Decision")
+        XCTAssertTrue(messages.last?.text.hasPrefix("Decision detail") == true)
+    }
+
     func testClaudeSkipsToolsAndSidechains() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

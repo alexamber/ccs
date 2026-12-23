@@ -16,8 +16,7 @@ final class WorkspaceSessionPane: WorkspaceSplitView, NSSplitViewDelegate {
 
     private let terminalHost = NSView(), chooserHost = ChooserHost()
     let footer = SessionFooter()
-    // The main pane hosts either SwiftTerm or the live Ask view. Both use
-    // the same split dimensions, but only a real terminal owns the footer.
+    // The terminal keeps its split dimensions when the chooser opens.
     private weak var terminal: NSView?
     private weak var chooser: NSView?
     private var positioning = false

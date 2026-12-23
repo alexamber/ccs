@@ -102,7 +102,7 @@ final class PaletteHistoryTests: XCTestCase {
         let id = model.current
         model.submit()
         await model.jobs[id]?.value
-        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(changes, 2, "Publish the pending launch and then the failure")
         XCTAssertTrue(model.pending.contains(id))
         XCTAssertTrue(model.unread.contains(id))
         model.presented()

@@ -6,7 +6,7 @@ action="${1:-changed}"
 case "$action" in
     changed|plan|bg|status|check|desktop|screen|benchmark) exec python3 scripts/checks.py "$action" ;;
     timeline|rerun)
-        filter='TimelineHistoryTests|TerminalTranscriptStyleTests|ReportDeskTests.testScrollFocus'
+        filter='TimelineHistoryTests|TimelineRowTests|TerminalTranscriptStyleTests|ReportDeskTests.testScrollFocus|WorkspaceSessionPaneTests.testSessionShortcut'
         if [ -n "${CCS_TEST_REPORT_CODEX:-}" ]; then filter="$filter|ReportCodexIntegrationTests"; fi
         # A rerun may reuse the last test binary. Edits, additions, and file
         # removals (directory mtimes) all fall back to SwiftPM's normal build.
@@ -18,7 +18,7 @@ case "$action" in
         exec swift test --filter "$filter"
         ;;
     workspace)
-        exec swift test --filter 'ReportDesk|ReportEmbeddedTerminal|ReportSessionPicker|Workspace|TopicCreationTests|TimelineHistory|TerminalTranscriptStyle|ReportCodexIntegration|SessionEmptyState|SessionFilters|TextArtifactPreview|PreferencesTests'
+        exec swift test --filter 'ReportDesk|ReportEmbeddedTerminal|ReportSessionPicker|Workspace|TopicCreationTests|TimelineHistory|TimelineRowTests|TerminalTranscriptStyle|ReportCodexIntegration|SessionEmptyState|SessionFilters|TextArtifactPreview|PreferencesTests'
         ;;
     test) shift; exec swift test "$@" ;;
     app)

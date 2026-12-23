@@ -421,22 +421,22 @@ final class ReportSessionPickerTests: XCTestCase {
         XCTAssertFalse((try panel.cell(0).accessibilityValue() as? String)?.contains("this file") == true)
     }
 
-    func testLiveAskSupersedesProviderHistoryUntilTerminalTakesOver() throws {
+    func testBackgroundTerminalSupersedesProviderHistoryAndTracksActivity() throws {
         let panel = try Panel()
         var choices = [String]()
         panel.picker.onChoose = { choices.append($0) }
-        var ask = previous
-        ask.title = "Investigate Dragonfruit"
-        func update(_ status: String, terminal: Bool = false) {
-            ask.status = status
+        var session = previous
+        session.title = "Investigate Dragonfruit"
+        func update(_ status: String) {
+            session.status = status
+            panel.picker.embeddedMetadata = [session.key: session]
             panel.picker.update(open: [(previous, "External"), (current, "Other provider")], saved: [(previous, "")],
                                 active: nil, remembered: nil, searching: false, selecting: false,
-                                embedded: terminal ? [(ask.key, "Attached terminal", ask.cwd, "Claude", false)] : [],
-                                asks: [ask])
+                                embedded: [(session.key, session.title, session.cwd, session.provider.title, false)])
         }
         update("active")
         XCTAssertEqual(panel.table.numberOfRows, 2, "Deduplicate by provider and ID")
-        panel.type("ask dragonfruit")
+        panel.type("dragonfruit")
         XCTAssertEqual(panel.table.numberOfRows, 1)
         func indicator() throws -> NSImageView {
             let cell = try panel.cell(0)
@@ -446,13 +446,9 @@ final class ReportSessionPickerTests: XCTestCase {
         update("waiting")
         XCTAssertEqual(try indicator().contentTintColor, .systemPurple)
         panel.command(#selector(NSResponder.insertNewline(_:)))
-        XCTAssertEqual(choices, [ask.key])
+        XCTAssertEqual(choices, [session.key])
         update("idle")
         XCTAssertEqual(try indicator().contentTintColor, .systemGreen)
-        update("idle", terminal: true)
-        XCTAssertEqual(panel.table.numberOfRows, 0)
-        panel.type("attached")
-        XCTAssertEqual(panel.table.numberOfRows, 1)
     }
 
     func testSessionExcerptDistinguishesSameTitleAndGivesFileEvidencePriority() throws {

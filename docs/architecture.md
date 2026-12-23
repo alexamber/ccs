@@ -52,47 +52,38 @@ A launcher click can check for selected text while showing Search. An explicit
 Ask can use the optional Google Docs Copy fallback. Region capture uses
 ScreenCaptureKit and local text recognition.
 
+`Workspace` uses the same `UniPlan` for the composer’s destination label and
+submission. In Auto, `InstructionIntent` recognizes a small set of bounded
+edits, translations and summaries. The instruction controls routing. The
+selection is reference material. Uncertain requests, HTML output and explicit
+web searches go to Workspace. Routing runs locally before any provider call.
+
+Quick asks and requests marked Temporary run inline with restricted tools
+and provider session persistence disabled. `Archive` keeps owner-only snapshots
+and local briefs under `~/Library/Application Support/Ask Uni`. Quick asks
+expire after seven days by default. Temporary conversations stay in memory
+until explicitly saved.
+
+For workspace requests, `TerminalAsk` carries the provider, instruction,
+selection and any screenshot to the app. `ReportSessionStore` starts a normal
+interactive Claude or Codex terminal in the background. The provider owns the turn,
+tool permissions, approvals and transcript from the start. The regular CCS
+session list and activity notifications track it. A first workspace request
+from a quick conversation includes its earlier text. Later turns continue
+in the same terminal.
+
+CCS keeps user content out of command arguments. Claude reads the request
+from a private file. CCS supplies context directly to new Codex threads and
+can use a private file when resuming older requests. Staged text and screenshots
+live in the private session folder for the terminal’s lifetime. The provider
+may retain them in its own transcript.
+
 `PaletteHistorySearch` combines provider sessions with a snapshot of local
-Ask history, moving large searches off the main thread. `PaletteRow` merges
-linked results by provider and session ID. `UniSessionVisibility` checks the
-`.ccs-asks-only` marker in the session directory so a resumable Ask can stay
-out of the workspace list until promoted.
-
-`Workspace` tracks an Ask by local UUID from submission. `WorkspaceAsk` uses
-a temporary row key until the provider supplies its session ID. Auto shows
-substantial work immediately. Tool progress or a question can promote a
-saved run later. Opening a running Quick ask explicitly shows its progress
-without changing its execution policy. Temporary runs stay in Uni.
-
-`ReportDesk` and the palette observe the same job. The registry routes an
-attempt to resume a running session back to that job. Approvals target the
-original Ask UUID and prompt ID, even if another draft is open. Showing a
-row never activates a window or starts a second provider process.
-
-Under automatic history, typed requests start a provider session. For each
-saved Codex turn, Uni opens a dedicated connection to the existing local
-app-server when available. It can fall back to a private process over
-standard I/O before submission. Claude uses the streaming CLI. Uni checks
-the session ID and routes supported questions and approvals through the
-palette and workspace. Closing the panel leaves jobs running.
-
-Claude uses manual permission mode with host prompts. For a saved research
-turn in Auto, CCS passes an exact list of Slack, Jira and GitHub read tools
-to that process. Manual omits these additional grants. Neither mode accepts
-a prompt on the user's behalf. Visibility and permission decisions are
-independent.
-
-When a prompt requires the terminal, the workspace can join a live turn
-on the shared Codex server. Claude and standalone Codex restore the saved
-transcript. CCS records the handoff in Ask history and leaves any decision
-to retry the last action to the user.
-
-Quick and Temporary requests run with restricted tools and provider session
-persistence disabled. Promoting a Quick ask supplies its previous text and
-sources to the first saved turn. Later turns resume by ID. `Archive` keeps
-owner-only local snapshots and generated briefs under
-`~/Library/Application Support/Ask Uni`. Temporary conversations stay in
-memory until explicitly saved.
+Ask history, moving large searches off the main thread. A workspace Ask
+records the request and a link to the native session. `PaletteRow` merges
+results by provider and session ID. Opening the link focuses or resumes
+that same conversation. `UniSessionVisibility` still recognizes the
+`.ccs-asks-only` marker on older saved Asks.
 
 ## Embedded sessions
 
@@ -137,10 +128,15 @@ scroll events in that mode. The Scrollback setting selects inline mode instead.
 Both choices apply only to new or resumed internal clients.
 
 The milestone strip overlays the live terminal without changing its size.
-In the normal buffer it indexes retained rows and scrolls directly to them.
-In a mouse-tracked alternate screen the provider owns scrolling. CCS reads
-short saved previews and sends bounded wheel reports, checking the visible
-text between batches. Input, focus loss and session changes cancel the jump.
+The hover area extends past the clickable strip. Native scrollbars and
+split dividers retain their mouse targets. CCS reuses the marks until output
+or layout changes. In the normal buffer it copies unwrapped rows starting
+with a prompt or reply marker and jumps directly to a retained row.
+In a mouse-tracked alternate screen the provider owns scrolling. CCS estimates
+the distance from visible messages and sends a bounded group of wheel reports
+in one write. It checks the next viewport and adjusts for overshoot. Dragging
+updates a single target. Moving off the strip leaves a click in progress,
+while manual input, focus loss and session changes cancel the jump.
 See [measurements](workspace-performance.md).
 
 `WorkspaceBrowser` switches between Topics and Files. Files shows the session

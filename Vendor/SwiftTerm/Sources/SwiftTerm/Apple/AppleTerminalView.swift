@@ -2022,6 +2022,18 @@ extension TerminalView {
         renderOwner.visibleRowsText(rows)
     }
 
+    /// Changes after each parser batch, even before a view redraw.
+    public nonisolated var terminalOutputRevision: UInt64? { renderOwner.outputRevision() }
+
+    /// Copies normal-buffer rows whose first nonblank cell matches a marker.
+    /// Uses absolute row numbers, skipping evicted rows and wrapped continuations.
+    /// Returns nil if the session is unavailable, the alternate buffer is active,
+    /// or the dimensions changed between batches. Each call holds the terminal lock.
+    public nonisolated func normalRowsText(_ rows: Range<Int>, startingWith markers: Set<String>,
+                                           dimensions: TerminalDimensions) -> [(absoluteRow: Int, text: String)]? {
+        renderOwner.normalRowsText(rows, startingWith: markers, dimensions: dimensions)
+    }
+
     /// Returns copied terminal state for status displays and diagnostics.
     public nonisolated func terminalStateSnapshot() -> TerminalViewStateSnapshot {
         renderOwner.stateSnapshot()
@@ -5567,6 +5579,18 @@ extension TerminalView {
             button: button, release: release, motion: motion, shift: shift, meta: meta,
             control: control, col: col, row: row, pixelX: pixelX, pixelY: pixelY)
         else { return }
+        terminalDelegate?.send(source: self, data: bytes[...])
+    }
+
+    /// One PTY write for a vertical wheel gesture. Encode once using the
+    /// active mouse protocol, without synthesizing keyboard input.
+    @MainActor
+    public func sendWheelEvents(up: Bool, count: Int, col: Int, row: Int) {
+        guard count > 0, allowMouseReporting,
+              let event = renderOwner.mouseEventBytes(
+                button: up ? 4 : 5, release: false, motion: false, shift: false, meta: false,
+                control: false, col: col, row: row, pixelX: nil, pixelY: nil) else { return }
+        let bytes = Array(repeatElement(event, count: min(256, count)).joined())
         terminalDelegate?.send(source: self, data: bytes[...])
     }
 

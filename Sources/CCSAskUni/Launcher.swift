@@ -52,8 +52,10 @@ public final class UniController: NSObject {
     }
 
     public var onOpen: (Session?, URL?) -> Bool = { _, _ in false }
-    package var onOpenAsk: (UUID) -> Bool = { _ in false }
-    package var workspaceHasFocus: (UUID) -> Bool = { _ in false }
+    package var startSession: @MainActor (TerminalAsk) async throws -> Session {
+        get { model.startSession }
+        set { model.startSession = newValue }
+    }
     package var onContinue: ((Session) -> Bool)?
     package var onLiveContinue: ((Session) -> Bool)?
     package var onContinuationAlert: ((UUID, String) -> Void)?
@@ -106,16 +108,6 @@ public final class UniController: NSObject {
         }
     }
     public func refreshTopics() { model.refreshTopics() }
-    package func runningAskID(for key: String) -> UUID? {
-        model.jobs.keys.first { model.inFlight[$0]?.key == key || model.conversations[$0]?.nativeKey == key }
-    }
-
-    public func openRunningThread(for key: String) -> Bool {
-        guard let id = runningAskID(for: key) else { return false }
-        openThread(id)
-        return true
-    }
-
     public static var accessDescription: String {
         "Accessibility=\(Capture.hasAccess) ScreenCapture=\(Capture.hasScreenAccess)"
     }
@@ -124,8 +116,6 @@ public final class UniController: NSObject {
         guard self.panel == nil else { return }
         self.panel = panel
         model.onOpen = { [weak self] in self?.onOpen($0, $1) ?? false }
-        model.onOpenAsk = { [weak self] in self?.onOpenAsk($0) ?? false }
-        model.workspaceHasFocus = { [weak self] in self?.workspaceHasFocus($0) ?? false }
         model.onContinue = { [weak self] session in
             guard let self else { return false }
             return self.onContinue?(session) ?? self.onOpen(session, nil)
@@ -209,7 +199,7 @@ public final class UniController: NSObject {
 
     private func updateStatus() {
         let pending = Set(model.pending)
-        let added = pending.subtracting(lastPending).filter { !model.workspaceHasFocus($0) }
+        let added = pending.subtracting(lastPending)
         lastPending = pending
         onStatus(pending.count, model.unread.subtracting(pending).count, model.jobs.count)
         if let id = added.intersection(model.pendingContinuations).first(where: { !model.isFocused($0) }),
@@ -217,7 +207,7 @@ public final class UniController: NSObject {
             onContinuationAlert(id, provider.title)
             return
         }
-        let needsDecision = added.intersection(model.waitingIDs).contains {
+        let needsDecision = added.intersection(model.pendingContinuations).contains {
             !model.isVisible || model.current != $0 || model.showingAccess
         }
         if needsDecision || (!added.isEmpty && model.preferences.alertOnFailure && !model.isVisible) { onAlert() }
@@ -228,8 +218,8 @@ public final class UniController: NSObject {
         model.newQuestion(context: selection, origin: origin.isEmpty && !selection.isEmpty ? "Selection" : origin)
         model.draft.question = question
         model.draft.missedSelectionIn = missedSelectionIn
-        if submit { model.submit() }
         model.presented()
+        if submit { model.submit() }
     }
 
     package func cancelDocsCopy() {
@@ -286,7 +276,7 @@ public final class UniController: NSObject {
 
     public func openThread(_ id: UUID, query: String = "", attaching: Bool = false) {
         let fromSearch = !model.isVisible
-        if !attaching, model.conversations[id]?.workspaceRequest?.pending == true,
+        if !attaching, !model.failedIDs.contains(id), model.conversations[id]?.workspaceRequest != nil,
            model.continueInWorkspace(id) {
             if fromSearch { onDismiss() }
             return
@@ -308,6 +298,13 @@ public final class UniController: NSObject {
     }
 
     package func needsContinuation(_ id: UUID) -> Bool { model.pendingContinuations.contains(id) }
+
+    package func sessionExited(key: String, status: Int32) {
+        guard let item = model.conversations.values.first(where: { $0.nativeKey == key }),
+              item.workspaceRequest != nil else { return }
+        let name = item.provider?.title ?? "Session"
+        model.reportOpenFailure(item.id, message: "\(name) exited (\(status)). Check the session before retrying. Your request text is still available.")
+    }
 
     package func resumeFailed(sessionKey: String) {
         model.resumeFailed(sessionKey: sessionKey)

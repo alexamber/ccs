@@ -157,7 +157,7 @@ final class PaletteCell: NSView {
         texts.alignment = .leading
         texts.spacing = 2
         let origin = row.artifact?.kind ?? item?.provider?.title ?? session?.provider.title
-        let meta = [item?.draft == true ? "Draft" : nil, item?.promoted == true ? "Saved" : nil,
+        let meta = [item?.draft == true ? "Draft" : nil,
                     row.excerpt == nil ? nil : "Content", origin,
                     row.timestamp > 0 ? ageString(row.timestamp) : nil].compactMap { $0 }.joined(separator: "  ·  ")
         let time = NSTextField(labelWithString: meta)

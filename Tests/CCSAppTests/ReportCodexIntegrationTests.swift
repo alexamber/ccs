@@ -256,6 +256,9 @@ final class ReportCodexIntegrationTests: XCTestCase {
 
     }
 
+    // Long enough to require more than one batch of folded wheel reports.
+    private let timelineTurns = 80
+
     private func writeSavedConversation(in folder: URL) throws -> String {
         // Replay an offline saved conversation through the real Codex renderer.
         let savedID = UUID().uuidString.lowercased()
@@ -270,7 +273,7 @@ final class ReportCodexIntegrationTests: XCTestCase {
         try record("session_meta", ["id": savedID, "timestamp": date + ".000Z", "cwd": folder.path,
                                     "originator": "codex_cli_rs", "cli_version": "0.120.0", "source": "cli",
                                     "model_provider": "local-probe", "base_instructions": ["text": "Offline"]])
-        for number in 1...8 {
+        for number in 1...timelineTurns {
             let turn = UUID().uuidString.lowercased()
             try record("event_msg", ["type": "task_started", "turn_id": turn])
             try record("event_msg", ["type": "user_message", "message": "Review pass \(number)", "images": [], "local_images": [], "text_elements": []])
@@ -312,7 +315,7 @@ final class ReportCodexIntegrationTests: XCTestCase {
         probe.timeline.session = saved
         XCTAssertNotNil(saved.transcriptURL)
         let resumed = try XCTUnwrap(probe.terminal)
-        guard waitUntil({ String(decoding: resumed.getBufferAsData(), as: UTF8.self).contains("Report ready 8") }) else {
+        guard waitUntil({ String(decoding: resumed.getBufferAsData(), as: UTF8.self).contains("Report ready \(timelineTurns)") }) else {
             return XCTFail("Missing restored transcript in \(mode) mode")
         }
         if mode == .folded {
@@ -332,14 +335,14 @@ final class ReportCodexIntegrationTests: XCTestCase {
         }
 
         probe.timeline.pointerMoved(to: probe.convert(NSPoint(x: probe.bounds.maxX - 32, y: 130), to: nil))
-        XCTAssertTrue(waitUntil { probe.timeline.stops.count == 17 })
-        XCTAssertEqual(probe.timeline.stops.filter { $0.kind == .prompt }.map(\.text), (1...8).map { "Review pass \($0)" })
-        XCTAssertEqual(probe.timeline.stops.filter { $0.kind == .reply }.map(\.text), (1...8).map { "Report ready \($0)" })
+        XCTAssertTrue(waitUntil { probe.timeline.stops.count == timelineTurns * 2 + 1 })
+        XCTAssertEqual(probe.timeline.stops.filter { $0.kind == .prompt }.map(\.text), (1...timelineTurns).map { "Review pass \($0)" })
+        XCTAssertEqual(probe.timeline.stops.filter { $0.kind == .reply }.map(\.text), (1...timelineTurns).map { "Report ready \($0)" })
         XCTAssertEqual(probe.timeline.stops.last?.kind, .live)
         let original = resumed.frame
         func jump(_ fraction: CGFloat) throws {
             let strip = probe.timeline
-            let point = strip.convert(NSPoint(x: strip.bounds.maxX - 40, y: 48 + fraction * (strip.bounds.height - 74)), to: nil)
+            let point = strip.convert(NSPoint(x: strip.bounds.maxX - 28, y: 48 + fraction * (strip.bounds.height - 74)), to: nil)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let click = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
                     windowNumber: probeWindow.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
@@ -350,16 +353,26 @@ final class ReportCodexIntegrationTests: XCTestCase {
             }
         }
         func visible(_ text: String) -> Bool {
-            resumed.terminalContentSnapshot(region: .viewport)?.rows.contains { $0.text.contains(text) } == true
+            resumed.terminalContentSnapshot(region: .viewport)?.rows.contains {
+                $0.text.trimmingCharacters(in: .whitespaces).hasSuffix(text)
+            } == true
         }
-        try jump(2.0 / 16)
-        guard waitForUI(timeout: 2, { visible("Review pass 2") }) else {
+        // The last target wins even when taps arrive faster than a redraw.
+        try jump(0.5)
+        try jump(1.0 / CGFloat(timelineTurns))
+        // Returning the pointer to the text should hide the strip without
+        // cancelling the selected jump. Manual input still cancels it.
+        probe.timeline.pointerMoved(to: probe.convert(NSPoint(x: 70, y: 130), to: nil))
+        XCTAssertNil(probe.timeline.preview)
+        guard waitForUI(timeout: 1, { visible("Review pass 2") }) else {
             return XCTFail("No movement to pass 2 in \(mode). Key \(probeWindow.isKeyWindow), focus \(probeWindow.firstResponder === resumed), selected \(String(describing: probe.timeline.selected))")
         }
         XCTAssertEqual(resumed.frame, original)
         XCTAssertTrue(probeWindow.firstResponder === resumed)
+        probe.timeline.pointerMoved(to: probe.convert(NSPoint(x: probe.bounds.maxX - 25, y: 130), to: nil))
+        XCTAssertTrue(waitUntil { probe.timeline.stops.count == timelineTurns * 2 + 1 })
         try jump(1)
-        XCTAssertTrue(waitForUI(timeout: 2) { visible("Report ready 8") })
+        XCTAssertTrue(waitForUI(timeout: 1) { visible("Report ready \(timelineTurns)") })
     }
 
     private func verifyInlinePrompt(in probe: ReportEmbeddedTerminal, window probeWindow: NSWindow, capture: String?) throws {

@@ -65,27 +65,17 @@ final class ReportDeskRegistryTests: XCTestCase {
         }
     }
 
-    func testRestoreCannotClaimAConversationWhileAskOwnsTheTurn() throws {
-        _ = NSApplication.shared
+    func testRestoreAndAskCannotClaimTheSamePendingSession() {
         let store = ReportSessionStore()
-        defer { store.stopAll() }
         let key = "codex:" + UUID().uuidString
-        let id = UUID()
-        let item = ReportRunningSession(key: key, title: "Test", folder: NSTemporaryDirectory(),
-                                        provider: "Codex", report: nil)
         XCTAssertTrue(store.reserve(key))
-        store.runningAskID = { $0 == key ? id : nil }
-        // The Ask started after restore reserved the key.
-        XCTAssertThrowsError(try store.start(item, command: "exec /bin/cat", environment: [:]))
-        XCTAssertTrue(store.running.isEmpty)
-        XCTAssertTrue(store.pending.isEmpty)
         XCTAssertFalse(store.reserve(key))
-        store.runningAskID = { _ in nil }
+        store.cancel(key)
         XCTAssertTrue(store.reserve(key))
         store.cancel(key)
     }
 
-    func testAskFollowsItsNativeIDAndSwitchesWithoutLaunchingOrStoppingTerminals() throws {
+    func testOpeningABackgroundSessionUsesItsExistingTerminalAndPreservesOtherWork() throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main)
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -104,70 +94,29 @@ final class ReportDeskRegistryTests: XCTestCase {
         let desk = ReportDesk(engine: engine, defaults: defaults)
         let registry = ReportDeskRegistry { desk }
         defer { desk.header.window?.close(); registry.sessions.stopAll() }
-        let id = UUID()
-        var ask = Session(id: "pending", cwd: home.path, title: "Investigate", provider: .claude)
-        ask.status = "active"
-        let view = NSView()
-        var presentations = 0
-        desk.workspaceAsks = { [ask] }
-        desk.askID = { $0 == ask.key ? id : nil }
-        registry.sessions.runningAskID = { $0 == ask.key && ask.status != "ready" ? id : nil }
-        desk.makeAskView = { selected in
-            XCTAssertEqual(selected, id)
-            presentations += 1
-            return view
-        }
-        XCTAssertFalse(registry.openAsk(UUID(), screen: screen))
-        XCTAssertFalse(registry.hasWorkspace)
-        XCTAssertTrue(registry.openAsk(id, screen: screen))
-        XCTAssertTrue(registry.hasWorkspace)
-        XCTAssertEqual(desk.displayedAskID, id)
-        XCTAssertNil(desk.displayedSession)
-        XCTAssertNotNil(view.window)
-        XCTAssertTrue(registry.sessions.running.isEmpty)
-        ask.id = UUID().uuidString
-        ask.status = "waiting"
-        ask.title = "Check references"
-        desk.refreshActivity()
-        XCTAssertEqual(desk.header.session.title, ask.title)
-        XCTAssertTrue(desk.header.session.toolTip?.contains("Needs attention") == true)
-        XCTAssertTrue(registry.openAsk(id, screen: screen))
-        XCTAssertEqual(presentations, 1)
-        // A direct resume (e.g. from a report) should focus this Ask too.
-        XCTAssertTrue(registry.openSession(ask, screen: screen))
-        XCTAssertEqual(presentations, 1)
-        XCTAssertEqual(desk.displayedAskID, id)
-        XCTAssertTrue(registry.sessions.pending.isEmpty)
-
-        let item = ReportRunningSession(key: "codex:other", title: "Another session", folder: home.path,
-                                        provider: "Codex", report: nil)
+        let request = Session(id: UUID().uuidString, cwd: home.path, title: "Investigate", provider: .claude)
+        let first = ReportRunningSession(key: "codex:other", title: "Another session", folder: home.path,
+                                         provider: "Codex", report: nil)
+        XCTAssertTrue(registry.sessions.reserve(first.key))
+        try registry.sessions.start(first, command: "exec /bin/cat", environment: env)
+        XCTAssertTrue(registry.focusEmbedded(sessionKey: first.key))
+        let item = ReportRunningSession(key: request.key, title: request.title, folder: home.path,
+                                        provider: request.provider.title, report: nil)
         XCTAssertTrue(registry.sessions.reserve(item.key))
         try registry.sessions.start(item, command: "exec /bin/cat", environment: env)
+        registry.sessions.changed()
         let client = try XCTUnwrap(item.terminal.terminal)
-        XCTAssertTrue(registry.focusEmbedded(sessionKey: item.key))
-        XCTAssertTrue(desk.displayedSession === item)
-        XCTAssertNil(view.window)
-        desk.refreshActivity()
-        XCTAssertTrue(desk.displayedSession === item, "Automatic updates cannot take over a terminal")
-        desk.choose(ask.key)
-        XCTAssertEqual(desk.displayedAskID, id)
+        XCTAssertTrue(desk.displayedSession === first)
         XCTAssertNil(client.window)
-        var closedAsk: UUID?
-        desk.onAskClosed = { closedAsk = $0 }
-        desk.closeSessionOrWorkspace()
-        XCTAssertEqual(closedAsk, id)
-        XCTAssertNil(desk.displayedAskID)
-        XCTAssertNil(view.window)
-        XCTAssertTrue(registry.hasWorkspace)
+        XCTAssertTrue(registry.openSession(request, screen: screen))
+        XCTAssertTrue(desk.displayedSession?.terminal.terminal === client)
+        XCTAssertFalse(item.showsAskContinuationHint)
+        desk.choose(first.key)
+        XCTAssertTrue(desk.displayedSession === first)
         desk.choose(item.key)
         XCTAssertTrue(desk.displayedSession?.terminal.terminal === client)
-        XCTAssertEqual(registry.sessions.running.map(\.key), [item.key])
-        // A previously selected history row can also reach the desk without
-        // going through the registry. It must not open another Claude client.
-        desk.openTerminal(folder: home, screen: screen, destination: .launch(.resume(ask), attachHere: true))
-        XCTAssertEqual(desk.displayedAskID, id)
         XCTAssertTrue(registry.sessions.pending.isEmpty)
-        XCTAssertEqual(registry.sessions.running.map(\.key), [item.key])
+        XCTAssertEqual(registry.sessions.running.map(\.key), [item.key, first.key])
     }
 
     func testFailedOpenRestoresMenuBarOnlyMode() throws {

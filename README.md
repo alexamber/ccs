@@ -6,10 +6,10 @@ session or resume a saved one.
 
 Select text and press **Option-Shift-Space** to ask a question in Uni.
 Review the attachment, add an instruction and press **Return** to send it.
-Continue the conversation in the palette or open it in the CCS workspace
-alongside your files.
+Uni answers short text tasks in the palette. Other questions start a regular
+Claude or Codex session in the CCS workspace.
 
-Read [what’s new in CCS 2.4](docs/release-notes-2.4.1.md).
+Read [what’s new in CCS 2.4](docs/release-notes-2.4.2.md).
 Choose **Check for Updates** in CCS to upgrade.
 
 ## Common uses
@@ -26,7 +26,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.4.1/CCS-2.4.1-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.4.2/CCS-2.4.2-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -62,8 +62,8 @@ It backs up an existing app and command before replacing them. If needed, add
 
 ## Use
 
-Press **Option-Space** for Search. Press it again while the list is visible to
-start a session in a new dated folder, even when browsing a topic. **⌘K** in
+Press **Option-Space** to toggle Search. Press it twice quickly to start and
+focus a new dated session, even when browsing a topic. **⌘K** in
 the workspace still opens the **Sessions** pane.
 
 Click the floating unicorn, its docked icon or the CCS menu bar icon to open
@@ -75,8 +75,8 @@ Right-click either icon for **Search CCS…**, **Ask…**, **Capture Screen
 Area…** and **Settings…**. The menu bar also offers **New Dated Session**.
 
 - **All** searches chats, topics and files across dates and enabled providers. Choose a filter or type a prefix such as `chat: rollout`, `ask: timeouts`, `topic: mobile` or `file: launch plan`. Choose **All** to remove a filter while keeping your search words.
-- **Asks** shows Uni history, including quick asks and saved conversations. Type `ask:` to browse or add words to match questions, selected text and answers. A linked provider session appears once. Press **Return** to continue.
-- **Chats** searches local Uni questions and answers alongside indexed Claude and Codex sessions. With an empty query, completed Asks that you’ve read stay in **All** and **Asks** until you add them to the workspace.
+- **Asks** shows quick answers and links to sessions started from Uni. Type `ask:` to browse or add words to match questions, selected text and local answers. Press **Return** to reopen the answer or continue in the same workspace session.
+- **Chats** searches local Uni history alongside indexed Claude and Codex sessions. A linked provider session appears once.
 - **Topics** finds topic names. Press **Return** on a topic to browse its conversations and files.
 - **Files** searches known topic and session folders. Press **Space** on a file to preview it.
 - **Ask** or **Option-Shift-Space** copies the current search text into a question for review. Typing in Search never sends a question.
@@ -84,12 +84,13 @@ Area…** and **Settings…**. The menu bar also offers **New Dated Session**.
 
 New and resumed provider sessions open in CCS by default. To use Terminal.app,
 choose **Settings → Picker → Default terminal → Apple Terminal**.
-Running sessions keep their original terminal.
+Running sessions keep their original terminal. Requests sent to **Workspace**
+from Ask use the embedded CCS terminal.
 
 | Shortcut | Action |
 | --- | --- |
-| Option-Space | Open Search or return to it from Ask |
-| Option-Space again with the list visible | Start a new dated session |
+| Option-Space | Toggle Search or return to it from Ask |
+| Option-Space twice quickly | Start and focus a new dated session |
 | Option-Shift-Space | Ask about selected text or the current search |
 | Cmd-K in Ask | Return to Search |
 | Cmd-K in the workspace | Toggle the Sessions pane |
@@ -129,6 +130,27 @@ Ask Uni is part of CCS. Sign in to your chosen CLI before sending your first
 request. CCS follows the new-session provider by default. Change it in
 **Settings → Ask → Provider** or choose a provider for a new question.
 
+### Where the answer appears
+
+Check the label beside the provider before you send. With **Destination → Auto**,
+CCS picks a destination locally from your instruction.
+
+- **Quick ask** answers in the popup for short edits, translations and summaries. Select a message and choose **Proofread**, **Translate** (to English) or **Summarize**. “Make it shorter” also works as a follow-up.
+- **Workspace ↗** starts a regular Claude or Codex session in the background. The popup closes. Find the session in **Sessions** (⌘K in the workspace), **Active Sessions** (⌥Tab) or **Asks**. Continue there for the full result, follow-ups and any approvals.
+
+For example, “Find my Slack action items from the last three days” goes straight
+to Workspace. So do **Investigate**, **Draft reply**, HTML requests and anything
+CCS can’t identify as a short text task. A workspace follow-up to a quick ask
+includes the earlier text. Reattach any images you still need.
+
+Open the provider menu (for example **Codex · Auto**) to set reasoning
+effort, output format, public web access or destination. Choose **Workspace**
+to start a session even for a short edit. **Temporary** keeps the conversation
+in memory and requests a nonpersistent provider run. Change defaults in
+**Settings → Ask**.
+
+### Attach context
+
 Press **Option-Shift-Space** to attach selected text or start a blank question.
 Drag across text in the focused CCS terminal, then press the shortcut.
 CCS attaches the highlighted cells without copying them to the clipboard.
@@ -136,9 +158,9 @@ If you open Search first with **Option-Space**, the field stays empty. Choose
 **Ask about selection** to use the highlighted cells with your query.
 In a terminal that handles mouse input, use **Control-drag** to send a drag
 to the running program. Other apps can share text through Accessibility.
-The card above the input holds the reference text. Press **Return** to explain
-it, or type an instruction. Click the card to review the text or choose **Use
-as question** to move it to the empty question field. If the selection is
+The card above the input holds the reference text. Press **Return** for an
+explanation or type an instruction. Click the card to review the text or choose
+**Use as question** to move it into the empty question field. If the selection is
 unavailable, **⇧⌘V** attaches copied text. **⌘V** pastes into the field.
 
 **Google Docs in Chrome** can show a highlight inside a canvas while the
@@ -163,90 +185,55 @@ For a screenshot, press **Shift-Option-4** and draw a rectangle. In Ask,
 image. Add an instruction such as “Draft a reply” or “Make a short HTML brief.”
 Use **Shift-Return** for a new line and **Return** to send.
 
-Use **⇧⌘C** to copy the answer summary or **⌘O** to open a local HTML brief.
-Keep a temporary conversation before opening its brief. Type a follow-up to
-continue in Ask. While a request runs, choose **Open in workspace** (⌘Return)
-to see the same progress, answer questions, review approvals or stop the job
-in CCS. After it finishes, **⌘Return** opens the provider session or a local
-transcript. While its terminal is open, continue there. With the workspace Ask
-focused, **⌘W** hides a running request or clears a finished result from
-the active list. Find it again under **Asks**.
+CCS uses Accessibility to read selections in other apps and Screen Recording
+to capture a region. Pasting and selecting text in the embedded terminal
+work without either permission.
 
-Press **Esc** to close Ask. A running request continues in the background.
-Use **Back** or **⌘K** to return to the list. Search by a question,
-selected text or an answer. Opening a result leaves a new capture in its own
-draft. To move it into an existing Uni conversation, go back from the new
-question, highlight the conversation and choose **Attach selection**. When
-that action is visible, **⌘Return** also attaches the selection. Review the
-combined draft and press **Return** when ready to send.
+### Continue or stop
 
-Search uses yellow for working and green for ready. A purple check means a result arrived while you were away. Opening that Ask clears the check. A purple exclamation mark signals a request for input, an approval or a problem. It stays until the issue is resolved or the warning is dismissed.
+Press **Esc** to hide Ask or **⌘K** to return to Search. Work continues
+when you close the popup. Type `ask:` to find previous requests. Opening a
+result leaves a new capture in its own draft. To move it into a compatible
+conversation, highlight the row and choose **Attach selection** (⌘Return)
+when available. Review the draft and press **Return** to send.
 
-The menu bar icon shows **…** while a request runs, a dot for unread answers
-and **!** with a count for requests that need attention. Open the palette
-to return to a draft, check progress or retry a failed request.
+For an inline answer, use **⇧⌘C** to copy the summary, **⌘O** to open a local
+HTML brief or **⌘Return** to review the transcript. Opening a brief or transcript
+saves a quick ask. Choose **Keep** before opening a temporary answer as a brief.
+Hover over the usage line for available timing, token and cost details.
+**Stop** cancels an inline request.
 
-CCS uses Accessibility to read selections in other apps and Screen Recording to
-capture a region. Pasting and selecting text in the embedded terminal work
-without either permission.
+For a workspace session, yellow means working and green means ready. A purple
+check marks a result that arrived while you were away. A purple exclamation
+mark means the session needs attention. Open it to answer the provider or
+stop the task using its usual controls. Check any actions already taken before
+retrying. Manage workspace alerts in **Settings → Floating unicorn**.
 
-Open the provider menu (for example **Codex · Auto**) to choose reasoning
-effort, output format, web access or history for this request. **⌘G** toggles
-public web access. Change defaults in **Settings → Ask**.
+### Tools and privacy
 
-With **History → Auto**, submit a question to start a Claude or Codex session
-in the background. Type a follow-up to resume the same provider and session.
-The instruction can adjust reasoning effort locally without a second model call.
-Selected messages and screenshots are reference material.
+Set up Slack, Jira, GitHub or other tools in your chosen CLI. Workspace
+requests use the provider’s regular permissions and trust checks. A new
+session starts in its own Ask folder, so project-specific connections may
+be unavailable. The provider may ask you to approve a tool or run it under
+an existing rule. Ask for a draft if you only want text.
 
-- **All** includes native Asks even after you read them. Choose **Asks** or type **ask:** to search only Ask history.
-- **Auto** adds investigations, analyses and HTML requests to **Sessions** in the background. Other saved requests appear there when a tool runs or the provider asks for input. A simple edit stays in Asks. Choose **History → Workspace** to show the request in Sessions from the start. You can also open, pin or file a saved Ask later.
-- **Quick asks** include the Proofread, Translate (to English), Explain and Draft reply shortcuts with default settings. Investigate starts a session. You can also choose **Quick ask** explicitly. Quick asks skip native session history and keep text locally for seven days by default. A typed follow-up normally starts a session with the earlier text and sources. Reattach any needed images. Choose **Stay a quick ask** to keep the follow-up lightweight.
-- **Temporary** keeps the thread in memory. It skips Uni's archive and requests a nonpersistent provider run. Keep it explicitly to save it.
+**⌘G** toggles public web access for the current request. **Auto** lets the
+provider decide when to search. **Off** asks the provider to avoid public
+searches and uses its built-in restrictions where supported. Other tools
+can still use the network. Quick and Temporary asks use restricted tools.
 
-Topic suggestions require a choice. **Save to topic** can link the whole thread or write just one answer, a finding or an HTML brief into the selected folder. Saving an excerpt leaves the rest of the conversation out of that topic. Filing never edits the topic brief.
+The selected provider receives your submitted question and attachments.
+Quick asks stay in local history for seven days by default. Choose **Keep**
+or pin one to save it. **Save to topic** can link the whole thread or export
+an answer, finding or HTML brief without changing the topic brief.
 
-The selected provider receives your submitted question and attachments. Uni's archive is owner-only plaintext in `~/Library/Application Support/Ask Uni`. Deleting a local copy leaves provider records and separately exported files in place. Saved provider sessions may contain images. Provider-side data policies still apply to quick and temporary requests.
-
-A native session starts in its own Ask directory. Configure and sign in to
-tools such as Slack, Jira or GitHub in the selected CLI. Project-specific
-connections may be absent. The provider can use available tools for research,
-browser work and actions. Codex starts in a read-only sandbox with approvals
-on request. Under **Settings → Ask → Tools**, Claude permissions default to
-**Auto**. For research, CCS allows specific Slack, Jira and GitHub read tools
-for that turn. This can include private channels you can access. CCS adds no
-write permissions. Choose **Manual** to use your existing Claude rules alone.
-Claude's explicit ask and deny rules still apply. The same settings pane
-controls whether sessions can use subagents.
-Scheduling requires a configured scheduling tool. Verify that a job was created
-before relying on it. Public web **Auto** lets the provider decide when to
-search. **Off** disables built-in web search. Other tools can still use the
-network. Quick and Temporary requests use a separate restricted runner. Only
-that runner uses the optional list of approved Codex HTTPS reads.
-
-Uni shows provider progress updates, questions and permission requests in the
-popup. Uni keeps answer previews in memory. Ask history can include finished
-answers and links to requests continued in the workspace.
-**Allow once** answers the current request. The provider may already allow
-a tool without prompting. Ask for a draft when you only want text.
-If Uni is hidden, the menu bar and the palette flag requests awaiting input.
-
-If a form or verification step needs the full terminal, CCS flags the request
-and waits for you. Choose **Continue in Codex** or **Continue in Claude** in
-Ask or the notification, or find the request in **Asks** and press **Return**.
-You can also open the session from the workspace Ask view.
-
-When the local Codex server is running, the terminal can attach to the
-live turn. Answer the pending prompt there. Claude and standalone Codex
-restore the saved conversation. If the prompt expired, review the last step
-and type `continue` if needed. CCS keeps the selected provider and never
-resends the original request or approves an action during this switch.
-
-Press Esc to hide a request or **Stop** to cancel it. A stopped request may
-already have performed work. Check the session before repeating it.
-Hover over the usage line below an answer for response times and token
-counts when available. Codex reports session tokens and Claude reports turn
-tokens. Cost estimates cover the session. Providers may omit these figures.
+Uni stores owner-only plaintext history under
+`~/Library/Application Support/Ask Uni`. For workspace requests, this includes
+the request and a link to the session. CCS may stage request text and images
+in private files while the terminal runs. Provider transcripts can retain
+these contents. Removing a local Ask leaves provider records and separately
+exported files intact. Provider data policies also apply to Quick and
+Temporary requests.
 
 ## Terminal session labels
 
@@ -437,11 +424,11 @@ mode and allow microphone access for CCS when macOS asks. Review that choice
 in **System Settings → Privacy & Security → Microphone**. CCS does not
 request microphone access on launch.
 
-Hover just inside the right edge of the terminal or move vertically there to reveal the milestone strip. The scrollbar and divider stay clear. Blue marks show prompts and purple marks show replies. Hover to preview, then click or drag to scroll the conversation in place. The green dot returns to the latest output.
+Move near the terminal’s right edge to reveal the milestone strip. The scrollbar and pane divider stay available for dragging. Blue marks show prompts and purple marks show replies. Hover to preview, then click or drag to scroll the conversation in place. The green dot returns to the latest output.
 
 In **Settings → Sessions → Codex transcript**, choose how new and reopened CCS terminals display commands. The choice leaves Apple Terminal and your Codex configuration unchanged.
 
-- **Fold commands** (default) lets Codex group commands and manage scrolling. CCS uses the local transcript for milestone previews and sends wheel events to the running terminal. Scrolling stops if the target is unreachable or you take over. Wrapped or repeated text can make a jump approximate.
+- **Fold commands** (default) lets Codex group commands and manage scrolling. CCS previews messages from the local transcript and adjusts the size of each scroll step to the distance. Move away after clicking to read the conversation. Typing or scrolling manually stops the jump. Wrapped or repeated text can make a jump approximate.
 - **Scrollback** keeps the inline transcript and jumps directly to rows in the live terminal and its 1,500 lines of scrollback. Older saved messages stay out of the strip.
 
 Scrolling over the active terminal gives it keyboard focus. Trackpad scrolling follows macOS distance and momentum in whole terminal rows. In mouse mode, the terminal app decides how far each wheel notch moves. Typing while reading older output brings the live prompt back into view.
@@ -453,6 +440,8 @@ Press **⇧⌘E** to toggle **Files**, or choose it in the sidebar. **Files** st
 Click the path above the tree to browse another directory without changing the terminal’s working directory. Use **… → Return to Session Folder** to go back. Switching sessions also resets this choice, even when both sessions share a folder. **… → Refresh Files** reloads the listing manually. Expand folders with a click or use the arrow keys and Return. With focus in the sidebar, ⌘F selects its search field. The highlighted row is the target of Return and ⌘C.
 
 Search by name or relative path to find files inside collapsed folders. Use **Show in Tree** or **Esc** on a result to reveal its location. CCS searches names locally, checks common dependency and build directories last, and displays up to 200 matches. It never follows links or searches inside packages. Large trees can show partial results after 30,000 entries, 32 folder levels or about four seconds. You can still browse folders directly.
+
+Right-click a document in Search, Files or the workspace title bar and choose **Open in [app]**. CCS uses the macOS default for that file. For example, an HTML file shows **Open in Google Chrome** when Chrome is its default. Clicking the document still opens its CCS preview.
 
 Select a file or folder in **Files** and press **⌘C** to copy it. Use **⌘V** in Finder or another app that accepts files. Right-click a row or the document name for **Copy**, **Copy Filename** (or **Copy Folder Name**), **Copy Path** and **Reveal in Finder**. Filename and path commands copy plain text.
 

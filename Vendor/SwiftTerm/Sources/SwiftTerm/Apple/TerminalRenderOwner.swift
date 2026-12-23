@@ -144,6 +144,7 @@ private final class TerminalRenderSession {
     let selection: SelectionService
     let search: SearchService
     let snapshot = TerminalSnapshot()
+    var outputRevision: UInt64 = 0  // Protected by terminalLock along with the parser.
 
     init(terminal: Terminal, selection: SelectionService, search: SearchService) {
         self.terminal = terminal
@@ -298,6 +299,7 @@ final class TerminalRenderOwner: Sendable {
             session.search.invalidate()
             let selectedContent = session.selection.captureSelectedContent()
             body(terminal)
+            session.outputRevision &+= 1
             if let selectedContent {
                 session.selection.clearIfSelectedContentChanged(from: selectedContent)
             }
@@ -380,6 +382,36 @@ final class TerminalRenderOwner: Sendable {
                 guard lineIndex >= 0, lineIndex < buffer.lines.count else { return nil }
                 return terminal.displayText(
                     buffer: buffer, line: lineIndex, columns: terminal.cols)
+            }
+        }
+    }
+
+    func outputRevision() -> UInt64? {
+        guard let session = currentSession() else { return nil }
+        return session.terminal.terminalLock.withLock { session.outputRevision }
+    }
+
+    func normalRowsText(_ rows: Range<Int>, startingWith markers: Set<String>,
+                        dimensions: TerminalDimensions) -> [(absoluteRow: Int, text: String)]? {
+        guard let terminal = currentSession()?.terminal else { return nil }
+        return terminal.terminalLock.withLock {
+            let buffer = terminal.displayBuffer
+            guard !terminal.isDisplayBufferAlternate,
+                  buffer.cols == dimensions.cols, buffer.rows == dimensions.rows else { return nil }
+            let retained = buffer.linesTop..<(buffer.linesTop + buffer.lines.count)
+            return rows.clamped(to: retained).compactMap { row -> (Int, String)? in
+                let index = row - buffer.linesTop
+                let line = buffer.lines[index]
+                guard !line.isWrapped else { return nil }
+                for column in 0..<min(buffer.cols, line.count) {
+                    let cell = line.packedView(at: column)
+                    let code = cell.code
+                    if (code == 0 || code == 32) && cell.isSimpleRune { continue }
+                    // Match the whole cell so a decorated glyph can't impersonate a marker.
+                    guard markers.contains(cell.getText()) else { return nil }
+                    return (row, terminal.displayText(buffer: buffer, line: index, columns: buffer.cols))
+                }
+                return nil
             }
         }
     }

@@ -14,18 +14,18 @@ Run `bash scripts/dev.sh plan` to preview the checks for uncommitted changes. Ru
 
 Regular app tests may open windows. The default selection leaves full-screen transitions and benchmarks to explicit commands. Keep the desktop unlocked and undisturbed for `screen`, `benchmark` and `desktop`. Release preparation includes `desktop`, which includes `screen`. Timing trials are separate.
 
-The Ask tests use local fixtures and simulated provider events. They cover
-request options, session IDs, approval handling and history without using
-provider quotas. `WorkspaceAskTests` and `ReportDeskRegistryTests` check
-promotion, live controls and session ownership. `ReportSessionPickerTests`
-covers Claude background jobs with and without a usable job ID.
+The Ask tests use local fixtures to check routing, history and retention.
+`WorkspaceAskLaunchTests` and `ReportDeskRegistryTests` cover starting
+interactive sessions, handling early exits and keeping a single terminal
+per session. `ReportSessionPickerTests` covers Claude background jobs with
+and without a usable job ID.
 
-To test a pending approval in the workspace and cancellation
-via Stop and Quit, run the following command. It starts the installed Codex
-server with an isolated home, a local model fixture and a test tool.
+To check the first message and image in a shared and a standalone Codex
+session, run the installed Codex CLI against an isolated local fixture.
+This check uses no provider quota.
 
 ```sh
-CCS_TEST_REPORT_CODEX=$(command -v codex) swift test --filter LiveCodexAskTests
+CCS_TEST_REPORT_CODEX=$(command -v codex) swift test --filter WorkspaceAskLaunchTests.testCodexInteractiveFirstMessage
 ```
 
 Follow the [manual checklist](releasing.md#manual-sign-off-checklist)

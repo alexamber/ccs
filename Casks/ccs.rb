@@ -1,6 +1,6 @@
 cask "ccs" do
-  version "2.4.1"
-  sha256 "fdf27597dc085e704f0be06296452ee761da5f241c9f9a8117fee4d196f7cf56"
+  version "2.4.2"
+  sha256 "d262507f031600c1f9c1c954d3b869a829aabc90430c2516f627bac23b51f9d8"
   url "https://github.com/alexamber/ccs/releases/download/v#{version}/CCS-#{version}-macos-universal.dmg"
   name "CCS"
   desc "Native macOS and terminal picker for Claude Code and Codex"

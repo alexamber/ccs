@@ -17,13 +17,13 @@ enum NativeEngine {
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let short = !request.durable && request.effort == "low" && !request.web && request.workTools.isEmpty
+        let short = !request.durable && request.effort == "low" && !request.web
         return try await run(request, executable: executable, timeout: .seconds(short ? 120 : 1200), scratch: scratch)
     }
 
     static func run(_ request: UniRequest, executable: URL, timeout: Duration, scratch: URL? = nil) async throws -> UniResponse {
         try Task.checkCancellation()
-        if let id = request.sessionID, !request.durable || UUID(uuidString: id) == nil { throw Failure.invalidSession }
+        guard !request.durable, request.sessionID == nil else { throw Failure.invalidSession }
         guard ["low", "medium", "high", "xhigh", "max"].contains(request.effort) else { throw Failure.effort }
         if let image = request.image {
             guard image.count < 12 * 1_024 * 1_024, image.starts(with: [137, 80, 78, 71, 13, 10, 26, 10])
@@ -34,21 +34,6 @@ enum NativeEngine {
         let instructions = Provider.instructions(request)
         let payload = try Provider.Input(request).payload(for: request)
         guard payload.count <= 1_048_576 else { throw Failure.historyTooLarge }
-        if request.durable {
-            let response: UniResponse
-            switch request.provider {
-            case .codex:
-                response = try await CodexAskSession.run(request, executable: executable, payload: payload,
-                                                         instructions: instructions, scratch: dir, timeout: timeout)
-            case .claude:
-                response = try await ClaudeAskSession.run(request, executable: executable, payload: payload,
-                                                          instructions: instructions, scratch: dir, timeout: timeout)
-            }
-            guard let id = response.sessionID, UUID(uuidString: id) != nil,
-                  request.sessionID == nil || request.sessionID?.lowercased() == id.lowercased()
-                else { throw Failure.invalidSession }
-            return response
-        }
         let cli = Process()
         cli.executableURL = executable
         cli.currentDirectoryURL = request.directory
@@ -57,9 +42,8 @@ enum NativeEngine {
         switch request.provider {
         case .codex:
             prompt = payload
-            cli.arguments = try codexArguments(request, executable: executable, instructions: instructions, dir: dir)
+            cli.arguments = try codexArguments(request, instructions: instructions, dir: dir)
         case .claude:
-            guard request.workTools.isEmpty else { throw Failure.workTools }
             // Avoid accidentally reusing a containing CLI process's session.
             for key in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID"] { environment[key] = nil }
             cli.arguments = claudeArguments(request, instructions: instructions)
@@ -83,16 +67,14 @@ enum NativeEngine {
         return UniResponse(answer: answer, sessionID: nil, usage: result.usage)
     }
 
-    private static func codexArguments(_ r: UniRequest, executable: URL, instructions: String, dir: URL) throws -> [String] {
+    private static func codexArguments(_ r: UniRequest, instructions: String, dir: URL) throws -> [String] {
         let policy = try JSONEncoder().encode(instructions)
-        let mcp = try NativeWorkTools.configuration(r.workTools, executable: executable, environment: r.environment)
-        // exec rejects manual approval requests, including MCP calls without
-        // a read-only annotation. Never route those requests to an auto-approver.
+        // Inline edits run without MCP, shell commands or provider history.
         var args = ["--no-daemon", "exec", "--ignore-user-config", "--skip-git-repo-check",
                     "--sandbox", "read-only", "--json",
-                    "-c", r.workTools.isEmpty ? "approval_policy=\"never\"" : "approval_policy=\"on-request\"",
+                    "-c", "approval_policy=\"never\"",
                     "-c", "approvals_reviewer=\"user\"", "-c", "project_doc_max_bytes=0",
-                    "-c", "history.persistence=\"none\"", "-c", "mcp_servers=" + mcp,
+                    "-c", "history.persistence=\"none\"", "-c", "mcp_servers={}",
                     "-c", "features.skip_host_skill_discovery=true",
                     "-c", "model_reasoning_effort=\"\(r.effort)\"",
                     "-c", r.web ? "web_search=\"live\"" : "web_search=\"disabled\"",
@@ -117,7 +99,7 @@ enum NativeEngine {
         var tools = [String]()
         var blocked = ["Bash", "PowerShell", "Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit", "WebFetch"]
         if r.web { tools.append("WebSearch") } else { blocked.append("WebSearch") }
-        if r.allowAgents { tools.append("Agent") } else { blocked.append("Agent") }
+        blocked.append("Agent")
         // Keep OAuth login while excluding local tools, arbitrary MCP servers,
         // personal plugins and inherited settings. Avoid persisting the compact
         // response contract as the system prompt of a later full CCS session.

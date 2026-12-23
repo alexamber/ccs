@@ -4,6 +4,62 @@ import CCSCore
 @testable import CCSApp
 
 final class FileContextMenuTests: XCTestCase {
+    func testOpenInDefaultAppUsesClickedLocalDocumentAndCurrentHandler() throws {
+        _ = NSApplication.shared
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + " Plan.html")
+        try "<p>Report</p>".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let commands = NSMenu()
+        commands.addItem(withTitle: "Show Document", action: nil, keyEquivalent: "")
+        var application = URL(fileURLWithPath: "/Applications/Google Chrome.app")
+        var opened = [URL]()
+        func menu() throws -> FileContextMenu {
+            try XCTUnwrap(FileContextMenu(url: file, including: commands, application: {
+                XCTAssertEqual($0, file)
+                return application
+            }, opener: { opened.append($0); return true }))
+        }
+        let first = try menu()
+        XCTAssertNotNil(first.item(withTitle: "Show Document"))
+        let item = try XCTUnwrap(first.item(withTitle: "Open in Google Chrome"))
+        XCTAssertTrue(opened.isEmpty)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        XCTAssertEqual(opened, [file])
+        application = URL(fileURLWithPath: "/Applications/Safari.app")
+        XCTAssertNotNil(try menu().item(withTitle: "Open in Safari"))
+        XCTAssertNil(DefaultFileApp.title(for: file, application: { _ in nil }))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        XCTAssertFalse(DefaultFileApp.canOpen(file))
+    }
+
+    func testOnlyLocalDocumentsOfferExternalOpen() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = folder.appendingPathComponent("task.sh")
+        let link = folder.appendingPathComponent("alias.html")
+        try "#!/bin/sh".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: script)
+        for url in [folder, script, link, folder.appendingPathComponent("missing.txt"),
+                    try XCTUnwrap(URL(string: "https://example.com/report.html")),
+                    try XCTUnwrap(URL(string: "file://elsewhere/tmp/report.html"))] {
+            XCTAssertNil(DefaultFileApp.title(for: url, application: { _ in
+                XCTFail("Should skip application lookup for \(url)")
+                return nil
+            }))
+        }
+    }
+
+    func testExplicitExternalOpenBypassesWorkspaceAndUsesBrowserOpener() {
+        _ = NSApplication.shared
+        var opened = [SessionArtifact]()
+        let browser = ArtifactBrowser(opener: { opened.append($0); return true })
+        browser.onOpenReport = { _, _ in XCTFail("Explicit external open must skip the workspace"); return false }
+        let file = SessionArtifact(url: URL(fileURLWithPath: "/tmp/plan.html"), relativePath: "plan.html", modifiedAt: Date())
+        XCTAssertTrue(browser.open(file, external: true))
+        XCTAssertEqual(opened, [file])
+    }
+
     func testCopiesPlainTextAndKeepsTitleActions() throws {
         _ = NSApplication.shared
         let board = NSPasteboard.withUniqueName()

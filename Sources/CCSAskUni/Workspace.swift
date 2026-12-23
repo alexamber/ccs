@@ -79,27 +79,14 @@ final class Workspace {
     var retention: Retention { plan.retention }
     var webChoice: WebMode { draft.webChoice ?? (draft.web ? .on : preferences.web) }
     var effort: Effort { draft.effort ?? preferences.effort }
-    var runs = [UUID: WorkspaceAsk]()
-    var viewedAsk: UUID?
-    var workspaceHasFocus: (UUID) -> Bool = { _ in false }
-    var onOpenAsk: (UUID) -> Bool = { _ in false }
-    var canOpenInCCS: Bool {
-        if busy { return runs[current] != nil && runs[current]?.retention != .temporary }
-        return thread != nil || interruptedSession != nil
+    var startSession: @MainActor (TerminalAsk) async throws -> Session = { _ in
+        throw CCSError.message("The CCS workspace is unavailable. Try again.")
     }
-    private(set) var inFlight = [UUID: Session]()
-    var interruptedSession: Session? { busy ? nil : inFlight[current] }
-    private(set) var previews = [UUID: AskPreview]()
-    var currentPreview: AskPreview? { previews[current] }
-    private(set) var progress = [UUID: String]()
-    var currentProgress: String? { progress[current] }
-    private(set) var questions = [UUID: PendingAsk]()
+    var canOpenInCCS: Bool { !busy && thread != nil && thread?.retention != .temporary }
     private(set) var pendingContinuations = Set<UUID>()
-    var waitingIDs: Set<UUID> { Set(questions.keys).union(pendingContinuations) }
-    var prompt: AskPrompt? { questions[current]?.prompt }
     private(set) var suggestion: SessionTopic?
     var pending: [UUID] {
-        let waiting = waitingIDs
+        let waiting = pendingContinuations
         return Array(waiting) + warnings.keys.filter {
             !waiting.contains($0) && (drafts[$0]?.ready == true || conversations[$0] != nil)
         }
@@ -112,7 +99,6 @@ final class Workspace {
     private(set) var jobs: [UUID: Task<Void, Never>] = [:]
     private(set) var warnings: [UUID: String] = [:]
     private(set) var unread: Set<UUID> = []
-    private(set) var pendingPromotions: Set<UUID> = []
     private(set) var current = UUID() { didSet { cachedPlan = nil } }
     private(set) var matchTurn: UUID?
     private(set) var focusID = 0
@@ -186,14 +172,6 @@ final class Workspace {
         if let thread, thread.workspaceRequest != nil {
             if !busy && !thread.turns.isEmpty { return 494 }
             return warning == nil ? 186 : 208
-        }
-        if let prompt {
-            let text = (prompt.title + "\n" + prompt.detail) as NSString
-            let rect = text.boundingRect(with: NSSize(width: 480, height: 500),
-                options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)])
-            let controls: CGFloat = prompt.isApproval ? 208 : 248
-            return min(438, controls + ceil(rect.height))
         }
         let notice: CGFloat = message == nil ? 0 : 62
         if let thread, let turn = thread.turns.first {
@@ -379,46 +357,6 @@ final class Workspace {
         submit()
     }
 
-    func resolvePrompt(_ token: UUID, thread id: UUID, answer: String?) {
-        guard let waiting = questions[id], waiting.prompt.id == token else { return }
-        questions[id] = nil
-        waiting.finish(answer)
-        if current == id { onResize() }
-        onStatus(); onChanged()
-    }
-
-    private func interaction(for id: UUID, provider: CCSCore.Provider, directory: URL, durable: Bool) -> AskInteraction {
-        AskInteraction(onStart: { [weak self] nativeID in
-            guard durable, let self, self.jobs[id] != nil, !Task.isCancelled,
-                  let uuid = UUID(uuidString: nativeID), self.inFlight[id] == nil else { return }
-            if let expected = self.conversations[id]?.sessionID, UUID(uuidString: expected) != uuid { return }
-            self.inFlight[id] = Session(id: nativeID, cwd: directory.path, mtime: Date().timeIntervalSince1970,
-                                        title: self.drafts[id]?.label ?? "Ask Uni", provider: provider)
-            self.onStatus()
-            self.onChanged()
-        }, onProgress: { [weak self] label in
-            guard let self, self.jobs[id] != nil, !Task.isCancelled else { return }
-            self.progress[id] = label.singleLine.clipped(90)
-            if durable { self.revealRun(id) }
-        }, onPreview: { [weak self] preview in
-            guard let self, self.jobs[id] != nil, !Task.isCancelled else { return }
-            self.previews[id] = preview
-        }, onPrompt: { [weak self] prompt in
-            guard let self, self.jobs[id] != nil, self.questions[id] == nil else { return nil }
-            return await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    guard !Task.isCancelled else { continuation.resume(returning: nil); return }
-                    if durable { self.revealRun(id) }
-                    self.questions[id] = PendingAsk(prompt, continuation)
-                    if self.current == id { self.onResize() }
-                    self.onStatus(); self.onChanged()
-                }
-            } onCancel: { [weak self] in
-                Task { @MainActor in self?.resolvePrompt(prompt.id, thread: id, answer: nil) }
-            }
-        })
-    }
-
     private func failed(_ id: UUID, error: Error) {
         warnings[id] = error.localizedDescription
         finish(id)
@@ -426,37 +364,6 @@ final class Workspace {
 
     func isFocused(_ id: UUID) -> Bool {
         id == current && isVisible && !showingAccess && !editing && !confirmingDelete && panelHasFocus()
-    }
-
-    /// Once the provider accepts the turn, Return must never resubmit its original
-    /// instructions. Keep a searchable link even if CCS quits before the user returns.
-    private func handoff(_ id: UUID, session: Session, input: Draft, live: Bool = false) {
-        revealRun(id)
-        var item = conversations[id] ?? Conversation(id: id)
-        item.provider = session.provider
-        item.sessionID = session.id
-        item.directory = session.cwd
-        item.kind = .saved
-        item.hiddenFromWorkspace = runs[id]?.visible != true
-        item.updated = Date()
-        item.workspaceRequest = WorkspaceRequest(question: input.question.trimmed, context: input.requestContext,
-                                                 origin: input.origin, live: live ? true : nil)
-        conversations[id] = item
-        drafts[id] = nil
-        draftDates[id] = nil
-        inFlight[id] = nil
-        do { try archive.save(item) }
-        catch { warnings[id] = "Couldn’t save this request in Ask history. " + error.localizedDescription }
-
-        // The user may be typing in a different window. Offer the exact
-        // terminal on Return without activating it or replaying the request.
-        jobs[id] = nil
-        progress[id] = nil
-        previews[id] = nil
-        pendingContinuations.insert(id)
-        if id == current && isVisible { onResize() }
-        onStatus()
-        onChanged()
     }
 
     /// Resume the provider record, never replay a tool call or send terminal input.
@@ -482,10 +389,8 @@ final class Workspace {
             pendingContinuations.remove(id)
             warnings[id] = nil
             unread.remove(id)
-            pendingPromotions.remove(id)
             do { try archive.save(item) }
             catch { startupMessage = "Couldn’t update Ask history. " + error.localizedDescription }
-            runs[id] = nil
             if current == id && isVisible { close() }
             onStatus()
             onChanged()
@@ -510,35 +415,16 @@ final class Workspace {
         onChanged()
     }
 
-    func acknowledgeWorkspace(_ id: UUID) {
-        guard workspaceHasFocus(id) else { return }
-        pendingPromotions.remove(id)
-        if unread.remove(id) != nil { onStatus(); onChanged() }
-    }
-
-    /// Only acknowledge an answer when its thread is on screen. A background
-    /// promotion stays marked in the palette until that exact conversation opens.
     private func acknowledgeCurrent() {
-        guard isVisible, !showingAccess, !editing else { return }
-        unread.remove(current)
-        if pendingPromotions.remove(current) != nil {
-            let destination = thread?.nativeKey != nil ? provider.label : "history"
-            toast("Saved to " + destination + " · Previous text included")
-        }
+        if isVisible && !showingAccess && !editing { unread.remove(current) }
     }
 
     private func finish(_ id: UUID) {
         jobs[id] = nil
-        progress[id] = nil
-        previews[id] = nil
         if id == current && isVisible && !showingAccess && !editing {
             acknowledgeCurrent()
             focus(); onResize()
-        } else if workspaceHasFocus(id) {
-            unread.remove(id)
-            pendingPromotions.remove(id)
         } else { unread.insert(id) }
-        if runs[id]?.visible != true { runs[id] = nil }
         onStatus()
         onChanged()
     }
@@ -547,9 +433,6 @@ final class Workspace {
         let active = Array(jobs.values)
         jobs.removeAll()
         for job in active { job.cancel() }
-        let pending = questions
-        questions.removeAll()
-        for question in pending.values { question.finish(nil) }
         return active
     }
 
@@ -558,11 +441,6 @@ final class Workspace {
     func cancel(_ id: UUID) {
         guard let job = jobs.removeValue(forKey: id) else { return }
         job.cancel()
-        runs[id]?.stopped = true
-        questions.removeValue(forKey: id)?.finish(nil)
-        progress[id] = nil
-        previews[id] = nil
-        if runs[id]?.visible != true { runs[id] = nil }
         if id == current { focus(); onResize() }
         onChanged()
         onStatus()
@@ -572,10 +450,7 @@ final class Workspace {
         drafts[id] = nil; draftDates[id] = nil; warnings[id] = nil
         unread.remove(id)
         pendingContinuations.remove(id)
-        pendingPromotions.remove(id)
-        inFlight[id] = nil
         conversations[id] = nil
-        runs[id] = nil
         onStatus()
     }
 
@@ -605,7 +480,7 @@ final class Workspace {
             banner("Keep this conversation before writing an HTML file to disk.")
             return
         }
-        if let item = thread, item.retention == .quick, preferences.autoPromote, !retain(item) { return }
+        if let item = thread, item.retention == .quick, !retain(item) { return }
         do {
             let url = try archive.brief(for: turn)
             if !NSWorkspace.shared.open(url) { banner("Couldn’t open the local HTML brief.") }
@@ -679,13 +554,18 @@ extension Workspace {
 
     func openInCCS() {
         guard canOpenInCCS else { return }
-        if busy {
-            guard revealRun(current, explicit: true) else { return }
-            if onOpenAsk(current) { close() }
-            else { toast("Workspace unavailable. Try again.") }
-        } else {
-            _ = openSession(current)
-        }
+        _ = openSession(current)
+    }
+
+    func reviewRequest(_ request: WorkspaceRequest) {
+        let provider = self.provider
+        let marker = "[Image supplied for this turn]"
+        let image = request.context.hasPrefix(marker)
+        newQuestion(context: image ? String(request.context.dropFirst(marker.count)).trimmed : request.context,
+                    origin: request.origin)
+        draft.provider = provider
+        draft.question = request.question
+        if image { banner("Reattach the original screenshot if needed.") }
     }
 
     func reportOpenFailure(_ id: UUID, message: String) {
@@ -706,10 +586,7 @@ extension Workspace {
         }
         do {
             let opened: Bool
-            if let interrupted = inFlight[id], interrupted.key != source?.nativeKey {
-                _ = try archive.prepareSession(id, asksOnly: false)
-                opened = onOpen(interrupted, nil)
-            } else if let item = source {
+            if let item = source {
                 if (item.retention != .saved || item.asksOnly) && !retain(item) { return false }
                 if let native = item.sessionID, let provider = item.provider, let path = item.directory {
                     let session = Session(id: native, cwd: path, mtime: item.updated.timeIntervalSince1970, title: item.title,
@@ -723,7 +600,6 @@ extension Workspace {
                 reportOpenFailure(id, message: "Couldn’t open the CCS workspace.")
                 return false
             }
-            runs[id] = nil
             if id == current && isVisible { close() }
             onStatus()
             return true
@@ -788,139 +664,105 @@ extension Workspace {
         }
     }
 
-    /// Usage can arrive after the reply. Never charge another thread or a subsequent turn.
-    private func updateCosts(_ id: UUID, session: String, turn: UUID, environment: [String: String]) {
-        Task { [weak self] in
-            let estimate = await Task.detached(priority: .utility) {
-                try? CodexProvider(environment: environment).uniCosts(session)
-            }.value
-            guard let estimate, estimate.usd != nil || estimate.credits != nil,
-                  let self, var item = self.conversations[id], item.sessionID == session,
-                  item.turns.last?.id == turn, self.jobs[id] == nil else { return }
-            let index = item.turns.count - 1
-            item.turns[index].usage?.costUSD = estimate.usd
-            item.turns[index].usage?.estimatedCredits = estimate.credits
-            self.conversations[id] = item
-            // An optional estimate must never obscure a successful answer.
-            if FileManager.default.fileExists(atPath: item.directory ?? "") { try? self.archive.save(item) }
-        }
-    }
-
     func submit() {
         if thread?.workspaceRequest != nil { openInCCS(); return }
         guard !busy, draft.ready else { return }
         if topicSave != nil { toast("Finishing topic save…"); return }
-        let id = current, input = draft
-        let previous = thread, choice = provider, policy = preferences
-        let plan = self.plan
+        let id = current, input = draft, previous = thread, choice = provider, plan = self.plan
         guard let engine = CCSCore.Provider(rawValue: choice.rawValue), enabledProviders.contains(choice) else {
             banner("Enable this conversation’s provider in CCS settings."); return
         }
         if let key = previous?.nativeKey, ownsSession(key) {
             banner("This conversation is open in CCS. Continue there or close its terminal first."); return
         }
-        if let interruptedSession, ownsSession(interruptedSession.key) {
-            banner("Continue in the open workspace session."); return
-        }
-        let storage = archive, env = environment, call = native, test = respond
-        // A cancelled or failed attempt may have left a manual recovery link.
-        // Only a verified start from this attempt may trigger an automatic handoff.
-        inFlight[id] = nil
         warnings[id] = nil; copied = nil; notice = nil; editing = false; matchTurn = nil
-        let started = Date()
-        draftDates[id] = started
-        runs[id] = WorkspaceAsk(id: id, draft: input, previous: previous, provider: engine, plan: plan, now: started)
+        draftDates[id] = Date()
+        let storage = archive, env = environment, call = native, launch = startSession, test = respond
         jobs[id] = Task { [weak self] in
-            let durable = plan.retention == .saved
             var scratch: URL?
             defer { if let scratch { try? FileManager.default.removeItem(at: scratch) } }
             do {
                 try Task.checkCancellation()
-                let result: UniResponse
-                var directory: String?
-                if let test {
-                    let answer = try await test(previous?.turns ?? [], input.question.trimmed, input.requestContext,
-                                                input.image, plan.web, input.format)
-                    result = UniResponse(answer: answer, usage: UniUsage(milliseconds: 0))
+                let url: URL
+                if plan.useTerminal {
+                    url = try storage.sessionDirectory(id)
                 } else {
-                    let url: URL
-                    if durable {
-                        url = try storage.prepareSession(id, asksOnly: self?.runs[id]?.visible != true)
-                        directory = url.path
-                    } else {
-                        url = FileManager.default.temporaryDirectory.appendingPathComponent("AskUni-" + UUID().uuidString)
-                        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
-                                                                attributes: [.posixPermissions: 0o700])
-                        scratch = url
-                    }
-                    let reads = policy.workTools.split(separator: ",").map { String($0).trimmed }.filter { !$0.isEmpty }
-                    guard let bridge = self?.interaction(for: id, provider: engine, directory: url, durable: durable) else { return }
-                    let request = UniRequest(turns: previous?.sessionID == nil ? previous?.turns ?? [] : [],
-                        question: input.question.trimmed, context: input.requestContext, image: input.image, web: plan.web || plan.automaticWeb,
-                        format: input.format, provider: engine, effort: plan.effort.rawValue, durable: durable,
-                        sessionID: previous?.sessionID, directory: url, environment: env,
-                        allowAgents: policy.allowAgents && durable,
-                        workTools: !durable && engine == .codex && plan.research ? reads : [],
-                        automaticReads: engine == .claude && durable && plan.research && policy.permissions == .auto,
-                        interaction: bridge)
-                    result = try await call(request)
-                    if let expected = previous?.sessionID, result.sessionID != expected {
-                        throw CCSError.message("The provider returned a different session. Reopen the original in CCS.")
-                    }
+                    url = FileManager.default.temporaryDirectory.appendingPathComponent("AskUni-" + UUID().uuidString)
+                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
+                                                            attributes: [.posixPermissions: 0o700])
+                    scratch = url
                 }
+                let request = UniRequest(turns: previous?.sessionID == nil ? previous?.turns ?? [] : [],
+                    question: input.question.trimmed, context: input.requestContext, image: input.image,
+                    web: plan.web || plan.automaticWeb, format: input.format, provider: engine, effort: plan.effort.rawValue,
+                    durable: plan.useTerminal, sessionID: previous?.sessionID, directory: url, environment: env)
+                if plan.useTerminal {
+                    let ask = try TerminalAsk(request, title: input.label)
+                    let session = try await launch(ask)
+                    // Once the PTY starts it owns the request. Never replay it, even
+                    // if the local index fails to save or the popup has changed.
+                    await self?.linkSession(session, id: id, input: input)
+                    return
+                }
+
+                let result: UniResponse
+                if let test {
+                    let answer = try await test(request.turns, request.question, request.context,
+                                                request.image, request.web, request.format)
+                    result = UniResponse(answer: answer, usage: UniUsage(milliseconds: 0))
+                } else { result = try await call(request) }
                 try Task.checkCancellation()
-                let turn = Turn(question: input.question.trimmed, context: input.requestContext, answer: result.answer,
-                                web: plan.web, format: input.format,
-                                origin: input.origin.isEmpty ? nil : input.origin, quickAction: input.quickAction, usage: result.usage)
                 guard let self else { return }
+                let turn = Turn(question: request.question, context: request.context, answer: result.answer,
+                                web: request.web, format: input.format, origin: input.origin.isEmpty ? nil : input.origin,
+                                quickAction: input.quickAction, usage: result.usage)
                 var item = self.conversations[id] ?? Conversation(id: id)
-                let promoted = item.retention == .quick && durable
                 item.turns.append(turn)
                 item.updated = turn.date
                 item.provider = engine
-                let visible = self.runs[id]?.visible == true
-                item.kind = visible ? .saved : plan.retention
-                item.hiddenFromWorkspace = durable && !visible
-                self.inFlight[id] = nil
-                if durable { item.sessionID = result.sessionID; item.directory = directory }
+                item.kind = plan.retention
                 self.conversations[id] = item
                 self.drafts[id] = nil; self.draftDates[id] = nil
-                do {
-                    if plan.retention != .temporary { try storage.save(item) }
-                    if previous?.nativeKey == nil, item.nativeKey != nil, let folder = item.topicFolder {
-                        let linked = item
-                        try await Task.detached {
-                            guard let topic = try UniTopics.available(environment: env).first(where: { $0.folder == folder }) else {
-                                throw CCSError.message("Topic unavailable. Choose a topic to link this session.")
-                            }
-                            _ = try UniTopics.save(.conversation, thread: linked, turn: turn, topic: topic, finding: "", environment: env)
-                        }.value
-                    }
-                    // Stop may have cancelled this turn while the topic was
-                    // being linked. A follow-up can already own this UUID.
-                    guard !Task.isCancelled else { return }
-                    if promoted { self.pendingPromotions.insert(id) }
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self.warnings[id] = "Couldn’t finish saving this conversation. " + error.localizedDescription
-                }
-                if self.current == id && durable && self.defaults != nil { self.refreshTopics() }
+                try storage.save(item)
                 self.finish(id)
-                if durable, engine == .codex, let session = item.sessionID, self.defaults != nil, policy.showUsage {
-                    self.updateCosts(id, session: session, turn: turn.id, environment: env)
-                }
             } catch {
-                guard !Task.isCancelled, let self else { return }
-                if durable, error is CodexAskSession.LiveInteraction, let session = self.inFlight[id], engine == .codex {
-                    self.handoff(id, session: session, input: input, live: true)
-                } else if durable, let failure = error as? Provider.Failure, let session = self.inFlight[id],
-                          failure == .interaction || failure == .unsupportedRequest {
-                    self.handoff(id, session: session, input: input)
-                } else {
-                    self.failed(id, error: error)
-                }
+                guard !Task.isCancelled else { return }
+                self?.failed(id, error: error)
             }
         }
-        onResize(); onStatus()
+        if plan.useTerminal && isVisible { close() }
+        onResize(); onStatus(); onChanged()
+    }
+
+    private func linkSession(_ session: Session, id: UUID, input: Draft) async {
+        var item = conversations[id] ?? Conversation(id: id)
+        item.kind = .saved
+        item.provider = session.provider
+        item.sessionID = session.id
+        item.directory = session.cwd
+        item.hiddenFromWorkspace = false
+        item.updated = Date()
+        item.workspaceRequest = WorkspaceRequest(question: input.question.trimmed, context: input.requestContext,
+                                                 origin: input.origin, pending: false)
+        conversations[id] = item
+        drafts[id] = nil; draftDates[id] = nil; jobs[id] = nil
+        unread.remove(id)
+        do {
+            try archive.save(item)
+            _ = try archive.prepareSession(id, asksOnly: false)
+            if let folder = item.topicFolder, let turn = item.turns.last {
+                let env = environment
+                try await Task.detached { [item] in
+                    guard let topic = try UniTopics.available(environment: env).first(where: { $0.folder == folder }) else {
+                        throw CCSError.message("This topic is unavailable.")
+                    }
+                    _ = try UniTopics.save(.conversation, thread: item, turn: turn, topic: topic, finding: "", environment: env)
+                }.value
+            }
+        } catch {
+            warnings[id] = "Session started. Couldn’t save the Ask link. " + error.localizedDescription
+        }
+        if current == id && isVisible { close() }
+        onStatus(); onChanged()
     }
 }

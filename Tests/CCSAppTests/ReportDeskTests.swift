@@ -611,8 +611,14 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertEqual(timeline.stops.first?.text, "Review request routing")
         XCTAssertEqual(timeline.stops.last?.kind, .live)
         XCTAssertEqual(timeline.selected, 6)
-        let edge = try mouse(.mouseMoved, 0.3, inset: 22).locationInWindow
-        XCTAssertFalse(root.hitTest(root.convert(edge, from: nil)) === timeline)
+        // The near-edge hover corridor should be easy to find, even if
+        // the cursor is over the native scroller. Only the rail eats clicks.
+        for inset: CGFloat in [1, 8, 13, 49] {
+            let edge = try mouse(.mouseMoved, 0.3, inset: inset).locationInWindow
+            XCTAssertFalse(root.hitTest(root.convert(edge, from: nil)) === timeline, "Inset \(inset)")
+        }
+        let closer = try mouse(.mouseMoved, 0.3, inset: 25).locationInWindow
+        XCTAssertTrue(root.hitTest(root.convert(closer, from: nil)) === timeline)
         let toolbar = timeline.convert(NSPoint(x: timeline.bounds.maxX - 40, y: 18), to: nil)
         XCTAssertFalse(root.hitTest(root.convert(toolbar, from: nil)) === timeline)
         XCTAssertFalse(timeline.subviews.contains { $0 is NSButton })
@@ -935,6 +941,59 @@ final class ReportDeskTests: XCTestCase {
         XCTAssertEqual(list.frame.width, 332, accuracy: 1)
         XCTAssertTrue(split.hasChooser)
         XCTAssertTrue(desk.displayedSession === first)
+    }
+
+    func testDoubleShortcutFocusesDatedTerminalInExistingWorkspace() throws {
+        _ = NSApplication.shared
+        let prior = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.accessory)
+        defer { NSApp.setActivationPolicy(prior) }
+        func waitForFocus(_ ready: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(4)
+            while !ready() && Date() < deadline {
+                if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.02), inMode: .default, dequeue: true),
+                   ![.keyDown, .leftMouseDown, .scrollWheel].contains(event.type) {
+                    NSApp.sendEvent(event)
+                }
+            }
+            return ready()
+        }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let cli = home.appendingPathComponent("claude")
+        try "#!/bin/sh\nexec /bin/cat\n".write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        let root = home.appendingPathComponent("quick")
+        let env = ["PATH": home.path + ":/usr/bin:/bin", "HOME": home.path, "CCS_NEW_DIR": root.path]
+        let engine = Engine(environment: { env })
+        let desk = ReportDesk(engine: engine)
+        var settings = Settings()
+        settings.newProvider = .claude
+        settings.cleanup = false
+        desk.applySettings(settings)
+        let registry = ReportDeskRegistry { desk }
+        let popup = Popup(engine: engine, settings: settings, loadHistory: { _ in })
+        defer { popup.hide(restoreFocus: false); _ = desk.prepareForTermination {} }
+        popup.onOpenWorkspace = { request, screen in registry.openFromPalette(request, screen: screen) }
+        registry.openFromPicker(.new(.dated(.claude)), screen: try XCTUnwrap(NSScreen.main))
+        let window = try XCTUnwrap(desk.header.window)
+        XCTAssertTrue(waitForFocus { desk.displayedSession != nil && window.isKeyWindow })
+        let first = try XCTUnwrap(desk.displayedSession)
+        desk.toggleChooser()
+        popup.invokeShortcut(from: .current, at: 1)
+        XCTAssertTrue(popup.panel.isVisible)
+        popup.invokeShortcut(from: .current, at: 1.05)
+        XCTAssertFalse(popup.panel.isVisible)
+        XCTAssertTrue(waitForFocus {
+            guard let item = desk.displayedSession, item !== first, let client = item.terminal.terminal else { return false }
+            return window.isKeyWindow && window.firstResponder === client
+        })
+        let next = try XCTUnwrap(desk.displayedSession)
+        XCTAssertNotEqual(first.folder, next.folder)
+        XCTAssertEqual(physicalPath(URL(fileURLWithPath: next.folder).deletingLastPathComponent().path), physicalPath(root.path))
+        XCTAssertEqual(registry.sessions.running.count, 2)
+        XCTAssertTrue(registry.sessions.session(first.key) === first)
     }
 
     func testQuickStartAndNewSessionMountTheDestinationTerminalImmediately() throws {

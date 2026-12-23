@@ -1,5 +1,10 @@
 import SwiftUI
 
+extension Retention {
+    // Quick is an outcome of Auto, never a way to force work into the popup.
+    static let destinations: [Retention] = [.auto, .saved, .temporary]
+}
+
 extension Draft {
     var hasRequestOverrides: Bool {
         provider != nil || effort != nil || retention != nil || webChoice != nil || web || format != .auto
@@ -38,34 +43,25 @@ struct RequestSummary {
         webBadge = plan.web ? "Web" : draft.webChoice == .off ? "Web off" : nil
         formatBadge = draft.format == .auto ? nil : draft.format == .html ? "HTML" : "Text"
 
-        let choosingAction = thread == nil && draft.question.trimmed.isEmpty &&
-            (draft.retention ?? model.preferences.retention) == .auto
-        history = choosingAction ? .auto : plan.retention
+        history = draft.ready ? plan.retention : draft.retention ?? thread?.retention ?? model.preferences.retention
+        historyBadge = history == .auto || (thread != nil && !draft.ready) ? nil : history.label
         let historyHint: String
         switch history {
         case .auto:
-            historyBadge = nil
-            historyHint = "Type a question for a resumable session in Asks. Simple shortcuts use Quick asks."
+            historyHint = "Short edits, translations and summaries stay here. Other requests start a workspace session."
         case .quick:
-            historyBadge = thread == nil || draft.ready ? "Quick ask" : nil
             let days = model.preferences.quickDays
-            historyHint = "Kept locally for \(days == 1 ? "one day" : "\(days) days"). No saved provider session."
+            historyHint = "Answer here. Kept in Asks for \(days == 1 ? "one day" : "\(days) days")."
         case .temporary:
-            historyBadge = thread == nil ? "Temporary" : nil
-            historyHint = "Temporary. No saved local or provider session."
+            historyHint = "Answer here without saving the conversation."
         case .saved:
-            if thread?.retention == .quick {
-                historyBadge = "Will keep"
-                historyHint = "This follow-up will save the conversation and include earlier text."
-            } else {
-                historyBadge = thread == nil ? (plan.asksOnly ? "Asks" : "Workspace") : nil
-                historyHint = plan.asksOnly
-                    ? "Resumable in Asks. Open or pin to show in the workspace."
-                    : "Saved in the CCS workspace."
-            }
+            historyHint = thread?.retention == .quick
+                ? "Start a \(provider) workspace session with the earlier text."
+                : "Continue in a \(provider) workspace session. Find it in Sessions or Asks."
         }
         let webHint = web ? "Public web on. Search terms may leave the provider." :
-            plan.automaticWeb ? "Automatic public web search when needed." : "Public web off."
+            plan.automaticWeb ? "Automatic public web search when needed." :
+            plan.useTerminal ? "Ask \(provider) to avoid public web searches." : "Public web off."
         help = "\(provider) · \(effortDetail) effort · \(draft.format.label) output\n\(webHint)  ⌘G\n\(historyHint)"
     }
 }
@@ -88,7 +84,7 @@ struct RequestControlsView: View {
             Label(web, systemImage: "globe")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(summary.web ? iris : Color.secondary)
-                .fixedSize().help("Public web · " + model.webChoice.label + "  ·  ⌘G")
+                .fixedSize().help(summary.help)
         }
         Menu {
             provider(summary)
@@ -113,7 +109,7 @@ struct RequestControlsView: View {
                 Text("Toggle for this request  ⌘G")
                 Text("Search terms can leave the provider.")
             }
-            history(summary)
+            destination(summary)
             Divider()
             if model.draft.hasRequestOverrides {
                 Button("Reset request options") { model.draft.resetRequestOverrides() }
@@ -150,29 +146,24 @@ struct RequestControlsView: View {
         }
     }
 
-    @ViewBuilder private func history(_ summary: RequestSummary) -> some View {
-        if model.thread == nil {
-            Menu("History · " + summary.history.label) {
-                Picker("History", selection: $model.draft.retention) {
-                    Text("Default · " + model.preferences.retention.label).tag(Retention?.none)
-                    ForEach(Retention.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+    @ViewBuilder private func destination(_ summary: RequestSummary) -> some View {
+        if model.thread == nil || model.thread?.retention == .quick {
+            let followUp = model.thread != nil
+            let fallback = followUp ? Retention.auto : model.preferences.retention
+            let choice = Binding(get: { model.draft.retention ?? fallback },
+                                 set: { model.draft.retention = $0 == fallback ? nil : $0 })
+            Menu("Destination · " + choice.wrappedValue.label) {
+                Picker("Destination", selection: choice) {
+                    ForEach(Retention.destinations, id: \.self) { target in
+                        if !followUp || target != .temporary { Text(target.label).tag(target) }
+                    }
                 }.pickerStyle(.inline).labelsHidden()
                 Divider()
-                Text("Quick asks skip provider history.")
-                Text("Temporary asks skip saved history.")
-            }
-        } else if model.thread?.retention == .quick {
-            Menu("History · " + (summary.history == .saved ? "Will keep" : "Quick ask")) {
-                Picker("History", selection: $model.draft.retention) {
-                    Text("Automatic").tag(Retention?.none)
-                    Text("Stay a quick ask").tag(Optional(Retention.quick))
-                    Text("Save to workspace").tag(Optional(Retention.saved))
-                }.pickerStyle(.inline).labelsHidden()
-                Divider()
-                Text("Saving includes earlier text.")
+                Text("Auto keeps short text tasks here.")
+                Text(followUp ? "Workspace includes earlier text." : "Temporary skips saved history.")
             }
         } else {
-            Text("History · " + (model.thread?.asksOnly == true ? "Asks" : summary.history.label))
+            Text("Destination · " + summary.history.label)
         }
     }
 }

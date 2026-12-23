@@ -67,8 +67,9 @@ final class FilePreview: NSView {
         report?.isHidden = !html; content.isHidden = html
         if html { content.clear(); report?.show(url: file.url) }
         else { report?.stopWatching(); content.show(file.url) }
-        openButton.title = NSWorkspace.shared.urlForApplication(toOpen: file.url)
-            .map { "Open in " + $0.deletingPathExtension().lastPathComponent } ?? "Open file"
+        let openTitle = DefaultFileApp.title(for: file.url)
+        openButton.isHidden = openTitle == nil
+        openButton.title = openTitle ?? ""
         if report != nil {
             openButton.toolTip = openButton.title
             openButton.setAccessibilityLabel(openButton.title)

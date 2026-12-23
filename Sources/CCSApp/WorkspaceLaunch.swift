@@ -46,7 +46,7 @@ enum WorkspaceLaunch: Equatable {
     }
 
     func prepare(document: URL?, attachHere: Bool, settings: Settings, service: SessionService,
-                 environment env: [String: String], request: Operation) throws -> Prepared? {
+                 environment env: [String: String], request: Operation, askContext: String? = nil) throws -> Prepared? {
         guard !request.isCancelled else { throw CancellationError() }
         var environment = env
         environment["CCS_REPORT_PATH"] = document?.path
@@ -86,7 +86,11 @@ enum WorkspaceLaunch: Equatable {
             let context = (document.map { "The working artifact is \($0.path)." } ?? "Working directory: \(folder).") + (topic.map { " The topic brief is \($0.brief.path)." } ?? "") + " Wait for my instructions before changing it."
             let command: String, providerKey: String
             var status: ClaudeWorkspaceStatus?
-            if provider == .codex {
+            if provider == .codex, let askContext {
+                let result = try service.codex.prepareAsk(directory: folder, context: askContext, transcript: settings.codexTranscript)
+                providerKey = result.key
+                command = result.command
+            } else if provider == .codex {
                 let result = try service.codex.newEmbeddedSession(directory: folder, context: context, transcript: settings.codexTranscript)
                 providerKey = result.key ?? "codex:local-" + UUID().uuidString.lowercased()
                 command = result.command

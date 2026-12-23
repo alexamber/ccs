@@ -13,7 +13,8 @@ final class ReportRunningSession {
     private let initialTitle: String
     var metadata: Session?
     private(set) var claudeStatus: ClaudeWorkspaceStatus?
-    private(set) var cleanup: (() -> Void)?
+    var cleanup: (() -> Void)?
+    var startedFromAsk = false
 
     func scheduleCleanup(environment: [String: String]) {
         let cli = AppInstallation.cli
@@ -68,7 +69,6 @@ final class ReportSessionStore {
     // Only the application store persists history. Temporary desks and tests
     // must not write to the user's list.
     var history: WorkspaceSessionHistory?
-    var runningAskID: (String) -> UUID? = { _ in nil }
     var reviewRecovery: ReviewNoteRecovery?
     var draftRecovery: PromptDraftRecovery?
 
@@ -86,6 +86,8 @@ final class ReportSessionStore {
         item.owner?.draftChanged()
         changed()
     }
+    var onAskExit: ((String, Int32) -> Void)?
+    var onAskUpdate: ((Session, SessionActivity) -> Void)?
     var onTerminalNotice: ((TerminalSwitchTarget, String) -> Void)?
     private(set) var finished = Set<String>()
     private(set) var running = [ReportRunningSession]()
@@ -126,7 +128,7 @@ final class ReportSessionStore {
     }
 
     func reserve(_ key: String) -> Bool {
-        !terminating && session(key) == nil && runningAskID(key) == nil && pending.insert(key).inserted
+        !terminating && session(key) == nil && pending.insert(key).inserted
     }
 
     /// Keep the hint with this client, including when its launch is already in flight.
@@ -157,12 +159,6 @@ final class ReportSessionStore {
         guard !terminating, pending.remove(item.key) != nil, session(item.key) == nil else {
             throw CCSError.message("This session is already opening.")
         }
-        // Restore and Reopen can finish their provider check after a new
-        // Ask turn has started. Check ownership again before creating a PTY.
-        guard runningAskID(item.key) == nil else {
-            cancel(item.key)
-            throw CCSError.message("This conversation is running in Ask.")
-        }
         item.showsAskContinuationHint = pendingAskContinuations.remove(item.key) != nil
         item.terminal.onNotification = { [weak self, weak item] message in
             guard let self, let item, self.session(item.key) === item else { return }
@@ -175,7 +171,9 @@ final class ReportSessionStore {
         item.terminal.onExit = { [weak self, weak item] status in
             DispatchQueue.main.async {
                 guard let self, let item, self.session(item.key) === item else { return }
+                let failedInBackground = item.startedFromAsk && item.owner == nil && status != 0
                 self.remove(item, status: status)
+                if failedInBackground { self.onAskExit?(item.key, status) }
                 item.cleanup?()
                 self.clientDidExit()
             }
@@ -328,9 +326,15 @@ final class ReportSessionStore {
             guard var record = item.metadata ?? item.target.session else { continue }
             let status = statuses[item.key] ?? "unknown"
             guard record.status != status || record.activityTurn != nil else { continue }
+            let previous = SessionActivity(status: record.status)
             record.status = status
             record.activityTurn = nil
             item.metadata = record
+            let current = SessionActivity(status: status)
+            if item.startedFromAsk, current != previous,
+               current == .attention || (current == .ready && previous == .busy) {
+                onAskUpdate?(record, current)
+            }
             dirty = true
         }
         if dirty { running.compactMap(\.owner).forEach { $0.refreshActivity() } }

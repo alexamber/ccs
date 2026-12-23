@@ -181,8 +181,10 @@ final class WorkspaceSessionPaneTests: XCTestCase {
         let divider = split.convert(gap, to: nil)
         let timeline = item.terminal.timeline
         let mark = timeline.convert(NSPoint(x: timeline.bounds.maxX - 32, y: timeline.bounds.midY), to: nil)
-        timeline.pointerMoved(to: mark)
-        XCTAssertTrue(waitForUI { root.hitTest(root.convert(mark, from: nil)) === timeline })
+        let nearEdge = timeline.convert(NSPoint(x: timeline.bounds.maxX - 8, y: timeline.bounds.midY), to: nil)
+        timeline.pointerMoved(to: nearEdge)
+        XCTAssertFalse(root.hitTest(root.convert(nearEdge, from: nil)) === timeline)
+        XCTAssertTrue(root.hitTest(root.convert(mark, from: nil)) === timeline)
         XCTAssertTrue(root.hitTest(root.convert(divider, from: nil)) === split)
         split.setPosition(host.frame.width - 40, ofDividerAt: 0)
         window.contentView?.layoutSubtreeIfNeeded()

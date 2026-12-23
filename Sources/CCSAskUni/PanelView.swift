@@ -36,9 +36,6 @@ struct PanelView: View {
                 AccessPane(model: model)
             } else if model.editing {
                 CaptureEditor(model: model)
-            } else if let prompt = model.prompt {
-                Divider()
-                AskQuestionView(model: model, prompt: prompt).id(prompt.id)
             } else if let request = model.thread?.workspaceRequest {
                 Divider()
                 if !model.busy, let thread = model.thread, !thread.turns.isEmpty {
@@ -108,21 +105,7 @@ struct PanelView: View {
                 }
                 Spacer(minLength: 0)
                 if !model.editing && !model.showingAccess {
-                    if model.busy && model.canOpenInCCS {
-                        Button { model.openInCCS() } label: {
-                            HStack(spacing: 4) {
-                                Text("Open in workspace")
-                                Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold))
-                            }
-                            .font(.system(size: 12, weight: .medium)).padding(.horizontal, 6)
-                            .frame(height: 27).contentShape(Rectangle())
-                        }
-                        .help(model.runs[model.current]?.retention == .quick
-                              ? "Keep this quick ask and follow it in the workspace  ·  ⌘↩"
-                              : "Follow this request in the workspace  ·  ⌘↩")
-                    } else if model.interruptedSession != nil && model.thread?.nativeKey == nil {
-                        Button("Open session ↗") { model.openInCCS() }.help("Continue in CCS  ·  ⌘↩")
-                    } else if let thread = model.thread, thread.workspaceRequest == nil, !model.busy {
+                    if let thread = model.thread, thread.workspaceRequest == nil, !model.busy {
                         ThreadActions(model: model, thread: thread).fixedSize()
                     }
                     if model.thread != nil || model.draft.ready || model.busy {
@@ -180,6 +163,9 @@ private struct WorkspaceContinuation: View {
                     : "This conversation continues in the CCS workspace."))
                     .foregroundStyle(.secondary).lineLimit(3)
                 HStack {
+                    if model.warning != nil {
+                        Button("Review request") { model.reviewRequest(request) }
+                    }
                     Spacer()
                     Button { model.openInCCS() } label: {
                         HStack(spacing: 8) {
@@ -310,6 +296,8 @@ private struct InputPane: View {
     @Bindable var model: Workspace
 
     var body: some View {
+        let workspace = model.draft.ready && model.plan.useTerminal
+        let send = workspace ? "Send to \(model.provider.label) in the workspace" : "Ask \(model.provider.label) here"
         VStack(alignment: .leading, spacing: 10) {
             if model.draft.hasCapture { attachment }
             else if !model.access && model.thread == nil {
@@ -354,11 +342,11 @@ private struct InputPane: View {
             .frame(minHeight: 40, maxHeight: model.thread == nil ? .infinity : 53)
             if model.draft.hasCapture && model.thread == nil && model.draft.question.trimmed.isEmpty {
                 HStack(spacing: 7) {
-                    suggestion("Proofread", symbol: "checkmark", prompt: "Fix typos and grammar. Return only the corrected text.")
-                    suggestion("Translate", symbol: "translate", prompt: "Translate this into English. Return just the translation.")
-                    suggestion("Explain", symbol: "text.alignleft", prompt: "Explain this in plain language. What matters most?")
-                    suggestion("Investigate", symbol: "magnifyingglass", prompt: "Investigate this. Compare the evidence, identify gaps and recommend the next check.")
-                    suggestion("Draft reply", symbol: "arrowshape.turn.up.left", prompt: "Draft a concise reply in the language and tone of the selection. Return just the draft.")
+                    suggestion("Proofread", prompt: "Fix typos and grammar. Return only the corrected text.")
+                    suggestion("Translate", prompt: "Translate this into English. Return just the translation.")
+                    suggestion("Summarize", prompt: "Summarize this selection in a few sentences.")
+                    suggestion("Investigate", prompt: "Investigate this. Compare the evidence, identify gaps and recommend the next check.")
+                    suggestion("Draft reply", prompt: "Draft a concise reply in the language and tone of the selection. Return just the draft.")
                 }
             }
             HStack(spacing: 8) {
@@ -366,24 +354,33 @@ private struct InputPane: View {
                 IconAction("paperclip", "Add text file or image  ·  ⌘I") { model.onImport() }
                 RequestControlsView(model: model)
                 Button { model.submit() } label: {
-                    Image(systemName: "arrow.up").font(.system(size: 16, weight: .semibold))
+                    Image(systemName: workspace ? "arrow.up.right" : "arrow.up").font(.system(size: 16, weight: .semibold))
                         .frame(width: 32, height: 32)
                         .foregroundStyle(.white)
                         .background(model.draft.ready ? iris : Color.secondary.opacity(0.32), in: Circle())
-                }.disabled(!model.draft.ready).help("Send to \(model.provider.label)  ·  Return").accessibilityLabel("Ask")
+                }.disabled(!model.draft.ready).help(send + "  ·  Return").accessibilityLabel(send)
             }
         }
         .padding(.horizontal, 18).padding(.top, model.thread == nil ? 4 : 12).padding(.bottom, 15)
     }
 
-    private func suggestion(_ name: String, symbol: String, prompt: String) -> some View {
-        Button { model.quick(name, prompt: prompt) } label: {
-            Label(name, systemImage: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .padding(.horizontal, 8).frame(height: 27)
-                .background(iris.opacity(0.12), in: Capsule())
+    private func suggestion(_ name: String, prompt: String) -> some View {
+        var draft = model.draft
+        draft.question = prompt
+        draft.quickAction = name
+        let workspace = UniPlan(draft, thread: nil, preferences: model.preferences).useTerminal
+        let destination = workspace ? "Workspace" : "Ask"
+        return Button { model.quick(name, prompt: prompt) } label: {
+            HStack(spacing: 3) {
+                Text(name)
+                if workspace { Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)) }
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 8).frame(height: 27)
+            .background(iris.opacity(0.12), in: Capsule())
         }
-        .help("Send to " + model.provider.label + " · " + prompt)
+        .accessibilityLabel(name + " · " + destination)
+        .help(destination + " · " + model.provider.label + " · " + prompt)
     }
 
     private var attachment: some View {
@@ -442,32 +439,20 @@ private struct CaptureEditor: View {
 private struct Working: View {
     let model: Workspace
     var body: some View {
-        let preview = model.currentPreview
-        let status = preview?.isAnswer == true ? "Finishing…" : model.currentProgress ??
-            (model.retention == .quick ? "Working on a quick ask…" : "Working…")
+        let status = model.plan.useTerminal ? "Starting workspace session…" : "Working…"
         VStack(alignment: .leading, spacing: 10) {
-            Text(verbatim: model.draft.label)
-                .font(.system(size: 14, weight: .medium)).lineLimit(preview == nil ? 3 : 1)
-                .foregroundStyle(preview == nil ? Color.primary : Color.secondary)
-            if let preview {
-                Text(verbatim: preview.text).font(.system(size: preview.isAnswer ? 16 : 14))
-                    .lineLimit(model.thread == nil ? 3 : 2).help(preview.text)
-            }
+            Text(verbatim: model.draft.quickAction ?? model.draft.label)
+                .font(.system(size: 14, weight: .medium)).lineLimit(3)
             HStack(spacing: 9) {
                 Circle().fill(.yellow).frame(width: 8, height: 8)
-                Text((model.runs[model.current]?.session.provider.title ?? model.provider.label) + " · " + status)
+                Text(model.provider.label + " · " + status)
                     .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 Spacer()
-                if let start = model.runs[model.current]?.started {
-                    Text(start, style: .timer).monospacedDigit().foregroundStyle(.secondary).fixedSize()
-                }
                 Button("Hide  ⌘W") { model.close() }.foregroundStyle(.secondary)
                 Button("Stop") { model.cancel() }.buttonStyle(.bordered)
             }
-            if preview == nil {
-                Text("You can keep working. Check progress with \(model.shortcut).")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            Text("You can keep working. Check progress with \(model.shortcut).")
+                .font(.caption).foregroundStyle(.secondary)
         }.padding(18).frame(maxHeight: model.thread == nil ? .infinity : 138)
     }
 }

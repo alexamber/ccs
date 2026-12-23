@@ -6,6 +6,7 @@ final class HotKey {
     private var reference: EventHotKeyRef?
     private var handler: EventHandlerRef?
     var onPress: (() -> Void)?
+    private(set) var pressTime: TimeInterval = 0
     private var gate = KeyPressGate()
     private let id: UInt32
     init(id: UInt32 = 1) {
@@ -20,7 +21,11 @@ final class HotKey {
                                     MemoryLayout<EventHotKeyID>.size, nil, &identifier) == noErr,
                   identifier.signature == 0x43435332, identifier.id == hotkey.id else { return OSStatus(eventNotHandledErr) }
             if GetEventKind(event) == UInt32(kEventHotKeyReleased) { hotkey.gate.release() }
-            else if hotkey.gate.press() { hotkey.onPress?() }
+            else if hotkey.gate.press() {
+                // AppKit may still be presenting the first press when the second arrives.
+                hotkey.pressTime = GetEventTime(event)
+                hotkey.onPress?()
+            }
             return noErr
         }, types.count, &types, Unmanaged.passUnretained(self).toOpaque(), &handler)
     }

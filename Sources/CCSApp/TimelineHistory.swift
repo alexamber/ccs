@@ -7,9 +7,12 @@ actor TimelineHistory {
     struct Message: Equatable, Sendable {
         let prompt: Bool
         let text: String
+        let firstLine: String
         let turn: Int
         init(prompt: Bool, text: String, turn: Int) {
             self.prompt = prompt
+            // Previews flatten newlines, but the terminal renders one row at a time.
+            firstLine = String(text.prefix(120).prefix { !$0.isNewline })
             self.text = text.prefix(400).split(whereSeparator: \.isWhitespace).joined(separator: " ")
             self.turn = turn
         }
@@ -80,9 +83,15 @@ actor TimelineHistory {
             guard count > 0, let line, line[count - 1] == 10 else { break }
             offset += off_t(count)
             // Skip tool payloads and reasoning before decoding large JSON objects.
-            let prefix = String(decoding: UnsafeRawBufferPointer(start: line, count: min(512, count)), as: UTF8.self)
-            guard provider == .codex ? prefix.contains("\"response_item\"") && prefix.contains("\"message\"") :
-                prefix.contains("\"user\"") || prefix.contains("\"assistant\"") else { continue }
+            // JSON fields are unordered. A long message may precede the
+            // record type. Check both ends without decoding whole tool payloads.
+            let bytes = UnsafeRawBufferPointer(start: line, count: count)
+            let prefix = String(decoding: bytes.prefix(512), as: UTF8.self)
+            func contains(_ field: String) -> Bool {
+                prefix.contains(field) || (count > 512 && String(decoding: bytes.suffix(512), as: UTF8.self).contains(field))
+            }
+            guard provider == .codex ? contains("\"response_item\"") && contains("\"message\"") :
+                contains("\"user\"") || contains("\"assistant\"") else { continue }
             let data = Data(bytesNoCopy: line, count: count, deallocator: .none)
             guard let object = try? JSONSerialization.jsonObject(with: data) as? Record,
                   let (prompt, text) = Self.extract(object, provider: provider) else { continue }
