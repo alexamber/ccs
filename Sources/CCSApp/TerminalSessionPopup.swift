@@ -248,6 +248,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
     private var launcherPhase: Phase = .collapsed
     var phase: Phase { launcherPhase }
     private var displayedMenu: UnicornMenu?
+    private(set) var wheel: UniWheel?
     let panel: NSPanel
     let artifactBrowser: ArtifactBrowser
     private let surface = Surface(frame: .zero)
@@ -509,10 +510,12 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
         }
         screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self, self.panel.isVisible else { return }
+            self.wheel?.dismiss()
             self.setPhase(self.launcherPhase, animate: false)
         }
     }
     deinit {
+        wheel?.dismiss()
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         if let doubleClickMonitor { NSEvent.removeMonitor(doubleClickMonitor) }
     }
@@ -562,6 +565,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     func setDockedDesk(_ next: ReportDesk?) {
         guard next !== dockedDesk else { return }
+        wheel?.dismiss()
         if onPalette == nil { firstClick = nil }
         onLauncherMove?()
         overviewPresented = false
@@ -583,6 +587,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
     func configureFloating(enabled: Bool, allSpaces: Bool, size: UnicornSize = .medium) {
         let sizeChanged = size != iconSize
         iconSize = size
+        if sizeChanged { wheel?.dismiss() }
         persistent = enabled
         panel.collectionBehavior = allSpaces ? [.canJoinAllSpaces, .fullScreenAuxiliary, .transient] : [.fullScreenAuxiliary, .transient]
         updateDock()
@@ -596,6 +601,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
     func moveAnchor(to point: NSPoint) {
         guard point.x.isFinite, point.y.isFinite else { return }
+        wheel?.dismiss()
         placement = point; setPhase(launcherPhase, animate: false)
         placement = NSPoint(x: panel.frame.maxX, y: panel.frame.maxY)
     }
@@ -653,9 +659,11 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
         let label = onPalette == nil ? "Show active sessions" : "Toggle CCS palette"
         mark.setAccessibilityLabel(expanded ? "Close card" : label)
         bubble.setAccessibilityLabel(label)
-        bubble.toolTip = clickHelp
+        let floatingHelp = onPalette == nil ? clickHelp :
+            "Click for Search. Double-click for the first active session. Right-click for Ask, Search and Look. Right-click again for the full menu."
+        bubble.toolTip = floatingHelp
         intro.toolTip = session.map { $0.terminalTitle + "\n" + path.stringValue + "\n" + clickHelp } ?? clickHelp
-        let action = expanded ? "Click to close." : clickHelp
+        let action = expanded ? "Click to close." : floatingHelp
         let unread = updateCount == 0 ? nil : "\(updateCount) session update\(updateCount == 1 ? "" : "s")."
         mark.toolTip = lookupHelp ?? [unread, action, "Drag to move."].compactMap { $0 }.joined(separator: " ")
         mark.setAccessibilityHelp(mark.toolTip)
@@ -694,7 +702,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
         }
     }
     var canShowNotification: Bool {
-        persistent && launcher.window?.isVisible == true && !drag.isTracking && !overviewPresented &&
+        persistent && wheel == nil && launcher.window?.isVisible == true && !drag.isTracking && !overviewPresented &&
             phase != .expanded && !filePopover.isShown
     }
     func notify(_ update: SessionUpdate, bubble: Bool, wiggle: Bool, sound: Bool) {
@@ -722,6 +730,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
     func presentMenu(_ menu: UnicornMenu) {
         guard let content = menu.contentViewController?.view else { return }
         if let old = displayedMenu, old !== menu { old.close() }
+        wheel?.dismiss()
         displayedMenu = menu
         hoverDelay?.cancel(); hovering = false; speech.hide()
         (panel as? Panel)?.acceptsKeyboard = true
@@ -797,7 +806,22 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
         speech.hide()
         let source = NSWorkspace.shared.frontmostApplication
         let menu = launcherMenu(frontmostID: source?.bundleIdentifier, source: source)
-        if !menu.items.isEmpty { NSMenu.popUpContextMenu(menu, with: event, for: surface) }
+        // The title strip, expanded card and docked icon keep their native menus.
+        let point = mark.convert(event.locationInWindow, from: nil)
+        let radius = mark.bounds.midX + markInset
+        let distance = hypot(point.x - mark.bounds.midX, point.y - mark.bounds.midY)
+        guard event.window === panel, !event.modifierFlags.contains(.option), phase != .expanded, dockedDesk == nil,
+              distance <= radius,
+              let wheel = UniWheel(menu: menu, anchor: mark, radius: radius) else {
+            if !menu.items.isEmpty { NSMenu.popUpContextMenu(menu, with: event, for: surface) }
+            return
+        }
+        firstClick = nil
+        hovering = false
+        setPhase(.collapsed, animate: false)
+        self.wheel = wheel
+        wheel.onDismiss = { [weak self] in self?.wheel = nil }
+        wheel.present()
     }
     func launcherMenu(frontmostID: String?, source: NSRunningApplication? = nil) -> PaletteMenu {
         let menu = PaletteMenu()
@@ -1018,7 +1042,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
     }
     func setHovering(_ value: Bool) {
         guard terminalContextActive else { return }
-        guard !overviewPresented, !drag.isTracking else { return }
+        guard wheel == nil, !overviewPresented, !drag.isTracking else { return }
         guard hovering != value else { return }
         hovering = value; hoverDelay?.cancel()
         guard phase != .expanded, panel.isVisible else { return }
@@ -1039,6 +1063,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
         case .tabChanged:
             if persistent { showLauncher(clearSession: true) } else { hide() }
         case .spaceChanged:
+            wheel?.dismiss()
             displayedMenu?.close()
             // Collapse in place without replaying the title or changing Spaces.
             stopLoading(); hovering = false
@@ -1057,6 +1082,7 @@ final class TerminalSessionPopup: NSObject, NSWindowDelegate, NSMenuDelegate {
         artifactTimer?.invalidate(); artifactTimer = nil; artifactBrowser.cancel()
     }
     func hide() {
+        wheel?.dismiss()
         firstClick = nil
         setBrowserLookupIndicator(.hidden)
         displayedMenu?.close(); drag.reset()

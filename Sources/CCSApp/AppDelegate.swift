@@ -727,9 +727,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key); item.target = self; return item
     }
     private func addPaletteCommands(to menu: NSMenu) {
-        menu.addItem(item("Search CCS…", #selector(showPopup(_:))))
-        menu.addItem(item("Ask…", #selector(showAsk(_:))))
-        menu.addItem(item("Capture Screen Area…", #selector(askUniArea)))
+        func add(_ choice: UniWheel.Choice, _ title: String, _ action: Selector) {
+            let command = item(title, action)
+            command.identifier = choice.identifier
+            menu.addItem(command)
+        }
+        add(.search, "Search CCS…", #selector(showPopup(_:)))
+        add(.ask, "Ask…", #selector(showAsk(_:)))
+        add(.look, "Capture Screen Area…", #selector(askUniArea))
     }
 
     private enum PaletteAction { case search, ask, launcher }

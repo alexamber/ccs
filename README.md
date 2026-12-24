@@ -9,7 +9,7 @@ Review the attachment, add an instruction and press **Return** to send it.
 Uni answers short text tasks in the palette. Other questions start a regular
 Claude or Codex session in the CCS workspace.
 
-Read [what’s new in CCS 2.4](docs/release-notes-2.4.3.md).
+Read [what’s new in CCS 2.5](docs/release-notes-2.5.0.md).
 Choose **Check for Updates** in CCS to upgrade.
 
 ## Common uses
@@ -26,7 +26,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.4.3/CCS-2.4.3-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.5.0/CCS-2.5.0-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -71,8 +71,13 @@ Search. When CCS detects highlighted text, **Ask about selection** opens a
 draft with that text attached. Click either icon again to close the palette.
 Double-click either icon to focus the first active session in the **⌥Tab**
 list. If the list is empty, CCS opens Search.
-Right-click either icon for **Search CCS…**, **Ask…**, **Capture Screen
-Area…** and **Settings…**. The menu bar also offers **New Dated Session**.
+Right-click or Control-click the floating unicorn for **Ask**, **Search** and **Look**.
+Click a bubble or hold the right button, drag to a bubble and release.
+Drag away and release to cancel. Use the arrow keys and Return to choose an action from the keyboard.
+The eye (**Look**) lets you select a screen area to attach to a question.
+Press Escape to dismiss the bubbles. Right-click Uni again while the bubbles
+are open or Option-right-click Uni for the full menu, including **Settings…**.
+The docked icon and the CCS menu bar icon keep their standard menus. The menu bar also offers **New Dated Session**.
 
 - **All** searches chats, topics and files across dates and enabled providers. Choose a filter or type a prefix such as `chat: rollout`, `ask: timeouts`, `topic: mobile` or `file: launch plan`. Choose **All** to remove a filter while keeping your search words.
 - **Asks** shows quick answers and links to sessions started from Uni. Type `ask:` to browse or add words to match questions, selected text and local answers. Press **Return** to reopen the answer or continue in the same workspace session.
@@ -255,9 +260,9 @@ away from the workspace restores the floating icon at its saved position.
 
 The unicorn and its notification firefly scale together. While Terminal is focused, hover over the compact icon to reveal the
 selected session’s name. Moving away collapses it. Tab switches and desktop changes
-do not announce names automatically. Right-click the icon and choose
+do not announce names automatically. Option-right-click the floating icon and choose
 **Session Files…** for the identified Terminal session, with its folder,
-provider and status. With Google Chrome in front, right-click the unicorn
+provider and status. With Google Chrome in front, Option-right-click the unicorn
 and choose **Find Sessions for Chrome Tab** for a local file or localhost
 page. A small thought bubble pulses while CCS looks. Matches open a compact list.
 An empty lookup briefly shows a minus above the unicorn. Allow Chrome Automation

@@ -63,6 +63,118 @@ final class UniLauncherTests: XCTestCase {
         XCTAssertEqual(moves, 1)
     }
 
+    func testWheelFansInwardFromOnePointOnUni() {
+        let screen = NSRect(x: -1600, y: 80, width: 1600, height: 900)
+        for radius: CGFloat in [20, 25, 31.25] {
+            let margin = radius + 8
+            for x in [screen.minX + margin, screen.midX, screen.maxX - margin] {
+                for y in [screen.minY + margin, screen.midY, screen.maxY - margin] {
+                    let center = NSPoint(x: x, y: y)
+                    let layout = UniWheel.Layout(center: center, radius: radius, visible: screen)
+                    let dx = layout.origin.x - x, dy = layout.origin.y - y
+                    XCTAssertEqual(hypot(dx, dy), radius, accuracy: 1)
+                    if x != screen.midX { XCTAssertGreaterThan(dx * (screen.midX - x), 0) }
+                    if y != screen.midY { XCTAssertGreaterThan(dy * (screen.midY - y), 0) }
+                    XCTAssertEqual(layout.points.count, 3)
+                    for (i, point) in layout.points.enumerated() {
+                        XCTAssertTrue(screen.insetBy(dx: 24, dy: 24).contains(point))
+                        XCTAssertGreaterThan(hypot(point.x - x, point.y - y), radius + 20)
+                        XCTAssertGreaterThan((point.x - x) * dx + (point.y - y) * dy, 0)
+                        for other in layout.points.dropFirst(i + 1) {
+                            XCTAssertGreaterThan(hypot(point.x - other.x, point.y - other.y), 44)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private final class Receiver: NSObject {
+        var received = [String]()
+        @objc func performCommand(_ item: NSMenuItem) {
+            XCTAssertTrue(item.menu is PaletteMenu)
+            received.append(item.title)
+        }
+    }
+
+    func testFloatingWheelClickDragAndDismissal() throws {
+        _ = NSApplication.shared
+        let popup = TerminalSessionPopup()
+        defer { popup.hide() }
+        let receiver = Receiver()
+        popup.onPalette = { XCTFail("Unexpected launcher click") }
+        popup.addPaletteCommands = { menu in
+            for choice in UniWheel.Choice.allCases.reversed() {
+                let item = menu.addItem(withTitle: choice.rawValue, action: #selector(Receiver.performCommand(_:)), keyEquivalent: "")
+                item.identifier = choice.identifier
+                item.target = receiver
+            }
+        }
+        popup.configureFloating(enabled: true, allSpaces: true)
+        let screen = try XCTUnwrap(popup.panel.screen)
+        popup.moveAnchor(to: NSPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
+        let mark = try icon(popup)
+        let center = mark.convert(NSPoint(x: mark.bounds.midX, y: mark.bounds.midY), to: nil)
+        func send(_ type: NSEvent.EventType, at point: NSPoint) throws {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popup.panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+        for choice in UniWheel.Choice.allCases {
+            try send(.rightMouseDown, at: center)
+            let wheel = try XCTUnwrap(popup.wheel)
+            let view = try XCTUnwrap(wheel.contentView)
+            let button = try XCTUnwrap(view.subviews.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == choice.rawValue })
+            XCTAssertEqual(view.subviews.compactMap { $0 as? NSButton }.count, 3)
+            XCTAssertTrue(view.bounds.contains(button.frame))
+            let point = NSPoint(x: button.frame.midX, y: button.frame.midY)
+            XCTAssertTrue(view.hitTest(point) === button)
+            XCTAssertNotNil(NSImage(systemSymbolName: choice.symbol, accessibilityDescription: nil))
+            XCTAssertFalse(popup.canShowNotification)
+            if choice == .look {
+                let target = wheel.convertPoint(toScreen: NSPoint(x: button.frame.midX, y: button.frame.midY))
+                let release = popup.panel.convertPoint(fromScreen: target)
+                try send(.rightMouseDragged, at: release)
+                try send(.rightMouseUp, at: release)
+            } else {
+                try send(.rightMouseUp, at: center)
+                XCTAssertTrue(wheel.isVisible)
+                button.performClick(nil)
+            }
+            XCTAssertNil(popup.wheel)
+            XCTAssertEqual(receiver.received.last, choice.rawValue)
+        }
+        try send(.rightMouseDown, at: center)
+        try send(.rightMouseUp, at: center)
+        let wheel = try XCTUnwrap(popup.wheel)
+        func press(_ code: UInt16, on panel: UniWheel) throws {
+            panel.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "",
+                charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)))
+        }
+        try press(53, on: wheel)
+        XCTAssertNil(popup.wheel)
+        XCTAssertEqual(receiver.received, ["Ask", "Search", "Look"])
+
+        try send(.rightMouseDown, at: center)
+        let away = NSPoint(x: center.x + 150, y: center.y)
+        try send(.rightMouseDragged, at: away)
+        try send(.rightMouseUp, at: away)
+        XCTAssertNil(popup.wheel)
+        XCTAssertEqual(receiver.received.count, 3)
+
+        try send(.rightMouseDown, at: center)
+        try send(.rightMouseUp, at: center)
+        let keyboard = try XCTUnwrap(popup.wheel)
+        try press(36, on: keyboard)
+        XCTAssertTrue(keyboard.isVisible, "Return requires a highlighted action")
+        try press(123, on: keyboard)
+        try press(36, on: keyboard)
+        XCTAssertNil(popup.wheel)
+        XCTAssertEqual(receiver.received, ["Ask", "Search", "Look", "Look"])
+        XCTAssertTrue(popup.canShowNotification)
+    }
+
     func testFloatingAndDockedMenusKeepTheSharedPaletteCommands() {
         _ = NSApplication.shared
         let popup = TerminalSessionPopup()
