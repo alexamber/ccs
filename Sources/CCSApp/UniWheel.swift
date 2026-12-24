@@ -66,6 +66,8 @@ final class UniWheel: NSPanel, NSViewToolTipOwner {
         buttons = Choice.allCases.map(ActionButton.init)
         self.anchor = anchor
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        // Follow the launcher's appearance. A nil override tracks the app.
+        appearance = host.appearance
         isReleasedWhenClosed = false
         isFloatingPanel = true
         level = .popUpMenu
@@ -193,21 +195,38 @@ final class UniWheel: NSPanel, NSViewToolTipOwner {
 private final class ActionButton: NSButton {
     let choice: UniWheel.Choice
     private let glyph = NSImageView()
-    private final class Feedback: NSView {
+
+    /// Use the same popover material as Uni. Keep a minimum backing under the
+    /// symbol even when a bright document sits behind a dark CCS window.
+    private final class Face: NSView {
         var keyboard = false
         var strength: CGFloat = 0
+
         override func draw(_ dirtyRect: NSRect) {
+            let workspace = NSWorkspace.shared
+            let contrast = workspace.accessibilityDisplayShouldIncreaseContrast
+            let solid = contrast || workspace.accessibilityDisplayShouldReduceTransparency
+            let disc = NSBezierPath(ovalIn: bounds)
+            NSColor.windowBackgroundColor.withAlphaComponent(solid ? 1 : 0.60).setFill()
+            disc.fill()
             NSColor.labelColor.withAlphaComponent(strength).setFill()
-            NSBezierPath(ovalIn: bounds).fill()
-            if keyboard {
-                let path = NSBezierPath(ovalIn: bounds.insetBy(dx: 1.25, dy: 1.25))
-                NSColor.keyboardFocusIndicatorColor.setStroke()
-                path.lineWidth = 2.5
-                path.stroke()
-            }
+            disc.fill()
+
+            let width: CGFloat = keyboard ? 2.5 : (contrast ? 1.5 : 0.75)
+            let rim = NSBezierPath(ovalIn: bounds.insetBy(dx: width / 2, dy: width / 2))
+            let edge = NSColor.labelColor.withAlphaComponent(contrast ? 0.65 : 0.18)
+            (keyboard ? NSColor.keyboardFocusIndicatorColor : edge).setStroke()
+            rim.lineWidth = width
+            rim.stroke()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            needsDisplay = true
         }
     }
-    private let feedback = Feedback()
+
+    private let face = Face()
     private var hovered = false
 
     init(_ choice: UniWheel.Choice) {
@@ -229,21 +248,8 @@ private final class ActionButton: NSButton {
         glyph.symbolConfiguration = .init(pointSize: 17, weight: .medium)
         glyph.contentTintColor = .labelColor
         glyph.setAccessibilityElement(false)
-        feedback.frame = bounds
-        feedback.setAccessibilityElement(false)
-        defer { addSubview(feedback) }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                        owner: self, userInfo: nil))
-        #if compiler(>=6.2)
-        if #available(macOS 26, *) {
-            let glass = NSGlassEffectView(frame: bounds)
-            glass.style = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? .regular : .clear
-            glass.cornerRadius = bounds.midX
-            glass.contentView = glyph
-            addSubview(glass)
-            return
-        }
-        #endif
         let frost = NSVisualEffectView(frame: bounds)
         frost.material = .popover
         frost.blendingMode = .behindWindow
@@ -251,14 +257,23 @@ private final class ActionButton: NSButton {
         frost.wantsLayer = true
         frost.layer?.cornerRadius = bounds.midX
         frost.layer?.masksToBounds = true
-        frost.addSubview(glyph)
+        frost.setAccessibilityElement(false)
         addSubview(frost)
+        face.frame = bounds
+        face.setAccessibilityElement(false)
+        addSubview(face)
+        // Keep the glyph outside the material's vibrancy and pressed tint.
+        addSubview(glyph)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         layer?.shadowPath = CGPath(ellipseIn: bounds, transform: nil)
         layer?.shadowOpacity = 0.18
         layer?.shadowRadius = 4
         layer?.shadowOffset = CGSize(width: 0, height: -1)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func displayOptionsChanged(_ notification: Notification) { face.needsDisplay = true }
 
     func contains(_ point: NSPoint) -> Bool {
         hypot(point.x - frame.midX, point.y - frame.midY) <= bounds.midX
@@ -293,12 +308,12 @@ private final class ActionButton: NSButton {
 
     func emphasize(_ value: Bool, keyboard: Bool = false) {
         hovered = value
-        feedback.keyboard = value && keyboard
+        face.keyboard = value && keyboard
         updateFeedback(pressed: isHighlighted)
     }
 
     private func updateFeedback(pressed: Bool) {
-        feedback.strength = pressed ? 0.20 : (hovered ? 0.10 : 0)
-        feedback.needsDisplay = true
+        face.strength = pressed ? 0.20 : (hovered ? 0.10 : 0)
+        face.needsDisplay = true
     }
 }

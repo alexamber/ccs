@@ -89,6 +89,52 @@ final class UniLauncherTests: XCTestCase {
         }
     }
 
+    func testWheelSymbolsStayLegibleInLauncherAppearance() throws {
+        _ = NSApplication.shared
+        let popup = TerminalSessionPopup()
+        popup.configureFloating(enabled: true, allSpaces: true)
+        defer { popup.hide() }
+        let mark = try icon(popup)
+        let menu = PaletteMenu()
+        for choice in UniWheel.Choice.allCases {
+            menu.addItem(withTitle: choice.rawValue, action: nil, keyEquivalent: "").identifier = choice.identifier
+        }
+        for name in [NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua] {
+            popup.panel.appearance = try XCTUnwrap(NSAppearance(named: name))
+            let wheel = try XCTUnwrap(UniWheel(menu: menu, anchor: mark, radius: 25))
+            XCTAssertEqual(wheel.effectiveAppearance.name, popup.panel.effectiveAppearance.name)
+            let buttons = try XCTUnwrap(wheel.contentView).subviews.compactMap { $0 as? NSButton }
+            XCTAssertEqual(buttons.count, 3)
+            for button in buttons {
+                let frost = try XCTUnwrap(button.subviews.compactMap { $0 as? NSVisualEffectView }.first)
+                XCTAssertEqual(frost.material, .popover)
+                // Remove the blur to exercise the button over an unmodified white
+                // page and black terminal, even in an offscreen test run.
+                frost.isHidden = true
+                button.layoutSubtreeIfNeeded()
+                let bitmap = try XCTUnwrap(button.bitmapImageRepForCachingDisplay(in: button.bounds))
+                button.cacheDisplay(in: button.bounds, to: bitmap)
+                let size = bitmap.pixelsWide
+                func brightness(_ x: Int, _ y: Int, over backdrop: CGFloat) throws -> CGFloat {
+                    let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.genericGray))
+                    return color.whiteComponent * color.alphaComponent + backdrop * (1 - color.alphaComponent)
+                }
+                let dark = wheel.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                for backdrop: CGFloat in [0, 1] {
+                    let surface = try brightness(size / 2, size / 7, over: backdrop)
+                    var visible = 0
+                    for y in size / 4 ..< 3 * size / 4 {
+                        for x in size / 4 ..< 3 * size / 4 {
+                            let delta = try brightness(x, y, over: backdrop) - surface
+                            if (dark ? delta : -delta) > 0.35 { visible += 1 }
+                        }
+                    }
+                    XCTAssertGreaterThan(visible, size * size / 100, "\(name), \(button.accessibilityLabel() ?? "") over \(backdrop)")
+                }
+            }
+        }
+    }
+
     private final class Receiver: NSObject {
         var received = [String]()
         @objc func performCommand(_ item: NSMenuItem) {
