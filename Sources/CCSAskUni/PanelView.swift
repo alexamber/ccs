@@ -236,7 +236,8 @@ private struct AccessPane: View {
                 Capture.requestAccess()
             }
             Divider()
-            row("Screen & System Audio Recording", symbol: "viewfinder", detail: "Capture only the area you draw with ⇧⌥4",
+            row("Screen & System Audio Recording", symbol: "viewfinder",
+                detail: model.screenAccess ? "Capture only the area you draw with ⇧⌥4" : "Enable access, then select your area again.",
                 enabled: model.screenAccess, requested: askedScreen, settings: "ScreenCapture") {
                 askedScreen = true
                 Capture.requestScreenAccess()

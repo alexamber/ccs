@@ -9,7 +9,7 @@ Review the attachment, add an instruction and press **Return** to send it.
 Uni answers short text tasks in the palette. Other questions start a regular
 Claude or Codex session in the CCS workspace.
 
-Read [what’s new in CCS 2.5](docs/release-notes-2.5.1.md).
+Read [what’s new in CCS 2.5](docs/release-notes-2.5.2.md).
 Choose **Check for Updates** in CCS to upgrade.
 
 ## Common uses
@@ -26,7 +26,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.5.1/CCS-2.5.1-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.5.2/CCS-2.5.2-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.

@@ -39,7 +39,7 @@ enum Capture {
         return SelectionResult(text: selection.text, docs: docs)
     }
 
-    private enum Failure: LocalizedError {
+    enum Failure: LocalizedError {
         case access, unavailable, encoding
 
         var errorDescription: String? {
@@ -56,10 +56,12 @@ enum Capture {
 
     /// Capture one display region in memory only, after the drag completes.
     static func region() async throws -> (text: String, image: Data)? {
+        // The overlay only tracks a drag. Wait for a selection before asking
+        // macOS about access or enumerating screen content.
+        guard let (screen, rect) = await RegionPicker().pick() else { return nil }
+        try Task.checkCancellation()
         guard hasScreenAccess else { throw Failure.access }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        try Task.checkCancellation()
-        guard let (screen, rect) = await RegionPicker().pick() else { return nil }
         try Task.checkCancellation()
         guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
               let display = content.displays.first(where: { $0.displayID == id }),

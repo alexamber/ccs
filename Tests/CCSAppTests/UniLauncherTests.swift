@@ -1,4 +1,5 @@
 import AppKit
+import CCSAskUni
 import CCSCore
 import XCTest
 @testable import CCSApp
@@ -141,6 +142,47 @@ final class UniLauncherTests: XCTestCase {
             XCTAssertTrue(item.menu is PaletteMenu)
             received.append(item.title)
         }
+    }
+
+    @MainActor func testEyeOpensRegionPickerAndEscapeCancelsBeforeCapture() throws {
+        _ = NSApplication.shared
+        let uni = UniController(archiveDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let popup = TerminalSessionPopup()
+        defer { uni.stop(); popup.hide() }
+        popup.onPalette = { XCTFail("Unexpected launcher click") }
+        popup.addPaletteCommands = { menu in
+            for choice in UniWheel.Choice.allCases {
+                let item = menu.addItem(withTitle: choice.rawValue, action: nil, keyEquivalent: "")
+                item.identifier = choice.identifier
+                if choice == .look {
+                    item.target = uni
+                    item.action = #selector(UniController.area)
+                }
+            }
+        }
+        popup.configureFloating(enabled: true, allSpaces: true)
+        let mark = try icon(popup)
+        let center = mark.convert(NSPoint(x: mark.bounds.midX, y: mark.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.rightMouseDown, .rightMouseUp] {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: center, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popup.panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+        let wheel = try XCTUnwrap(popup.wheel)
+        let eye = try XCTUnwrap(wheel.contentView?.subviews.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Look" })
+        eye.performClick(nil)
+        XCTAssertNil(popup.wheel)
+        func overlays() -> [NSWindow] {
+            NSApp.windows.filter { $0.isVisible && $0.level == .screenSaver }
+        }
+        XCTAssertTrue(waitForUI { !overlays().isEmpty || uni.showingPermissions })
+        XCTAssertFalse(uni.showingPermissions, "Selecting a zone should not require screen access")
+        let picker = try XCTUnwrap(overlays().first)
+        let canvas = try XCTUnwrap(picker.contentView)
+        canvas.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: picker.windowNumber, context: nil, characters: "",
+            charactersIgnoringModifiers: "", isARepeat: false, keyCode: 53)))
+        XCTAssertTrue(overlays().isEmpty)
     }
 
     func testFloatingWheelClickDragAndDismissal() throws {

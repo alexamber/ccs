@@ -319,7 +319,6 @@ public final class UniController: NSObject {
 
     private func pickArea(append: Bool) {
         guard areaTask == nil, filePicker == nil, panel?.attachedSheet == nil else { return }
-        guard Capture.hasScreenAccess else { permissions(); return }
         let visible = model.isVisible
         let pickerVisible = panel?.isVisible == true
         let add = append && visible && !model.busy
@@ -339,6 +338,9 @@ public final class UniController: NSObject {
                 }
                 if add { model.attach(capture.text, image: capture.image, origin: "Screen area") }
                 else { model.newQuestion(context: capture.text, origin: source + " · Area", image: capture.image) }
+            } catch Capture.Failure.access {
+                guard !Task.isCancelled else { return }
+                model.setAccessVisible(true)
             } catch {
                 guard !Task.isCancelled else { return }
                 if !add { model.newQuestion() }
