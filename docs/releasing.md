@@ -31,10 +31,10 @@ For a reissue, set `CCS_TEST_UPGRADE_FROM` to an extracted, signed copy of the p
 
 ## Automated release
 
-Use the signing Mac with an unlocked desktop, the [signing prerequisites](#signing-prerequisites), GitHub CLI access to `alexamber/ccs`, Python 3, the Codex CLI and Gitleaks. Set `GITLEAKS` or `CCS_TEST_REPORT_CODEX` to an executable path if needed. Keep `CCS_SIGN_IDENTITY` and `CCS_NOTARY_PROFILE` in the environment. The release script reads no private configuration files.
+Use the signing Mac with the [signing prerequisites](#signing-prerequisites), GitHub CLI access to `alexamber/ccs`, Python 3, the Codex CLI and Gitleaks. Set `GITLEAKS` or `CCS_TEST_REPORT_CODEX` to an executable path if needed. Keep `CCS_SIGN_IDENTITY` and `CCS_NOTARY_PROFILE` in the environment. The release script reads no private configuration files.
 
 1. Work on `main`. Review and stage the intended changes, including `docs/release-notes-X.Y.Z.md` headed `# CCS X.Y.Z`. Leave unrelated drafts untracked. Use the new stable version in place of `X.Y.Z`.
-2. Run `python3 scripts/release.py prepare X.Y.Z`. It increments the build number when advancing the version, runs the desktop checks, signs and notarizes the app and DMG, generates the ZIP, feed and checksums, and stages the generated version, README and cask changes.
+2. Preview the staged scope with `python3 scripts/release.py plan X.Y.Z`. Leave the Mac unlocked and undisturbed for any selected desktop groups. Run `python3 scripts/release.py prepare X.Y.Z`. It increments the build number when advancing the version, runs [checks selected since the last published release](testing.md#release-checks), signs and notarizes the app and DMG, generates the ZIP, feed and checksums, and stages the generated version, README and cask changes.
 3. Review `git diff --cached` and the checks in `build/checks/`. Inspect the app and do the manual checks below. Commit the reviewed files. No command stages the entire checkout.
 4. Only when ready to publish, run `python3 scripts/release.py publish X.Y.Z`. It checks the verified Git tree and asset hashes, scans Git history, tags the commit and pushes main and the tag atomically. It checks all four draft asset digests before marking the release latest, then downloads and compares the public assets and checks the cask.
 
@@ -45,7 +45,7 @@ If an upload stops, rerun publish with the same commit and artifacts. It can sup
 ## Workspace checks
 
 - Preview checks for uncommitted work with `bash scripts/dev.sh plan`. Run them with `bash scripts/dev.sh`. See [testing rules](testing.md) for narrower checks and background runs.
-- For manual packaging, run `bash scripts/dev.sh desktop` once on an unlocked Mac. Automated release preparation already includes this step. The command runs offline script checks and the regular suite with the offline Codex fixture, then reuses the release build for the screen checks.
+- For an explicit full run, use `bash scripts/dev.sh desktop` on an unlocked Mac. Automated preparation selects affected tests and desktop groups. Signing, notarization and package verification run for every release.
 - Use `bash scripts/dev.sh screen` alone to investigate desktop behavior. It checks the session list once, exercises a live terminal with the default and fallback renderers, then runs the Spaces and dock checks in separate processes. Leave the test windows in front. Discard a run interrupted by an unexpected focus or Space change. Review failures and skips in `build/checks/`.
 - Use `bash scripts/dev.sh benchmark` separately for [typing and scrolling measurements](workspace-performance.md). Check [live resizing and the first key after idle](workspace-performance.md#visual-checks) on the affected display. Collect any screenshots separately from timing runs.
 - Test an upgrade from 1.7.1 with Automatic and with Apple Terminal selected. Check that picker launches use the expected destination and that existing tabs remain discoverable. Close one session with ⌘W and a different window with ⇧⌘W. Quit and reopen. Only the latter should restore. Verify ⇧⌘T recovers the first.

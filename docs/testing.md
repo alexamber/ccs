@@ -10,9 +10,18 @@ Run `bash scripts/dev.sh plan` to preview the checks for uncommitted changes. Ru
 | Exercise related workspace features | `bash scripts/dev.sh workspace` |
 | Check full-screen behavior, focus and Spaces | `bash scripts/dev.sh screen` |
 | Measure typing and scrolling | `bash scripts/dev.sh benchmark` |
-| Run the release test suite | `bash scripts/dev.sh desktop` or [prepare the release](releasing.md#automated-release) once |
+| Preview the staged release | `python3 scripts/release.py plan X.Y.Z` |
+| Run every suite including desktop checks | `bash scripts/dev.sh desktop` |
 
-Regular app tests may open windows. The default selection leaves full-screen transitions and benchmarks to explicit commands. Keep the desktop unlocked and undisturbed for `screen`, `benchmark` and `desktop`. Release preparation includes `desktop`, which includes `screen`. Timing trials are separate.
+Regular app tests may open windows. The default selection leaves full-screen transitions and benchmarks to explicit commands. Keep the desktop unlocked and undisturbed for `screen`, `benchmark` and `desktop`. Timing trials are separate.
+
+## Release checks
+
+[Release preparation](releasing.md#automated-release) compares the staged tree with the latest published GitHub tag, including commits since that release. It ignores changes limited to the version and build number in Info.plist. A patch to the Uni area picker runs capture, launcher, palette and terminal selection tests. Script changes run offline Python checks. Documentation alone starts no Swift tests.
+
+Only changes that affect rendering or window management run the associated desktop groups. For example, a timeline change exercises both renderers, and a change to docking exercises Spaces and the dock. Package, vendor and other macOS configuration changes select all suites. To request full coverage manually, use `bash scripts/dev.sh desktop`.
+
+When a test group fails, fix the problem or retry preparation. A retry skips groups that passed for the same staged Git tree and base tag. Changing the tree invalidates that progress. Completing the checks clears it.
 
 The Ask tests use local fixtures to check routing, history and retention.
 `WorkspaceAskLaunchTests` and `ReportDeskRegistryTests` cover starting

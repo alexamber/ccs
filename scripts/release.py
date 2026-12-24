@@ -112,6 +112,19 @@ class Release:
         self.names = [self.base + ext for ext in (".dmg", ".zip", ".sha256")] + ["appcast.xml"]
         self.receipt = OUT / (self.tag + ".json")
 
+    def checks(self, preview=False):
+        latest = output("gh", "release", "view", "--repo", REPO, "--json", "tagName", "--jq", ".tagName")
+        require(latest.startswith("v") and version_tuple(latest[1:]) < version_tuple(self.version),
+                "Release must advance the published version")
+        run("git", "merge-base", "--is-ancestor", latest, "HEAD")
+        command = [sys.executable, "scripts/checks.py", "release-plan" if preview else "release", "--base", latest]
+        if not preview:
+            command = ["caffeinate", "-di", *command]
+        run(*command)
+
+    def plan(self):
+        self.checks(preview=True)
+
     def prepare(self):
         check_source()
         run("git", "ls-files", "--error-unmatch", self.notes)
@@ -124,7 +137,7 @@ class Release:
             PLIST.write_bytes(plistlib.dumps(info, sort_keys=False))
             run("git", "add", "--", PLIST)
         inputs = check_source()
-        run("caffeinate", "-di", sys.executable, "scripts/checks.py", "desktop")
+        self.checks()
         require(inputs == check_source(), "Source changed during tests")
         run("bash", "scripts/build-app.sh", "--release")
         require(inputs == check_source(), "Source changed during packaging")
@@ -252,7 +265,7 @@ class Release:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["prepare", "verify", "publish", "verify-public"])
+    parser.add_argument("command", choices=["plan", "prepare", "verify", "publish", "verify-public"])
     parser.add_argument("version", help="Stable version, e.g. 2.1.0")
     args = parser.parse_args()
     os.chdir(ROOT)
