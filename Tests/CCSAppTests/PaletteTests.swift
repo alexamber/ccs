@@ -59,6 +59,27 @@ final class PaletteTests: XCTestCase {
         return (popup, uni, item)
     }
 
+    @MainActor func testPermissionsFloatUntilHandoffAndReturnAboveNormalWindows() async throws {
+        let (popup, uni, _) = try fixture()
+        defer { popup.hide(restoreFocus: false); uni.stop() }
+        uni.compose("Keep this draft")
+        XCTAssertEqual(popup.panel.level, .floating)
+        uni.permissions()
+        XCTAssertTrue(popup.panel.isVisible)
+        XCTAssertEqual(popup.panel.level, .floating)
+        let handedOff = expectation(description: "System dialog can take focus")
+        uni.model.handOffPermission {
+            XCTAssertFalse(popup.panel.isVisible)
+            handedOff.fulfill()
+        }
+        await fulfillment(of: [handedOff], timeout: 1)
+        XCTAssertFalse(popup.panel.isVisible)
+        uni.permissions()
+        XCTAssertTrue(popup.panel.isVisible)
+        XCTAssertEqual(popup.panel.level, .floating)
+        XCTAssertEqual(uni.model.draft.question, "Keep this draft")
+    }
+
     @MainActor func testTerminalExitRequiresFreshPaletteHistory() throws {
         _ = NSApplication.shared
         var callbacks = [(Result<HistorySnapshot, Error>) -> Void]()

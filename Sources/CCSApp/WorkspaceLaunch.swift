@@ -43,6 +43,7 @@ enum WorkspaceLaunch: Equatable {
         let key: String, command: String, folder: String, title: String, provider: String
         let environment: [String: String]
         let status: ClaudeWorkspaceStatus?
+        var datedClient: CodexProvider.DatedClient? = nil
         var mcpVariables: [String: String] = [:]
         var terminalEnvironment: [String: String] {
             environment.merging(mcpVariables) { _, value in value }
@@ -93,10 +94,16 @@ enum WorkspaceLaunch: Equatable {
             let context = (document.map { "The working artifact is \($0.path)." } ?? "Working directory: \(folder).") + (topic.map { " The topic brief is \($0.brief.path)." } ?? "") + " Wait for my instructions before changing it."
             let command: String, providerKey: String
             var status: ClaudeWorkspaceStatus?
+            var datedClient: CodexProvider.DatedClient?
             if provider == .codex, let askContext {
                 let result = try service.codex.prepareAsk(directory: folder, context: askContext, transcript: settings.codexTranscript)
                 providerKey = result.key
                 command = result.command
+            } else if dated, provider == .codex, document == nil,
+                      let client = service.codex.datedClient(directory: folder, context: context, transcript: settings.codexTranscript) {
+                datedClient = client
+                providerKey = "codex:local-" + UUID().uuidString.lowercased()
+                command = client.command
             } else if provider == .codex {
                 let result = try service.codex.newEmbeddedSession(directory: folder, context: context, transcript: settings.codexTranscript)
                 providerKey = result.key ?? "codex:local-" + UUID().uuidString.lowercased()
@@ -112,7 +119,7 @@ enum WorkspaceLaunch: Equatable {
             }
             launch = Prepared(key: providerKey, command: command, folder: folder,
                               title: document?.deletingPathExtension().lastPathComponent ?? URL(fileURLWithPath: folder).lastPathComponent,
-                              provider: provider.title, environment: environment, status: status)
+                              provider: provider.title, environment: environment, status: status, datedClient: datedClient)
         }
         // Attaching a client cannot change an already running server's environment.
         let attaching = provider == .claude ? launch.command.hasPrefix("claude attach ") : service.codex.sharedSocketPath != nil

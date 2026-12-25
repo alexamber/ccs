@@ -599,9 +599,13 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
             panel.makeFirstResponder(nil)
             panel.contentView = uni.content
         }
-        panel.level = uni.showingPermissions ? .normal : .floating
+        // Keep the permission pane at the picker's floating level. The handoff
+        // orders it out before opening a system prompt or another application.
         place(width: 554, height: height)
-        if !panel.isVisible || !panel.isKeyWindow { panel.makeKeyAndOrderFront(nil) }
+        if !panel.isVisible || !panel.isKeyWindow {
+            if uni.showingPermissions && !NSApp.isActive { panel.orderFrontRegardless() }
+            panel.makeKeyAndOrderFront(nil)
+        }
     }
 
     private func returnToList() {
@@ -1293,7 +1297,12 @@ final class Popup: NSObject, NSPopoverDelegate, NSWindowDelegate, NSTableViewDat
     private func openInternally(_ request: WorkspaceLaunch) -> Bool {
         guard settings.defaultTerminalID == nil, let onOpenWorkspace else { return false }
         let screen = panel.isVisible ? panel.screen : NSScreen.main
+        // The second shortcut hands focus straight to the workspace. Animating
+        // orderOut here can block the main thread for roughly 300 ms.
+        let animation = panel.animationBehavior
+        if case .new(.dated) = request { panel.animationBehavior = .none }
         hide(restoreFocus: false)
+        panel.animationBehavior = animation
         onOpenWorkspace(request, screen)
         return true
     }

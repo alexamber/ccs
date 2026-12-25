@@ -145,14 +145,63 @@ public final class CodexProvider {
     func supplyTopic(_ topic: SessionTopic, to id: String) throws {
         let connection = try client(allowMetadata: false)
         guard connection.isShared else { throw CCSError.message("Cannot reach the live Codex session.") }
-        try injectContext("CCS topic context supplied on filing or resume.\n" + (try topic.context()), into: id, using: connection)
+        try Self.injectContext("CCS topic context supplied on filing or resume.\n" + (try topic.context()), into: id, using: connection)
     }
 
-    private func injectContext(_ text: String, into id: String, using connection: CodexConnection) throws {
+    private static func injectContext(_ text: String, into id: String, using connection: CodexConnection) throws {
         let item: [String: Any] = ["type": "message", "role": "user", "content": [
             ["type": "input_text", "text": text]
         ]]
         _ = try connection.request("thread/inject_items", ["threadId": id, "items": [item]])
+    }
+
+    // A fresh dated folder belongs to a single launch. Let the interactive
+    // client start its own thread so it can render and accept input during
+    // provider initialization. Observe on a separate connection opened first.
+    package func datedClient(directory: String, context: String, transcript: CodexTranscript) -> DatedClient? {
+        guard let shared = try? client(allowMetadata: false), shared.isShared, let socket = socketPath,
+              let observer = try? CodexRPCConnection.shared(socketPath: socket) else { return nil }
+        let command = embeddedLaunchCommand(transcript) + " --remote " + shellQuote("unix://" + socket)
+            + " --cd " + shellQuote(directory)
+        return DatedClient(command: command, directory: directory, context: context, observer: observer)
+    }
+
+    package final class DatedClient {
+        package let command: String
+        private let directory: String
+        private let context: String
+        private let observer: CodexRPCConnection
+
+        fileprivate init(command: String, directory: String, context: String, observer: CodexRPCConnection) {
+            self.command = command
+            self.directory = physicalPath(directory)
+            self.context = context
+            self.observer = observer
+        }
+
+        package func waitForSession(untilCancelled request: Operation) throws -> Session? {
+            defer { observer.close() }
+            // The remote TUI reports its source as vscode on some versions.
+            // Match only the newly allocated directory, never the latest thread.
+            while !request.isCancelled {
+                guard let event = try observer.nextNotification(),
+                      event["method"] as? String == "thread/started",
+                      let params = event["params"] as? [String: Any],
+                      let record = params["thread"] as? [String: Any],
+                      let source = record["source"] as? String, ["cli", "vscode"].contains(source),
+                      let session = try? CodexProvider.session(record, authoritative: true),
+                      UUID(uuidString: session.id) != nil, physicalPath(session.cwd) == directory,
+                      !request.isCancelled else { continue }
+                // Codex assigns the path before creating the transcript. Save
+                // the normal directory context only for an unused terminal.
+                if session.status == "idle", session.prompts.isEmpty,
+                   let path = session.transcriptURL?.path, !FileManager.default.fileExists(atPath: path) {
+                    try? CodexProvider.injectContext(context, into: session.id, using: observer)
+                }
+                return session
+            }
+            return nil
+        }
     }
 
     func reportReferences(for session: Session, cancelled: () -> Bool) throws -> ReportReferences {
@@ -256,7 +305,7 @@ public final class CodexProvider {
             throw CCSError.message("Codex did not return a conversation ID.")
         }
         do {
-            try injectContext(context, into: id, using: shared)
+            try Self.injectContext(context, into: id, using: shared)
         } catch {
             // Only discard the untouched thread created by this request.
             _ = try? shared.request("thread/archive", ["threadId": id])

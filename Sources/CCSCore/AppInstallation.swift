@@ -3,6 +3,9 @@ import Darwin
 
 public enum Product {
     public static let bundleIdentifier = "io.github.alexamber.ccs"
+    package static func isCCS(_ identifier: String?) -> Bool {
+        identifier == bundleIdentifier || identifier == bundleIdentifier + ".development"
+    }
     public static let showNotification = Notification.Name(bundleIdentifier + ".show")
     public static let settingsNotification = Notification.Name(bundleIdentifier + ".settings")
     public static let website = URL(string: "https://github.com/alexamber/ccs")!
@@ -32,7 +35,7 @@ public enum AppInstallation {
     }
     public static var embeddedBundle: Bundle? {
         let url = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        guard url.pathExtension == "app", let bundle = Bundle(url: url), bundle.bundleIdentifier == Product.bundleIdentifier else { return nil }
+        guard url.pathExtension == "app", let bundle = Bundle(url: url), Product.isCCS(bundle.bundleIdentifier) else { return nil }
         return bundle
     }
     public static var cli: URL {
@@ -43,7 +46,7 @@ public enum AppInstallation {
         let candidates = [embeddedBundle?.bundleURL, URL(fileURLWithPath: "/Applications/CCS.app"),
                           URL(fileURLWithPath: CCSPaths.home).appendingPathComponent("Applications/CCS.app")].compactMap { $0 }
         guard let app = candidates.first(where: {
-            Bundle(url: $0)?.bundleIdentifier == Product.bundleIdentifier &&
+            Product.isCCS(Bundle(url: $0)?.bundleIdentifier) &&
             FileManager.default.isExecutableFile(atPath: $0.appendingPathComponent("Contents/MacOS/CCSApp").path)
         }) else { throw CCSError.message("CCS.app was not found. Install the app from a CCS release or with Homebrew.") }
         return app

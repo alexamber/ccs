@@ -26,8 +26,9 @@ if let i = CommandLine.arguments.firstIndex(of: "--peek-file"), i + 3 < CommandL
     exit(0)
 }
 #endif
-if NSRunningApplication.runningApplications(withBundleIdentifier: Product.bundleIdentifier).contains(where: {
-    $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+// Both builds still share workspace files and global hotkeys.
+if NSWorkspace.shared.runningApplications.contains(where: {
+    Product.isCCS($0.bundleIdentifier) && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
 }) {
     DistributedNotificationCenter.default().postNotificationName(Product.showNotification, object: nil, userInfo: nil, deliverImmediately: true)
 } else {

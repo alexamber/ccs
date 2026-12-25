@@ -226,6 +226,20 @@ private struct AccessPane: View {
     let model: Workspace
     @State private var askedSelection = false
     @State private var askedScreen = false
+    @State private var rechecked = false
+
+    private var guidance: String {
+        if model.access && model.screenAccess {
+            return "Both shortcuts have access. Try selecting some text or drawing a box."
+        }
+        if rechecked {
+            return "Already enabled? Reopen CCS. If access still fails, remove the old entry in Settings and add the copy shown in Finder."
+        }
+        if model.screenAccess {
+            return "Look is ready. Accessibility is optional and lets CCS read selected text in other apps."
+        }
+        return "CCS hides while you approve access. Reopen the picker to recheck permissions."
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -237,24 +251,26 @@ private struct AccessPane: View {
             }
             Divider()
             row("Screen & System Audio Recording", symbol: "viewfinder",
-                detail: model.screenAccess ? "Capture only the area you draw with ⇧⌥4" : "Enable access, then select your area again.",
+                detail: model.screenAccess ? "Capture only the area you draw with ⇧⌥4" : "Only this permission is needed for Look.",
                 enabled: model.screenAccess, requested: askedScreen, settings: "ScreenCapture") {
                 askedScreen = true
                 Capture.requestScreenAccess()
             }
             Divider()
-            Text(model.access && model.screenAccess
-                 ? "Both shortcuts have access. Try selecting some text or drawing a box."
-                 : "CCS hides while you approve access. Reopen the picker to recheck permissions.")
+            Text(guidance)
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Show app in Finder") {
                     model.handOffPermission {
+                        NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.finder")
                         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
                     }
                 }.foregroundStyle(Color.accentColor)
                 Spacer()
-                Button("Recheck") { model.refreshAccess() }.buttonStyle(.bordered)
+                Button("Recheck") {
+                    model.refreshAccess()
+                    rechecked = true
+                }.buttonStyle(.bordered)
                 Button("Done") { model.setAccessVisible(false) }.buttonStyle(.borderedProminent)
             }
         }
@@ -285,7 +301,12 @@ private struct AccessPane: View {
                 }
                 Button("Settings…") {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + settings) {
-                        model.handOffPermission { NSWorkspace.shared.open(url) }
+                        model.handOffPermission {
+                            NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.systempreferences")
+                            let configuration = NSWorkspace.OpenConfiguration()
+                            configuration.activates = true
+                            NSWorkspace.shared.open(url, configuration: configuration, completionHandler: nil)
+                        }
                     }
                 }.foregroundStyle(Color.accentColor)
             }

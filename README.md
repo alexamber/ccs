@@ -9,7 +9,7 @@ Review the attachment, add an instruction and press **Return** to send it.
 Uni answers short text tasks in the palette. Other questions start a regular
 Claude or Codex session in the CCS workspace.
 
-Read [what’s new in CCS 2.5](docs/release-notes-2.5.2.md).
+Read [what’s new in CCS 2.5](docs/release-notes-2.5.3.md).
 Choose **Check for Updates** in CCS to upgrade.
 
 ## Common uses
@@ -26,7 +26,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.5.2/CCS-2.5.2-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.5.3/CCS-2.5.3-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -193,6 +193,8 @@ Use **Shift-Return** for a new line and **Return** to send.
 CCS uses Accessibility to read selections in other apps and Screen Recording
 to capture a region. Pasting and selecting text in the embedded terminal
 work without either permission.
+
+If a switch is on but **Recheck** still shows **Enable**, quit and reopen CCS after saving your work. If the problem persists after switching builds, remove the old CCS entry from the affected list in **System Settings → Privacy & Security**. Use **+** to add the exact app shown by **Show app in Finder**, then enable it. Local builds appear as **CCS Dev** and have separate permissions.
 
 ### Continue or stop
 

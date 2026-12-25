@@ -9,12 +9,14 @@ final class ReportRunningSession {
     var recoveredDraft: String?
     var hasDraft: Bool { terminal.hasDraft || recoveredDraft != nil }
     let notes = ReviewNotes()
-    let key: String, folder: String, provider: String
+    fileprivate(set) var key: String
+    let folder: String, provider: String
     private let initialTitle: String
     var metadata: Session?
     private(set) var claudeStatus: ClaudeWorkspaceStatus?
     var cleanup: (() -> Void)?
     var startedFromAsk = false
+    fileprivate var awaitingThread: Operation?
 
     func scheduleCleanup(environment: [String: String]) {
         let cli = AppInstallation.cli
@@ -157,6 +159,26 @@ final class ReportSessionStore {
 
     func start(_ item: ReportRunningSession, launch: WorkspaceLaunch.Prepared) throws {
         try start(item, command: "exec " + launch.command, environment: launch.terminalEnvironment)
+        guard let client = launch.datedClient else { return }
+        let request = Operation()
+        item.awaitingThread = request
+        DispatchQueue.global(qos: .utility).async { [weak self, weak item] in
+            guard let session = try? client.waitForSession(untilCancelled: request) else { return }
+            DispatchQueue.main.async { [weak self, weak item] in
+                guard let self, let item, !self.terminating, self.session(item.key) === item,
+                      item.key.hasPrefix("codex:local-"), !self.pending.contains(session.key),
+                      self.session(session.key) == nil else { return }
+                item.awaitingThread = nil
+                let previous = item.key
+                item.key = session.key
+                item.metadata = session
+                self.associations = self.associations.mapValues { $0 == previous ? session.key : $0 }
+                self.registerSession(item)
+                if item.owner?.displayedSession === item { self.history?.focused(item.key) }
+                item.owner?.refreshActivity()
+                self.changed()
+            }
+        }
     }
 
     func start(_ item: ReportRunningSession, command: String, environment: [String: String]) throws {
@@ -186,6 +208,11 @@ final class ReportSessionStore {
         item.terminal.promptStyle = promptStyle
         try item.terminal.start(command: command, directory: item.folder, environment: environment)
         item.terminal.timeline.codexHome = CodexProvider.dataDirectory(environment)
+        running.insert(item, at: 0)
+        registerSession(item)
+    }
+
+    private func registerSession(_ item: ReportRunningSession) {
         item.terminal.timeline.session = item.target.session
         if let reviewRecovery {
             item.notes.recover(using: reviewRecovery, key: item.key, provider: item.provider) { [weak item] in
@@ -193,11 +220,11 @@ final class ReportSessionStore {
             }
         }
         item.recoveredDraft = try? draftRecovery?.load(item.key)
-        running.insert(item, at: 0)
         history?.opened(item.key)
     }
 
     private func remove(_ item: ReportRunningSession, status: Int32) {
+        item.awaitingThread?.cancel()
         history?.closed(item.key)
         running.removeAll { $0 === item }
         associations = associations.filter { $0.value != item.key }
@@ -391,6 +418,7 @@ final class ReportSessionStore {
             }
         }
         for item in clients {
+            item.awaitingThread?.cancel()
             saveDraft(item)
             group.enter()
             item.terminal.onExit = nil

@@ -1,4 +1,5 @@
 import AppKit
+@preconcurrency import CCSAskUni
 import XCTest
 import os
 @testable import CCSApp
@@ -8,10 +9,10 @@ final class ReportCodexIntegrationTests: XCTestCase {
     /// An isolated local server, no user history, credentials or model calls.
     func testEmbeddedClientConnectsToThePreparedThreadOnItsOwningServer() throws {
         guard let binary = ProcessInfo.processInfo.environment["CCS_TEST_REPORT_CODEX"] else { throw XCTSkip("Set CCS_TEST_REPORT_CODEX to the local Codex executable") }
-        try runProbe(binary: binary)
+        try withServer(binary: binary, runProbe)
     }
 
-    private func runProbe(binary: String) throws {
+    private func withServer(binary: String, _ body: (URL, [String: String], String) throws -> Void) throws {
         _ = NSApplication.shared
         let folder = URL(fileURLWithPath: "/private/tmp/report-" + UUID().uuidString.prefix(8))
         let control = folder.appendingPathComponent("app-server-control")
@@ -42,6 +43,97 @@ final class ReportCodexIntegrationTests: XCTestCase {
         try server.run()
         defer { if server.isRunning { server.terminate() }; server.waitUntilExit() }
         XCTAssertTrue(waitUntil { fm.fileExists(atPath: socket.path) })
+        try body(folder, env, savedID)
+    }
+
+    func testDatedSessionStartup() throws {
+        guard let binary = ProcessInfo.processInfo.environment["CCS_TEST_REPORT_CODEX"] else { throw XCTSkip("Set CCS_TEST_REPORT_CODEX") }
+        try withServer(binary: binary) { folder, environment, _ in
+            let previousPolicy = NSApp.activationPolicy()
+            NSApp.setActivationPolicy(.accessory)
+            defer { NSApp.setActivationPolicy(previousPolicy) }
+            var env = environment
+            env["CCS_NEW_DIR"] = folder.appendingPathComponent("quick").path
+            let engine = Engine(environment: { env })
+            var settings = Settings()
+            settings.enabledProviders = [.codex]
+            settings.newProvider = .codex
+            settings.cleanup = false
+            let registry = ReportDeskRegistry {
+                let desk = ReportDesk(engine: engine)
+                desk.applySettings(settings)
+                return desk
+            }
+            let popup = Popup(engine: engine, settings: settings, loadHistory: { _ in })
+            let uni = UniController(archiveDirectory: folder.appendingPathComponent("Ask"))
+            popup.install(uni, registerHotKey: false)
+            defer { popup.hide(restoreFocus: false); uni.stop(); _ = registry.desk?.prepareForTermination {} }
+            popup.onOpenWorkspace = { request, screen in registry.openFromPalette(request, screen: screen) }
+            // Give the picker time to appear between presses. Measure from
+            // the second press to the actual focused terminal and its first echo.
+            let animation = popup.panel.animationBehavior
+            let runs = ProcessInfo.processInfo.environment["CCS_BENCHMARK"] == "1" ? 5 : 1
+            for i in 0..<runs {
+                let previous = registry.desk?.displayedSession
+                let first = ProcessInfo.processInfo.systemUptime
+                popup.invokeShortcut(from: .current, at: first)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+                let start = ProcessInfo.processInfo.systemUptime
+                func milliseconds() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
+                popup.invokeShortcut(from: .current, at: first + 0.12)
+                let dismissed = milliseconds()
+                XCTAssertFalse(popup.panel.isVisible)
+                XCTAssertEqual(popup.panel.animationBehavior, animation)
+                // Pump activation and focus events as the normal AppKit loop does.
+                while milliseconds() < 1500 {
+                    if let item = registry.desk?.displayedSession, item !== previous,
+                       let view = item.terminal.terminal, let window = view.window, window.isVisible,
+                       window.isKeyWindow, window.firstResponder === view { break }
+                    if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.01),
+                                                   inMode: .default, dequeue: true),
+                       ![.keyDown, .leftMouseDown, .scrollWheel].contains(event.type) {
+                        NSApp.sendEvent(event)
+                    }
+                }
+                let window = try XCTUnwrap(registry.desk?.header.window)
+                func type(_ text: String, key: UInt16) throws {
+                    NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: key)))
+                }
+                XCTAssertTrue(window.isVisible && window.isKeyWindow)
+                let item = try XCTUnwrap(registry.desk?.displayedSession)
+                XCTAssertFalse(item === previous)
+                let client = try XCTUnwrap(item.terminal.terminal)
+                XCTAssertTrue(client.window === window && window.firstResponder === client)
+                XCTAssertFalse(client.isHiddenOrHasHiddenAncestor)
+                func screen() -> String { String(decoding: client.getBufferAsData(), as: UTF8.self) }
+                guard waitUntil({ screen().contains("Ask Codex") }) else { return XCTFail("No real prompt") }
+                window.displayIfNeeded()
+                let prompt = milliseconds()
+                try type("x", key: 7)
+                XCTAssertTrue(waitUntil { screen().contains("› x") })
+                window.displayIfNeeded()
+                let echo = milliseconds()
+                print("Dated #\(i) ms: dismissed \(dismissed), Codex prompt \(prompt), echoed input \(echo)")
+                XCTAssertLessThan(echo, 500)
+                guard waitUntil({ !item.key.hasPrefix("codex:local-") }) else { return XCTFail("No Codex thread ID") }
+                XCTAssertEqual(item.metadata.map { physicalPath($0.cwd) }, physicalPath(item.folder))
+                XCTAssertTrue(registry.sessions.session(item.key) === item)
+                let provider = CodexProvider(environment: env)
+                let linked = try provider.current(String(item.key.dropFirst("codex:".count)))
+                XCTAssertEqual(physicalPath(linked.cwd), physicalPath(item.folder))
+                XCTAssertTrue(linked.isLive)
+                let path = try XCTUnwrap(linked.transcriptURL)
+                XCTAssertTrue(waitUntil {
+                    (try? String(contentsOf: path, encoding: .utf8).contains("Working directory: " + item.folder)) == true
+                }, "Empty session should remain resumable")
+                XCTAssertTrue(screen().contains("› x"))
+            }
+        }
+    }
+
+    private func runProbe(folder: URL, env: [String: String], savedID: String) throws {
         let service = SessionService(codex: CodexProvider(environment: env), environment: env)
         for mode in CodexTranscript.allCases {
             try verifyTimeline(id: savedID, folder: folder, env: env, service: service, mode: mode)

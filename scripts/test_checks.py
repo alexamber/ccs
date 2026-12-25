@@ -55,6 +55,15 @@ class ReleaseChecksTests(unittest.TestCase):
         self.assertNotIn("CCSAppTests", selected)
         self.assertIn(checks.SCREEN, args)
 
+    def test_broad_release_runs_region_picker_in_its_own_process(self):
+        self.stage("Sources/CCSApp/main.swift")
+        checks.release_checks("v2.5.1", False)
+        changed, eye, spaces, dock = (call.args for call in self.run_tests.call_args_list)
+        self.assertEqual([changed[0], eye[0], spaces[0], dock[0]], ["changed", "eye", "spaces", "dock"])
+        target = eye[eye.index("--filter") + 1]
+        self.assertEqual(target, "UniLauncherTests.testEyeOpensRegionPickerAndEscapeCancelsBeforeCapture")
+        self.assertIn(target, changed[changed.index("--skip") + 1].split("|"))
+
     def test_metadata_and_script_changes(self):
         self.stage("docs/release-notes.md")
         checks.release_checks("v2.5.1", False)

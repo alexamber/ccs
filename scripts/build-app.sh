@@ -73,7 +73,14 @@ if [ "$app_only" != --app-only ]; then
 fi
 cp macOS/Info.plist "$app/Contents/Info.plist"
 if [ "$mode" = --development ]; then
-    /usr/bin/plutil -remove SUFeedURL "$app/Contents/Info.plist"
+    # macOS associates privacy decisions with both the bundle ID and the
+    # signing requirement. Keep local signatures away from release grants.
+    plist="$app/Contents/Info.plist"
+    release_id=$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")
+    /usr/bin/plutil -replace CFBundleIdentifier -string "$release_id.development" "$plist"
+    /usr/bin/plutil -replace CFBundleDisplayName -string "CCS Dev" "$plist"
+    /usr/bin/plutil -replace CFBundleName -string "CCS Dev" "$plist"
+    /usr/bin/plutil -remove SUFeedURL "$plist"
 else
     account=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
     public_key=$("$sparkle/bin/generate_keys" --account "$account" -p)

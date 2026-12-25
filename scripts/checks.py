@@ -156,7 +156,14 @@ def run_selected(selected, preview, runner=None):
         elif runner:
             raise SystemExit("Set CCS_TEST_REPORT_CODEX to the local Codex executable.")
     execute = runner or tests
-    execute("changed", "--filter", selected, "--skip", SCREEN, CCS_BENCHMARK="0", CCS_TEST_REPORT_SPACES="0", **env)
+    # Region selection cancels on app or Space changes. In a broad release
+    # run, give it a fresh AppKit process after the workspace focus tests.
+    eye = "UniLauncherTests.testEyeOpensRegionPickerAndEscapeCancelsBeforeCapture"
+    isolate_eye = runner is not None and "CCSAppTests" in selected.split("|")
+    skip = SCREEN + "|" + eye if isolate_eye else SCREEN
+    execute("changed", "--filter", selected, "--skip", skip, CCS_BENCHMARK="0", CCS_TEST_REPORT_SPACES="0", **env)
+    if isolate_eye:
+        execute("eye", "--filter", eye, CCS_BENCHMARK="0", CCS_TEST_REPORT_SPACES="0")
 
 
 def offline():
