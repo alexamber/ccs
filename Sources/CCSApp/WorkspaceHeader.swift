@@ -73,6 +73,7 @@ final class WorkspaceTitleButton: PlainButton {
 final class WorkspaceHeader: NSStackView {
     let topic = WorkspaceTitleButton(), artifact = WorkspaceTitleButton(), session = WorkspaceTitleButton()
 
+    let agents = WorkspaceTitleButton()
     let previewToggle = WorkspaceTitleButton()
 
     init() {
@@ -121,6 +122,12 @@ final class WorkspaceHeader: NSStackView {
 
         // Keep the session next to the unicorn when it docks at the trailing edge.
         addArrangedSubview(NSView())
+        agents.title = "Agents"
+        agents.image = NSImage(systemSymbolName: "person.2", accessibilityDescription: nil)
+        agents.toolTip = "View linked Codex agents (read only)"
+        agents.setAccessibilityLabel("Agents")
+        agents.isHidden = true
+        addName(agents, minimum: 70, maximum: 96, compression: 253)
         addName(session, minimum: 76, maximum: 380, compression: 250)
         // Leave room for the session name when all three labels are long.
         topic.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.19).isActive = true

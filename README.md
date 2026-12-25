@@ -9,7 +9,7 @@ Review the attachment, add an instruction and press **Return** to send it.
 Uni answers short text tasks in the palette. Other questions start a regular
 Claude or Codex session in the CCS workspace.
 
-Read [what’s new in CCS 2.5](docs/release-notes-2.5.3.md).
+Read [what’s new in CCS 2.6](docs/release-notes-2.6.0.md).
 Choose **Check for Updates** in CCS to upgrade.
 
 ## Common uses
@@ -26,7 +26,7 @@ Requires macOS 14 or later, Terminal.app, and at least one installed command,
 
 ## Install
 
-Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.5.3/CCS-2.5.3-macos-universal.dmg),
+Download the [signed, notarized universal DMG](https://github.com/alexamber/ccs/releases/download/v2.6.0/CCS-2.6.0-macos-universal.dmg),
 drag CCS into Applications, and open it. Choose **Install Command-Line Tool** in
 the CCS menu to install the terminal picker too. Both Apple Silicon and Intel
 executables are included.
@@ -632,6 +632,26 @@ These variables are available to the provider and its child processes across
 projects. CCS saves only the extra names. Turning the switch off stops further
 imports. It leaves the environment CCS already inherited unchanged. Provider
 sign-in, folder trust and tool approvals still apply.
+
+### View Codex agents
+
+Choose **Agents** next to the conversation title in the workspace. For a saved
+parent, open **Sessions** (⌘K), click **…** on its row and choose **View Agents…**.
+This works without starting the parent. Select an agent to read its messages,
+command previews and changed file paths. Turn off **Follow** to read earlier
+activity while new entries arrive.
+
+The list groups nested agents with their parent. Expand **History** to revisit
+finished work. Agents stay read-only after completion. They have no input box,
+resume action or separate entry in Sessions or the active switcher.
+
+CCS reads the local Codex thread index and saved transcripts without starting
+a turn. Native subagents carry a parent ID. For standalone `codex exec` workers,
+CCS checks the inherited `CODEX_THREAD_ID` and the process holding the thread’s
+writer lock while CCS is running and Codex is enabled. It stores only the two
+IDs in `~/.config/ccs/agent-parents/`. A short run can finish before detection.
+Unlinked workers, internal helpers and archived threads stay hidden. Changes to
+the local Codex storage format can affect discovery.
 
 ### Provider history
 

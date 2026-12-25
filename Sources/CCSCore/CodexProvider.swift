@@ -105,14 +105,30 @@ public final class CodexProvider {
             return paths
         } catch { invalidate(); throw error }
     }
+    static func isAgent(_ record: [String: Any], environment: [String: String]) -> Bool {
+        if (record["source"] as? [String: Any])?["subAgent"] != nil || record["threadSource"] as? String == "subagent" {
+            return true
+        }
+        guard record["source"] as? String == "exec", let id = record["id"] as? String else { return false }
+        return CodexAgents(environment: environment).parent(of: id) != nil
+    }
+
+    private func readSession(_ id: String, from client: CodexConnection) throws -> Session? {
+        let reply = try client.request("thread/read", ["threadId": id, "includeTurns": false])
+        guard let thread = reply["thread"] as? [String: Any], thread["id"] as? String == id else {
+            throw CCSError.message("Codex returned a different conversation; nothing was opened.")
+        }
+        guard !Self.isAgent(thread, environment: environment) else { return nil }
+        return try Self.session(thread, authoritative: client.isShared)
+    }
+
     package func current(_ id: String, allowMetadata: Bool = true) throws -> Session {
         do {
             let client = try client(allowMetadata: allowMetadata)
             guard allowMetadata || client.isShared else { throw CCSError.message("Codex live status unavailable.") }
-            let result = try client.request("thread/read", ["threadId": id, "includeTurns": false])
-            guard let thread = result["thread"] as? [String: Any] else { throw CCSError.message("Codex returned an invalid conversation.") }
-            let session = try Self.session(thread, authoritative: client.isShared)
-            guard session.id == id else { throw CCSError.message("Codex returned a different conversation; nothing was opened.") }
+            guard let session = try readSession(id, from: client) else {
+                throw CCSError.message("View this read-only agent from its parent session.")
+            }
             return session
         } catch { invalidate(); throw error }
     }
@@ -247,9 +263,9 @@ public final class CodexProvider {
             if let cursor, !cursors.insert(cursor).inserted { throw CCSError.message("Codex returned a repeated live cursor.") }
         } while cursor != nil
         var turnReadFailed = false
-        let sessions = try ids.sorted().map { id in
+        let sessions = try ids.sorted().compactMap { id -> Session? in
             guard Date() < deadline else { throw CCSError.message("Codex live status timed out.") }
-            var session = try current(id)
+            guard var session = try readSession(id, from: client) else { return nil }
             guard includeTurns else { return session }
             do {
                 let result = try client.request("thread/turns/list", ["threadId": id, "limit": 1,
@@ -353,6 +369,7 @@ public final class CodexProvider {
             if allSources { records += page }
             else {
                 records += page.filter { record in
+                    guard !Self.isAgent(record, environment: environment) else { return false }
                     guard record["source"] as? String == "exec" else { return true }
                     guard record["ephemeral"] as? Bool != true, let path = record["cwd"] as? String else { return false }
                     return uni.ownsDirectory(path)
