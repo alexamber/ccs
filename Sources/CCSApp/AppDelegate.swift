@@ -45,7 +45,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }, loadEmbedded: { [weak self] providers, done in
         self?.engine.loadEmbeddedActivity(enabledProviders: providers, completion: done)
     }, remember: { [weak self] in self?.engine.rememberActivity($0) })
-    private let agentObserver = AgentObserver()
     private let codexEvents = CodexActivityListener()
     private var claudeEvents: NSObjectProtocol?
     private var eventConfiguration = 0
@@ -589,13 +588,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         eventSettings = signature; eventConfiguration += 1
         let revision = eventConfiguration, providers = settings.enabledProviders
         codexEvents.stop()
-        agentObserver.stop()
-        if providers.contains(.codex) {
-            engine.perform({ _, env in env }) { [weak self] value in
-                guard let self, revision == self.eventConfiguration, let env = try? value.get() else { return }
-                self.agentObserver.start(environment: env)
-            }
-        }
         let cli = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ccs").path
         engine.perform({ _, environment in
             try ClaudeActivityHook.configure(enabled: enabled && providers.contains(.claude), cli: cli, environment: environment)
@@ -874,7 +866,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         uni.stop()
         reportDesks.sessions.stopAll()
-        agentObserver.stop(); codexEvents.stop(); activity.stop()
+        codexEvents.stop(); activity.stop()
         if let claudeEvents { DistributedNotificationCenter.default().removeObserver(claudeEvents) }
         dismissal?.stop()
         if let showObserver { DistributedNotificationCenter.default().removeObserver(showObserver) }

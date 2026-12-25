@@ -10,7 +10,6 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
     var onQueryChange: (() -> Void)?
     var onNewInFolder: ((Session) -> Void)?
     var onManageTopic: ((Session, NSView) -> Void)?
-    var onAgents: ((Session, NSView) -> Void)?
     var onFiles: ((Session) -> Void)?
     var onOpenFile: ((SessionArtifact) -> Void)?
     private var fileItems = [Item]()
@@ -694,7 +693,6 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         }
         cell.actions.isHidden = item.file != nil
         cell.actions.isEnabled = !selecting && !cell.actions.isHidden
-        cell.agents = nil
         if let file = item.file {
             cell.manage = nil; cell.files = nil
             cell.symbol.image = Cell.symbols["doc"]
@@ -708,12 +706,6 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
             let row = self.table.row(for: cell)
             guard self.visible.indices.contains(row), self.visible[row].key == item.key else { return }
             self.manage(record, row: row)
-        }
-        if let record = item.record, record.provider == .codex, onAgents != nil {
-            cell.agents = { [weak self, weak cell] in
-                guard let self, let cell, !self.selecting else { return }
-                self.onAgents?(record, cell.actions)
-            }
         }
         cell.files = { [weak self] in
             guard let self, !self.selecting, let record = item.record else { return }
@@ -774,8 +766,6 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         let actions = PlainButton()
         var press: (() -> Void)?, manage: (() -> Void)?, files: (() -> Void)?
 
-        var agents: (() -> Void)?
-        @objc private func showAgents() { agents?() }
         @objc private func fileTopic() { manage?() }
         @objc private func showFiles() { files?() }
         @objc private func showActions() {
@@ -787,9 +777,6 @@ final class ReportSessionPicker: NSViewController, NSTableViewDataSource, NSTabl
         private func actionMenu() -> NSMenu? {
             guard !actions.isHidden, actions.isEnabled else { return nil }
             let menu = NSMenu()
-            if agents != nil {
-                menu.addItem(withTitle: "View Agents…", action: #selector(showAgents), keyEquivalent: "").target = self
-            }
             menu.addItem(withTitle: "Browse Session Files", action: #selector(showFiles), keyEquivalent: "").target = self
             let label = topic.map { "Manage Topic · " + $0 + "…" } ?? "Assign Topic…"
             menu.addItem(withTitle: label, action: #selector(fileTopic), keyEquivalent: "").target = self

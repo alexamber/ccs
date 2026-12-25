@@ -36,7 +36,6 @@ public final class CodexActivityListener {
                     guard var record = result["thread"] as? [String: Any], record["id"] as? String == id else { continue }
                     // Preserve event order even if the metadata read sees a later state.
                     record["status"] = status
-                    guard !CodexProvider.isAgent(record, environment: environment) else { continue }
                     var session = try CodexProvider.session(record, authoritative: true)
                     if session.status == "idle",
                        let latest = try? connection.request("thread/turns/list", ["threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"]),

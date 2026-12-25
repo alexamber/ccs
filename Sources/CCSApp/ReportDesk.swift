@@ -50,7 +50,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
     private let divider = ReportDivider(), sidebar = WorkspaceSessionPane()
     private let picker = ReportSessionPicker()
     private var footer: SessionFooter { sidebar.footer }
-    private var agentPopover: NSPopover?
     private var topicPopover: NSPopover?
     private var filing = false
     var onTopicChange: ((Session, TopicCatalog) -> Void)?
@@ -274,7 +273,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         footer.comments.action = #selector(reviewComments)
         picker.filters.onSave = { [weak self] value in try self?.onSaveSettings?(value) }
         picker.onManageTopic = { [weak self] session, anchor in self?.manageTopic(session, anchor: anchor) }
-        picker.onAgents = { [weak self] session, anchor in self?.showAgents(session, anchor: anchor) }
         picker.onFiles = { [weak self] session in self?.browseFiles(for: session) }
         picker.onRefresh = { [weak self] in self?.stopSearches(); self?.reloadTopics(); self?.loadHistory() }
         picker.onOpenFile = { [weak self] file in
@@ -325,8 +323,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         htmlFormat.action = #selector(selectHTMLSource)
         header.previewToggle.target = self
         header.previewToggle.action = #selector(toggleArtifact)
-        header.agents.target = self
-        header.agents.action = #selector(showActiveAgents)
         header.session.target = self
         header.session.action = #selector(toggleChooser)
         configureHeaderMenus()
@@ -1450,26 +1446,7 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         return nil
     }
 
-    @objc private func showActiveAgents() {
-        guard let session = active?.target.session else { return }
-        showAgents(session, anchor: header.agents)
-    }
-
-    private func showAgents(_ session: Session, anchor: NSView) {
-        guard session.provider == .codex else { return }
-        agentPopover?.close()
-        engine.perform({ _, env in env }) { [weak self, weak anchor] result in
-            guard let self, let anchor, anchor.window === self.window, self.isOpen,
-                  let environment = try? result.get() else { return }
-            let popover = AgentBrowser.popover(parent: session, environment: environment)
-            self.agentPopover = popover
-            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
-        }
-    }
-
     private func updateSessionButton() {
-        header.agents.isHidden = active?.target.session?.provider != .codex
-        header.agents.isEnabled = !selecting && active?.key.hasPrefix("codex:local-") == false
         let status = active.map { item in
             ReportSessionPicker.Status(status: item.metadata?.status ?? "unknown", finished: sessions.finished.contains(item.key),
                                        hasDraft: item.hasDraft)
@@ -2005,7 +1982,6 @@ final class ReportDesk: NSObject, NSWindowDelegate {
         inspectedSession = nil
         browser.inspectionTitle = nil
         browser.resetNavigation()
-        agentPopover?.close(); agentPopover = nil
         reviewPopover?.close(); reviewPopover = nil
         if let active {
             if let place = currentPlace, active.report == place.document { sessionHistory.remember(place, for: active) }
